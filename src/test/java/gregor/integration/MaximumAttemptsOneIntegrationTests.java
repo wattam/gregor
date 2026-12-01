@@ -7,7 +7,6 @@ import gregor.avro.WebhookEvent;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.route.WebhookRoute;
-import io.vertx.core.Vertx;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Strings;
@@ -21,7 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -48,6 +47,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+@Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "gregor.webhook.maximum-attempts=1")
 class MaximumAttemptsOneIntegrationTests {
@@ -58,11 +58,9 @@ class MaximumAttemptsOneIntegrationTests {
     @LocalServerPort
     private int serverPort;
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private CassandraTestRows cassandraTestRows;
     @Autowired
     private ObjectMapper objectMapper;
-    @Autowired
-    private Vertx registryVertx;
     @Autowired
     private RequestMappingHandlerMapping requestMappingHandlerMapping;
     @Autowired
@@ -72,19 +70,9 @@ class MaximumAttemptsOneIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        String postgresHost = System.getenv().getOrDefault("POSTGRES_HOST", "localhost");
-        String postgresPort = System.getenv().getOrDefault("POSTGRES_PORT", "5432");
-        String postgresDatabase = System.getenv().getOrDefault("POSTGRES_DB", "gregor");
-        String kafkaPort = System.getenv().getOrDefault("KAFKA_PORT", "9092");
-        String registryPort = System.getenv().getOrDefault("SCHEMA_REGISTRY_PORT", "8081");
-
-        dynamicPropertyRegistry.add("spring.datasource.url", () -> "jdbc:postgresql://" + postgresHost + ":" + postgresPort + "/" + postgresDatabase);
-        dynamicPropertyRegistry.add("spring.datasource.username", () -> System.getenv().getOrDefault("POSTGRES_USER", "gregor"));
-        dynamicPropertyRegistry.add("spring.datasource.password", () -> System.getenv().getOrDefault("POSTGRES_PASSWORD", "gregor"));
-        dynamicPropertyRegistry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
         dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
         dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
@@ -93,13 +81,7 @@ class MaximumAttemptsOneIntegrationTests {
         dynamicPropertyRegistry.add("camel.component.kafka.max-poll-records", () -> "1");
         dynamicPropertyRegistry.add("camel.main.auto-startup", () -> "true");
         dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-serializer", () -> "org.apache.kafka.common.serialization.StringSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-serializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-deserializer", () -> "org.apache.kafka.common.serialization.StringDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-deserializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.url]", () -> "http://localhost:" + registryPort + "/apis/registry/v3");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.auto-register]", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.use-specific-avro-reader]", () -> "true");
+
         dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "1");
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> "00000000-0000-0000-0000-000000000001");
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> "00000000-0000-0000-0000-000000000002");
@@ -121,8 +103,8 @@ class MaximumAttemptsOneIntegrationTests {
             Map<TopicPartition, Long> retryOffsets = KafkaTestRecords.retryEndOffsets(adminClient);
             Map<TopicPartition, Long> expectedDeadLetterOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, DEAD_LETTER_TOPIC));
             try (
-                    KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, KafkaTestRecords.endOffsets(adminClient, WebhookRoute.WEBHOOK_EVENT_TOPIC));
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, expectedDeadLetterOffsets)
+                    KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, WebhookRoute.WEBHOOK_EVENT_TOPIC));
+                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)
             ) {
                 String eventId = this.postEvent();
                 ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(sourceKafkaConsumer, eventId);
@@ -147,10 +129,10 @@ class MaximumAttemptsOneIntegrationTests {
                 KafkaTestRecords.awaitCommit(adminClient, deadLetterConsumerRecord);
                 UUID eventUuid = UUID.fromString(eventId);
                 DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByEventIdAndReplayCount(eventUuid, 0).orElseThrow();
-                Assertions.assertThat(deadLetterOccurrence.getOccurrenceId()).isNotNull().isNotEqualTo(eventUuid);
-                Assertions.assertThat(deadLetterOccurrence.getDeadLetteredAt()).isEqualTo(Instant.ofEpochMilli(deadLetterConsumerRecord.timestamp()));
-                Assertions.assertThat(deadLetterOccurrence.isReplayAccepted()).isFalse();
-                Assertions.assertThat(this.webhookEnvelopeCodec.decode(deadLetterOccurrence.getStoredWebhookEnvelope())).isEqualTo(deadLetterConsumerRecord.value());
+                Assertions.assertThat(deadLetterOccurrence.occurrenceId()).isNotNull().isNotEqualTo(eventUuid);
+                Assertions.assertThat(deadLetterOccurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(deadLetterConsumerRecord.timestamp()));
+                Assertions.assertThat(deadLetterOccurrence.replayAccepted()).isFalse();
+                Assertions.assertThat(this.webhookEnvelopeCodec.decode(deadLetterOccurrence.storedWebhookEnvelope())).isEqualTo(deadLetterConsumerRecord.value());
             }
         }
     }
@@ -166,10 +148,7 @@ class MaximumAttemptsOneIntegrationTests {
                 .toList();
         Assertions.assertThat(requestMappingInfos)
                 .extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods()))
-                .containsExactlyInAnyOrder(
-                        Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)),
-                        Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST))
-                );
+                .containsExactlyInAnyOrder(Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST)));
     }
 
     private String postEvent() throws Exception {
@@ -187,26 +166,7 @@ class MaximumAttemptsOneIntegrationTests {
     }
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
-        Instant deadline = Instant.now().plusSeconds(15);
-        while (Instant.now().isBefore(deadline)) {
-            if (this.attemptRowCount(eventId) == 1) {
-                return this.jdbcTemplate.queryForMap(
-                        """
-                        SELECT attempt_number, outcome, http_status, retry_count, replay_count, dead_lettered
-                        FROM delivery_attempt
-                        WHERE event_id = ?::uuid
-                        """,
-                        eventId
-                );
-            }
-            Thread.sleep(50L);
-        }
-        throw new AssertionError("Expected one attempt row for event " + eventId);
-    }
-
-    private int attemptRowCount(String eventId) {
-        Integer count = this.jdbcTemplate.queryForObject("SELECT count(*) FROM delivery_attempt WHERE event_id = ?::uuid", Integer.class, eventId);
-        return Objects.isNull(count) ? 0 : count;
+        return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
     private record CapturedRequest(String webhookId) {

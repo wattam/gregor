@@ -1,0 +1,303 @@
+package gregor.integration;
+
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.DriverTimeoutException;
+import com.datastax.oss.driver.api.core.cql.BoundStatement;
+import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.cql.Statement;
+import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryOutcome;
+import gregor.avro.WebhookEnvelopeFixtures;
+import gregor.component.DeadLetterOccurrenceIds;
+import gregor.config.properties.CassandraStoreProperties;
+import gregor.dto.StoredWebhookEnvelope;
+import gregor.entity.DeadLetterOccurrence;
+import gregor.repository.DeadLetterOccurrenceRepository;
+import gregor.service.DeadLetterOccurrenceService;
+import gregor.service.DeliveryAttemptPersistenceService;
+import org.apache.commons.lang3.Strings;
+import org.assertj.core.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import java.nio.ByteBuffer;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+class CassandraAuditIntegrationTests {
+
+    @Test
+    void overlappingAttemptsKeepOneWholeFirstAuditWithoutTtl() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        UUID otherAttemptId = UUID.randomUUID();
+        UUID otherTenantId = UUID.randomUUID();
+        UUID otherEndpointId = UUID.randomUUID();
+        DeliveryAttempt first = DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, "{\"type\":\"TIMEOUT\"}");
+        DeliveryAttempt second = DeliveryAttempt
+                .newBuilder()
+                .setAttemptId(otherAttemptId.toString())
+                .setEventId(eventId.toString())
+                .setTenantId(otherTenantId.toString())
+                .setEndpointId(otherEndpointId.toString())
+                .setEventType("other.event")
+                .setAttemptNumber(3)
+                .setOutcome(DeliveryOutcome.PERMANENT_FAILURE)
+                .setHttpStatus(400)
+                .setLatencyMs(42)
+                .setAttemptedAt(Instant.parse("2026-01-01T12:00:01.234Z"))
+                .setDetails(ByteBuffer.wrap(new byte[]{0x7b, 0x7d}))
+                .setRetryCount(3)
+                .setReplayCount(0)
+                .setDeadLettered(false)
+                .build();
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Assertions.assertThat(cassandraTestRows.attemptCount(eventId.toString())).isZero();
+            DeliveryAttemptPersistenceService service = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
+            overlap(() -> service.persist(first), () -> service.persist(second));
+
+            Map<String, Object> retained = cassandraTestRows.attempts(eventId.toString(), "*").getFirst();
+            Assertions.assertThat(retained).containsEntry("event_id", eventId).containsEntry("attempt_number", 3);
+            if (Objects.equals(retained.get("attempt_id"), attemptId)) {
+                Assertions.assertThat(retained)
+                        .containsEntry("tenant_id", UUID.fromString(WebhookEnvelopeFixtures.TENANT_ID))
+                        .containsEntry("endpoint_id", UUID.fromString(WebhookEnvelopeFixtures.ENDPOINT_ID))
+                        .containsEntry("event_type", "delivery.test")
+                        .containsEntry("outcome", "RETRYABLE_FAILURE")
+                        .containsEntry("http_status", null)
+                        .containsEntry("latency_ms", 25L)
+                        .containsEntry("attempted_at", Instant.parse("2026-01-01T12:00:00.123Z"))
+                        .containsEntry("details", Map.of("type", "TIMEOUT"))
+                        .containsEntry("retry_count", 2)
+                        .containsEntry("replay_count", 1)
+                        .containsEntry("dead_lettered", true);
+            } else {
+                Assertions.assertThat(retained)
+                        .containsEntry("attempt_id", otherAttemptId)
+                        .containsEntry("tenant_id", otherTenantId)
+                        .containsEntry("endpoint_id", otherEndpointId)
+                        .containsEntry("event_type", "other.event")
+                        .containsEntry("outcome", "PERMANENT_FAILURE")
+                        .containsEntry("http_status", 400)
+                        .containsEntry("latency_ms", 42L)
+                        .containsEntry("attempted_at", Instant.parse("2026-01-01T12:00:01.234Z"))
+                        .containsEntry("details", Map.of())
+                        .containsEntry("retry_count", 3)
+                        .containsEntry("replay_count", 0)
+                        .containsEntry("dead_lettered", false);
+            }
+            for (DeliveryAttempt redelivery : List.of(first, second)) {
+                service.persist(redelivery);
+                Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "*")).containsExactly(retained);
+            }
+            Row row = cassandraTestRows.query("SELECT TTL(attempt_id) AS ttl FROM " + cassandraTestRows.table("delivery_attempt") + " WHERE event_id = ? AND attempt_number = 3", eventId).getFirst();
+            Assertions.assertThat(row.isNull("ttl")).isTrue();
+
+            service.persist(DeliveryAttempt.newBuilder(first).setAttemptNumber(4).build());
+            Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "attempt_number")).containsExactly(Map.of("attempt_number", 3), Map.of("attempt_number", 4));
+            Assertions.assertThat(columnTypes(applicationContext, "delivery_attempt"))
+                    .containsOnlyKeys("attempt_id", "event_id", "tenant_id", "endpoint_id", "event_type", "attempt_number", "outcome", "http_status", "latency_ms", "attempted_at", "details", "retry_count", "replay_count", "dead_lettered")
+                    .containsEntry("attempt_id", "uuid")
+                    .containsEntry("attempted_at", "timestamp")
+                    .containsEntry("details", "frozen<map<text, text>>");
+        }
+    }
+
+    @Test
+    void overlappingOccurrencesKeepOneWholeFirstWriteAndOnlyOneLocator() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        Instant firstTime = Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(2);
+        Instant secondTime = firstTime.plusMillis(1241);
+        int writerSchemaId = DeadLetterTestRecords.registerCurrent();
+        int olderSchemaId = DeadLetterTestRecords.register("gregor-it-older-write", WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA.toString(), List.of());
+        byte[] firstDatumBytes = WebhookEnvelopeFixtures.writeDatum(DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null));
+        byte[] secondDatumBytes = WebhookEnvelopeFixtures.writeDatum(WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, eventId.toString()));
+        byte[] firstValueBytes = WebhookEnvelopeFixtures.frame(writerSchemaId, firstDatumBytes);
+        byte[] secondValueBytes = WebhookEnvelopeFixtures.frame(olderSchemaId, secondDatumBytes);
+        DeadLetterOccurrenceIds generator = new DeadLetterOccurrenceIds();
+        List<UUID> candidateIds = List.of(generator.create(eventId), generator.create(eventId));
+        try (
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
+                    if (bean instanceof DeadLetterOccurrenceIds deadLetterOccurrenceIds) {
+                        DeadLetterOccurrenceIds spy = Mockito.spy(deadLetterOccurrenceIds);
+                        Mockito.doReturn(candidateIds.get(0), candidateIds.get(1)).when(spy).create(eventId);
+                        return spy;
+                    }
+                    return bean;
+                })
+        ) {
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
+            DeadLetterOccurrenceService service = applicationContext.getBean(DeadLetterOccurrenceService.class);
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            overlap(() -> service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli()), () -> service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli()));
+
+            DeadLetterOccurrence retained = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            Assertions.assertThat(retained.occurrenceId()).isNotEqualTo(eventId);
+            Assertions.assertThat(retained.eventId()).isEqualTo(eventId);
+            Assertions.assertThat(retained.replayCount()).isZero();
+            Assertions.assertThat(retained.replayAccepted()).isFalse();
+            if (Objects.equals(retained.deadLetteredAt(), firstTime)) {
+                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(writerSchemaId, firstDatumBytes));
+                Assertions.assertThat(retained.expiresAt()).isEqualTo(firstTime.plusSeconds(2_592_000));
+            } else {
+                Assertions.assertThat(retained.deadLetteredAt()).isEqualTo(secondTime);
+                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(olderSchemaId, secondDatumBytes));
+                Assertions.assertThat(retained.expiresAt()).isEqualTo(secondTime.plusSeconds(2_592_000));
+            }
+            service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli());
+            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).contains(retained);
+            service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli());
+            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).contains(retained);
+            Assertions.assertThat(repository.findById(retained.occurrenceId())).contains(retained);
+            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).hasSize(1);
+            Assertions.assertThat(candidateIds).contains(retained.occurrenceId());
+            UUID losingId = candidateIds.stream().filter(candidateId -> !Objects.equals(candidateId, retained.occurrenceId())).findFirst().orElseThrow();
+            Assertions.assertThat(cassandraTestRows.locatorRows(losingId)).isEmpty();
+            Assertions.assertThat(cassandraTestRows.locatorRows(retained.occurrenceId())).singleElement().satisfies(row -> {
+                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getInt("target_replay_count")).isZero();
+            });
+            Assertions.assertThat(columnTypes(applicationContext, "dead_letter_occurrence")).containsOnlyKeys(
+                    "bucket",
+                    "row_kind",
+                    "row_id",
+                    "replay_count",
+                    "occurrence_id",
+                    "event_id",
+                    "target_replay_count",
+                    "writer_schema_id",
+                    "datum_bytes",
+                    "dead_lettered_at",
+                    "expires_epoch_second",
+                    "expires_nano",
+                    "replay_accepted"
+            );
+        }
+    }
+
+    @Test
+    void doesNotReturnAnOccurrenceForAStaleLocatorToTheSameLogicalKey() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null));
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(DeadLetterTestRecords.registerCurrent(), datumBytes);
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            applicationContext.getBean(DeadLetterOccurrenceService.class).persistKafkaRecord(valueBytes, Instant.now().toEpochMilli());
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            UUID staleId = new DeadLetterOccurrenceIds().create(eventId);
+            Assertions.assertThat(staleId).isNotEqualTo(occurrence.occurrenceId());
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            cassandraTestRows.query(
+                    "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, 0) USING TTL 60",
+                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
+                    staleId,
+                    eventId
+            );
+
+            Assertions.assertThat(repository.findById(staleId)).isEmpty();
+            Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
+        }
+    }
+
+    @Test
+    void redactsDriverErrorsFromOccurrenceLookups() {
+        try (
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
+                    if (!(bean instanceof CqlSession cqlSession)) {
+                        return bean;
+                    }
+                    CqlSession faultingSession = Mockito.spy(cqlSession);
+                    Mockito.doThrow(new DriverTimeoutException("private lookup detail"))
+                            .when(faultingSession)
+                            .execute(Mockito.<Statement<?>>argThat(statement -> statement instanceof BoundStatement boundStatement && Strings.CI.startsWith(boundStatement.getPreparedStatement().getQuery().stripLeading(), "SELECT")));
+                    return faultingSession;
+                })
+        ) {
+            UUID eventId = UUID.randomUUID();
+            UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+            assertSafeLookupFailure(() -> repository.findByEventIdAndReplayCount(eventId, 0));
+            assertSafeLookupFailure(() -> repository.findFirstByEventIdOrderByReplayCountDesc(eventId));
+        }
+    }
+
+    @Test
+    void doesNotReturnAnOccurrenceWhenItsStoredEnvelopeCannotBeMapped() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        int writerSchemaId = DeadLetterTestRecords.registerCurrent();
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null));
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            applicationContext.getBean(DeadLetterOccurrenceService.class).persistKafkaRecord(WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), Instant.now().toEpochMilli());
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            cassandraTestRows.query(
+                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 60 SET writer_schema_id = 0 WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0",
+                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
+                    eventId
+            );
+
+            assertSafeLookupFailure(() -> repository.findById(occurrence.occurrenceId()));
+            assertSafeLookupFailure(() -> repository.findByEventIdAndReplayCount(eventId, 0));
+            assertSafeLookupFailure(() -> repository.findFirstByEventIdOrderByReplayCountDesc(eventId));
+        }
+    }
+
+    private static void assertSafeLookupFailure(Runnable lookup) {
+        Assertions.assertThatThrownBy(lookup::run).hasMessage("Dead-letter occurrence lookup failed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+    }
+
+    private static Map<String, String> columnTypes(ConfigurableApplicationContext applicationContext, String table) {
+        String keyspace = applicationContext.getBean(CassandraStoreProperties.class).keyspace();
+        return LiveTestApplication
+                .rows(applicationContext)
+                .query("SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?", keyspace, table)
+                .stream()
+                .collect(Collectors.toMap(row -> row.getString("column_name"), row -> row.getString("type")));
+    }
+
+    private static void overlap(Runnable first, Runnable second) throws Exception {
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> futures = List.of(executorService.submit(gated(first, ready, start)), executorService.submit(gated(second, ready, start)));
+            try {
+                Assertions.assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
+            for (Future<?> future : futures) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static Runnable gated(Runnable write, CountDownLatch ready, CountDownLatch start) {
+        return () -> {
+            ready.countDown();
+            try {
+                Assertions.assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted before concurrent write", exception);
+            }
+            write.run();
+        };
+    }
+}

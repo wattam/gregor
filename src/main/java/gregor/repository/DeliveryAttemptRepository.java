@@ -1,48 +1,58 @@
 package gregor.repository;
 
+import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
+import com.datastax.oss.driver.api.core.cql.BoundStatement;
+import com.datastax.oss.driver.api.core.cql.Row;
 import gregor.entity.DeliveryAttempt;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
-import org.springframework.transaction.annotation.Transactional;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Repository;
 
-import java.time.Instant;
-import java.util.UUID;
+import java.util.Objects;
 
-public interface DeliveryAttemptRepository extends JpaRepository<DeliveryAttempt, UUID> {
+@Repository
+@RequiredArgsConstructor
+public class DeliveryAttemptRepository {
 
-    @Modifying
-    @Transactional
-    @Query(
-            value = """
-                    INSERT INTO delivery_attempt (
-                        attempt_id, event_id, tenant_id, endpoint_id, event_type,
-                        attempt_number, outcome, http_status, latency_ms, attempted_at, details,
-                        retry_count, replay_count, dead_lettered
-                    ) VALUES (
-                        :attemptId, :eventId, :tenantId, :endpointId, :eventType,
-                        :attemptNumber, :outcome, :httpStatus, :latencyMs, :attemptedAt,
-                        CAST(:details AS jsonb), :retryCount, :replayCount, :deadLettered
-                    )
-                    ON CONFLICT (event_id, attempt_number) DO NOTHING
-                    """,
-            nativeQuery = true
-    )
-    int insertIfAbsent(
-            @Param("attemptId") UUID attemptId,
-            @Param("eventId") UUID eventId,
-            @Param("tenantId") UUID tenantId,
-            @Param("endpointId") UUID endpointId,
-            @Param("eventType") String eventType,
-            @Param("attemptNumber") int attemptNumber,
-            @Param("outcome") String outcome,
-            @Param("httpStatus") Integer httpStatus,
-            @Param("latencyMs") long latencyMs,
-            @Param("attemptedAt") Instant attemptedAt,
-            @Param("details") String detailsJson,
-            @Param("retryCount") int retryCount,
-            @Param("replayCount") int replayCount,
-            @Param("deadLettered") boolean deadLettered
-    );
+    private final ObjectProvider<CassandraStore> cassandraStores;
+
+    public void insertIfAbsent(DeliveryAttempt deliveryAttempt) {
+        CassandraStore cassandraStore = this.cassandraStores.getObject();
+        try {
+            BoundStatement boundStatement = cassandraStore
+                    .insertAttempt()
+                    .boundStatementBuilder()
+                    .setUuid("event_id", deliveryAttempt.eventId())
+                    .setInt("attempt_number", deliveryAttempt.attemptNumber())
+                    .setUuid("attempt_id", deliveryAttempt.attemptId())
+                    .setUuid("tenant_id", deliveryAttempt.tenantId())
+                    .setUuid("endpoint_id", deliveryAttempt.endpointId())
+                    .setString("event_type", deliveryAttempt.eventType())
+                    .setString("outcome", deliveryAttempt.outcome().name())
+                    .set("http_status", deliveryAttempt.httpStatus(), Integer.class)
+                    .setLong("latency_ms", deliveryAttempt.latencyMs())
+                    .setInstant("attempted_at", deliveryAttempt.attemptedAt())
+                    .setMap("details", deliveryAttempt.details(), String.class, String.class)
+                    .setInt("retry_count", deliveryAttempt.retryCount())
+                    .setInt("replay_count", deliveryAttempt.replayCount())
+                    .setBoolean("dead_lettered", deliveryAttempt.deadLettered())
+                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
+                    .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
+                    .setTracing(false)
+                    .setIdempotence(false)
+                    .build();
+
+            Row row = cassandraStore.execute(boundStatement).one();
+            if (Objects.nonNull(row) && !row.isNull("[applied]") && (row.getBoolean("[applied]") || Objects.nonNull(row.getUuid("attempt_id")))) {
+                return;
+            }
+        } catch (RuntimeException exception) {
+            throw notConfirmed();
+        }
+        throw notConfirmed();
+    }
+
+    private static IllegalStateException notConfirmed() {
+        return new IllegalStateException("Delivery attempt persistence not confirmed");
+    }
 }

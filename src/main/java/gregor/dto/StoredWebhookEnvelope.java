@@ -1,17 +1,16 @@
 package gregor.dto;
 
 import gregor.exception.InvalidWebhookEnvelopeException;
-import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.NonNull;
 
 import java.util.Arrays;
 import java.util.Objects;
 
-public record StoredWebhookEnvelope(String writerSchemaJson, byte[] datumBytes) {
+public record StoredWebhookEnvelope(int writerSchemaId, byte[] datumBytes) {
 
     public StoredWebhookEnvelope {
-        if (StringUtils.isBlank(writerSchemaJson)) {
-            throw new InvalidWebhookEnvelopeException("Webhook envelope writer schema is missing");
+        if (writerSchemaId <= 0) {
+            throw new InvalidWebhookEnvelopeException("Webhook envelope writer schema ID must be positive");
         }
         if (Objects.isNull(datumBytes) || datumBytes.length == 0) {
             throw new InvalidWebhookEnvelopeException("Webhook envelope datum is malformed");
@@ -26,12 +25,12 @@ public record StoredWebhookEnvelope(String writerSchemaJson, byte[] datumBytes) 
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof StoredWebhookEnvelope storedWebhookEnvelope && Objects.equals(this.writerSchemaJson, storedWebhookEnvelope.writerSchemaJson) && Arrays.equals(this.datumBytes, storedWebhookEnvelope.datumBytes);
+        return other instanceof StoredWebhookEnvelope storedWebhookEnvelope && this.writerSchemaId == storedWebhookEnvelope.writerSchemaId && Arrays.equals(this.datumBytes, storedWebhookEnvelope.datumBytes);
     }
 
     @Override
     public int hashCode() {
-        return 31 * this.writerSchemaJson.hashCode() + Arrays.hashCode(this.datumBytes);
+        return 31 * this.writerSchemaId + Arrays.hashCode(this.datumBytes);
     }
 
     @Override

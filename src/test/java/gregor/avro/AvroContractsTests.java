@@ -1,69 +1,35 @@
 package gregor.avro;
 
+import gregor.dto.StoredWebhookEnvelope;
+import gregor.exception.InvalidWebhookEnvelopeException;
+import io.confluent.kafka.schemaregistry.client.rest.RestService;
+import io.confluent.kafka.schemaregistry.client.rest.entities.SchemaString;
 import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericRecord;
-import org.apache.avro.io.BinaryDecoder;
-import org.apache.avro.io.DecoderFactory;
-import org.apache.avro.specific.SpecificDatumReader;
 import org.apache.avro.util.ClassSecurityValidator;
 import org.assertj.core.api.Assertions;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.support.GenericApplicationContext;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
 
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class AvroContractsTests {
 
-    private static final Schema PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA = new Schema.Parser().parse(
-            """
-            {
-                "type": "record",
-                "name": "DeliveryAttempt",
-                "namespace": "gregor.avro",
-                "fields": [
-                    {"name": "attemptId", "type": "string"},
-                    {"name": "eventId", "type": "string"},
-                    {"name": "tenantId", "type": "string"},
-                    {"name": "endpointId", "type": "string"},
-                    {"name": "eventType", "type": "string"},
-                    {"name": "attemptNumber", "type": "int"},
-                    {
-                        "name": "outcome",
-                        "type": {
-                            "type": "enum",
-                            "name": "DeliveryOutcome",
-                            "symbols": ["SUCCEEDED", "RETRYABLE_FAILURE", "PERMANENT_FAILURE"]
-                        }
-                    },
-                    {"name": "httpStatus", "type": ["null", "int"], "default": null},
-                    {"name": "latencyMs", "type": "long"},
-                    {"name": "attemptedAt", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-                    {"name": "details", "type": "bytes"}
-                ]
-            }
-            """
-    );
-
-    private static ClassSecurityValidator.ClassSecurityPredicate previousClassSecurityPredicate;
-
-    @BeforeAll
-    static void configureAvroClassSecurity() {
-        previousClassSecurityPredicate = ClassSecurityValidator.getGlobal();
-        try (GenericApplicationContext genericApplicationContext = new GenericApplicationContext()) {
-            new AvroClassSecurityInitializer().initialize(genericApplicationContext);
-        }
-    }
-
-    @AfterAll
-    static void restoreAvroClassSecurity() {
-        ClassSecurityValidator.setGlobal(previousClassSecurityPredicate);
-    }
+    @Autowired
+    private ConfluentAvroValueReader confluentAvroValueReader;
+    @MockitoBean
+    private RestService schemaRegistryRestService;
 
     @Test
     void rejectsClassesOutsideTheAllowlist() {
@@ -81,45 +47,22 @@ class AvroContractsTests {
     }
 
     @Test
-    void phaseOneWebhookEventDeserializesWithDeliveryStateDefaults() throws IOException {
+    void phaseOneWebhookFrameDeserializesWithDeliveryStateDefaults() throws Exception {
         Schema writerSchema = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA;
-        GenericRecord phaseOneWebhookEventGenericRecord = new GenericData.Record(writerSchema);
-        phaseOneWebhookEventGenericRecord.put("eventId", "00000000-0000-0000-0000-000000000010");
-        phaseOneWebhookEventGenericRecord.put("eventType", "compatibility.event");
-        phaseOneWebhookEventGenericRecord.put("tenantId", "00000000-0000-0000-0000-000000000001");
-        phaseOneWebhookEventGenericRecord.put("endpointId", "00000000-0000-0000-0000-000000000002");
-        phaseOneWebhookEventGenericRecord.put("createdAt", Instant.parse("2026-07-10T12:00:00Z").toEpochMilli());
-        phaseOneWebhookEventGenericRecord.put("payload", ByteBuffer.wrap("{\"compatible\":true}".getBytes(StandardCharsets.UTF_8)));
-        phaseOneWebhookEventGenericRecord.put("retryCount", 2);
+        this.registeredSchema(17, writerSchema);
+        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID);
 
-        WebhookEvent webhookEvent = read(writerSchema, WebhookEvent.getClassSchema(), phaseOneWebhookEventGenericRecord);
+        WebhookEvent webhookEvent = this.confluentAvroValueReader.readWebhookEvent(WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(genericRecord)));
 
-        Assertions.assertThat(webhookEvent.getEventId()).isEqualTo("00000000-0000-0000-0000-000000000010");
-        Assertions.assertThat(webhookEvent.getCreatedAt()).isEqualTo(Instant.parse("2026-07-10T12:00:00Z"));
-        Assertions.assertThat(webhookEvent.getPayload()).isEqualTo(ByteBuffer.wrap("{\"compatible\":true}".getBytes(StandardCharsets.UTF_8)));
-        Assertions.assertThat(webhookEvent.getRetryCount()).isEqualTo(2);
-        Assertions.assertThat(webhookEvent.getNextEligibleAt()).isNull();
-        Assertions.assertThat(webhookEvent.getDeliveryAttemptCount()).isZero();
-        Assertions.assertThat(webhookEvent.getReplayCount()).isZero();
+        WebhookEnvelopeFixtures.assertPhaseOneEvent(webhookEvent, WebhookEnvelopeFixtures.EVENT_ID);
     }
 
     @Test
-    void phaseOneDeliveryAttemptDeserializesWithAuditDefaults() throws IOException {
-        GenericRecord phaseOneDeliveryAttemptGenericRecord = new GenericData.Record(PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA);
-        phaseOneDeliveryAttemptGenericRecord.put("attemptId", "00000000-0000-0000-0000-000000000020");
-        phaseOneDeliveryAttemptGenericRecord.put("eventId", "00000000-0000-0000-0000-000000000010");
-        phaseOneDeliveryAttemptGenericRecord.put("tenantId", "00000000-0000-0000-0000-000000000001");
-        phaseOneDeliveryAttemptGenericRecord.put("endpointId", "00000000-0000-0000-0000-000000000002");
-        phaseOneDeliveryAttemptGenericRecord.put("eventType", "compatibility.attempt");
-        phaseOneDeliveryAttemptGenericRecord.put("attemptNumber", 2);
-        Schema outcomeSchema = PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA.getField("outcome").schema();
-        phaseOneDeliveryAttemptGenericRecord.put("outcome", new GenericData.EnumSymbol(outcomeSchema, "RETRYABLE_FAILURE"));
-        phaseOneDeliveryAttemptGenericRecord.put("httpStatus", null);
-        phaseOneDeliveryAttemptGenericRecord.put("latencyMs", 25L);
-        phaseOneDeliveryAttemptGenericRecord.put("attemptedAt", Instant.parse("2026-07-10T12:00:01Z").toEpochMilli());
-        phaseOneDeliveryAttemptGenericRecord.put("details", ByteBuffer.wrap("{\"type\":\"HTTP_FAILURE\"}".getBytes(StandardCharsets.UTF_8)));
+    void phaseOneDeliveryAttemptFrameDeserializesWithAuditDefaults() throws Exception {
+        this.registeredSchema(18, DeliveryAttemptFixtures.PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA);
+        GenericRecord genericRecord = DeliveryAttemptFixtures.phaseOneAttempt("00000000-0000-0000-0000-000000000010");
 
-        DeliveryAttempt deliveryAttempt = read(PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA, DeliveryAttempt.getClassSchema(), phaseOneDeliveryAttemptGenericRecord);
+        DeliveryAttempt deliveryAttempt = this.confluentAvroValueReader.readDeliveryAttempt(WebhookEnvelopeFixtures.frame(18, WebhookEnvelopeFixtures.writeDatum(genericRecord)));
 
         Assertions.assertThat(deliveryAttempt.getAttemptId()).isEqualTo("00000000-0000-0000-0000-000000000020");
         Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(DeliveryOutcome.RETRYABLE_FAILURE);
@@ -130,9 +73,49 @@ class AvroContractsTests {
         Assertions.assertThat(deliveryAttempt.getDeadLettered()).isFalse();
     }
 
-    private static <T> T read(Schema writerSchema, Schema readerSchema, GenericRecord genericRecord) throws IOException {
-        SpecificDatumReader<T> specificDatumReader = new SpecificDatumReader<>(writerSchema, readerSchema);
-        BinaryDecoder binaryDecoder = DecoderFactory.get().binaryDecoder(WebhookEnvelopeFixtures.writeDatum(genericRecord), null);
-        return specificDatumReader.read(null, binaryDecoder);
+    @Test
+    void rejectsAnIncompatibleDeliveryAttemptWriterSchema() throws Exception {
+        this.registeredSchema(19, Schema.create(Schema.Type.STRING));
+        byte[] valueBytes = HexFormat.of().parseHex("00000000130241");
+
+        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Delivery attempt writer schema is incompatible").withNoCause();
+    }
+
+    @Test
+    void rejectsTrailingBytesAfterACompatibleDeliveryAttemptDatum() throws Exception {
+        this.registeredSchema(20, DeliveryAttemptFixtures.PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA);
+        GenericRecord genericRecord = DeliveryAttemptFixtures.phaseOneAttempt(WebhookEnvelopeFixtures.EVENT_ID);
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(20, Arrays.copyOf(datumBytes, datumBytes.length + 1));
+
+        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Delivery attempt datum is malformed").withNoCause();
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "00", "0000000011", "010000001101", "000000000001", "008000000001", "00ffffffff01"})
+    void rejectsMalformedFramesWithoutResolvingSchemas(String hex) {
+        byte[] valueBytes = Objects.isNull(hex) ? null : HexFormat.of().parseHex(hex);
+        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readWebhookEvent(valueBytes)).withMessage("Confluent Avro value framing is malformed").withNoCause();
+        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Confluent Avro value framing is malformed").withNoCause();
+        Mockito.verifyNoInteractions(this.schemaRegistryRestService);
+    }
+
+    @Test
+    void stripsOnlyTheFiveBytePrefixAndUsesABigEndianSchemaId() {
+        byte[] valueBytes = HexFormat.of().parseHex("000102030400ff7b");
+        StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframeWebhookEvent(valueBytes);
+
+        Assertions.assertThat(storedWebhookEnvelope.writerSchemaId()).isEqualTo(16_909_060);
+        Assertions.assertThat(storedWebhookEnvelope.datumBytes()).containsExactly(0x00, 0xff, 0x7b);
+        Mockito.verifyNoInteractions(this.schemaRegistryRestService);
+    }
+
+    private void registeredSchema(int writerSchemaId, Schema writerSchema) throws Exception {
+        SchemaString schemaString = new SchemaString();
+        schemaString.setSchemaString(writerSchema.toString());
+        schemaString.setSchemaType("AVRO");
+        schemaString.setReferences(List.of());
+        Mockito.when(this.schemaRegistryRestService.getId(writerSchemaId)).thenReturn(schemaString);
     }
 }

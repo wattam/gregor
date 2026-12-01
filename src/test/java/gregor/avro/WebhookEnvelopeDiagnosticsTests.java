@@ -3,6 +3,7 @@ package gregor.avro;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema;
 import org.apache.avro.SchemaCompatibility;
@@ -20,21 +21,24 @@ import java.util.concurrent.TimeUnit;
 class WebhookEnvelopeDiagnosticsTests {
 
     @Test
-    void suppressesAvroDiagnosticsOnlyOnTheScopedThreadAndRestoresScopeAfterFailure() {
+    void suppressesRegistryAndAvroDiagnosticsOnlyOnTheScopedThreadAndRestoresScopeAfterFailure() {
         Logger schemaLogger = (Logger) LoggerFactory.getLogger(Schema.class);
         Logger logicalTypesLogger = (Logger) LoggerFactory.getLogger(LogicalTypes.class);
         Logger compatibilityLogger = (Logger) LoggerFactory.getLogger(SchemaCompatibility.class);
+        Logger registryLogger = (Logger) LoggerFactory.getLogger(RestService.class);
         Logger unrelatedLogger = (Logger) LoggerFactory.getLogger(WebhookEnvelopeDiagnosticsTests.class);
         Level previousLevel = compatibilityLogger.getLevel();
         compatibilityLogger.setLevel(Level.DEBUG);
         try (ExecutorService executorService = Executors.newSingleThreadExecutor()) {
             Assertions.assertThat(schemaLogger.isWarnEnabled()).isTrue();
+            Assertions.assertThat(registryLogger.isWarnEnabled()).isTrue();
             Assertions.assertThat(logicalTypesLogger.isWarnEnabled()).isTrue();
             Assertions.assertThat(compatibilityLogger.isDebugEnabled()).isTrue();
             Assertions.assertThatExceptionOfType(IllegalStateException.class).isThrownBy(() -> WebhookEnvelopeDiagnostics.withoutAvroSchemaLogging(() -> {
                 Assertions.assertThat(schemaLogger.isWarnEnabled()).isFalse();
                 Assertions.assertThat(logicalTypesLogger.isWarnEnabled()).isFalse();
                 Assertions.assertThat(compatibilityLogger.isDebugEnabled()).isFalse();
+                Assertions.assertThat(registryLogger.isWarnEnabled()).isFalse();
                 Assertions.assertThat(unrelatedLogger.isWarnEnabled()).isTrue();
                 Future<Boolean> unscopedDebugEnabled = executorService.submit(() -> compatibilityLogger.isDebugEnabled());
                 Assertions.assertThat(unscopedDebugEnabled).succeedsWithin(5, TimeUnit.SECONDS).isEqualTo(true);

@@ -5,7 +5,6 @@ import com.sun.net.httpserver.HttpServer;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
 import gregor.service.WebhookService;
-import io.vertx.core.Vertx;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import org.apache.camel.CamelContext;
@@ -29,7 +28,6 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -60,7 +58,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@Import(RetryTierConsumerIntegrationTests.FixedClockConfiguration.class)
+@Import({RetryTierConsumerIntegrationTests.FixedClockConfiguration.class, CassandraTestRows.class})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.webhook.maximum-attempts=4")
 class RetryTierConsumerIntegrationTests {
 
@@ -77,27 +75,15 @@ class RetryTierConsumerIntegrationTests {
     @Autowired
     private ProducerTemplate producerTemplate;
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-    @Autowired
-    private Vertx registryVertx;
+    private CassandraTestRows cassandraTestRows;
     @MockitoSpyBean
     private WebhookService webhookService;
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        String postgresHost = System.getenv().getOrDefault("POSTGRES_HOST", "localhost");
-        String postgresPort = System.getenv().getOrDefault("POSTGRES_PORT", "5432");
-        String postgresDatabase = System.getenv().getOrDefault("POSTGRES_DB", "gregor");
-        String kafkaPort = System.getenv().getOrDefault("KAFKA_PORT", "9092");
-        String registryPort = System.getenv().getOrDefault("SCHEMA_REGISTRY_PORT", "8081");
-
-        dynamicPropertyRegistry.add("spring.datasource.url", () -> "jdbc:postgresql://" + postgresHost + ":" + postgresPort + "/" + postgresDatabase);
-        dynamicPropertyRegistry.add("spring.datasource.username", () -> System.getenv().getOrDefault("POSTGRES_USER", "gregor"));
-        dynamicPropertyRegistry.add("spring.datasource.password", () -> System.getenv().getOrDefault("POSTGRES_PASSWORD", "gregor"));
-        dynamicPropertyRegistry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "2");
         dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
         dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
@@ -109,13 +95,7 @@ class RetryTierConsumerIntegrationTests {
         dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[heartbeat.interval.ms]", () -> "1000");
         dynamicPropertyRegistry.add("camel.main.auto-startup", () -> "true");
         dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-serializer", () -> "org.apache.kafka.common.serialization.StringSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-serializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-deserializer", () -> "org.apache.kafka.common.serialization.StringDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-deserializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.url]", () -> "http://localhost:" + registryPort + "/apis/registry/v3");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.auto-register]", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.use-specific-avro-reader]", () -> "true");
+
         dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "2");
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
@@ -264,8 +244,8 @@ class RetryTierConsumerIntegrationTests {
             Map<TopicPartition, Long> expectedRetryOffsets = new HashMap<>(KafkaTestRecords.retryEndOffsets(adminClient));
             Map<TopicPartition, Long> expectedDeadLetterOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, "webhook-events-dead-letter"));
             try (
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, KafkaTestRecords.endOffsets(adminClient, inputTopic));
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, expectedDeadLetterOffsets)
+                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, inputTopic));
+                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)
             ) {
                 for (WebhookEvent webhookEventToSend : List.of(unrelatedWebhookEvent, webhookEvent)) {
                     this.send(inputTopic, webhookEventToSend);
@@ -348,15 +328,7 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
-        this.awaitAttemptRows(eventId, 1);
-        return this.jdbcTemplate.queryForMap(
-                """
-                SELECT attempt_number, outcome, http_status, retry_count, replay_count, dead_lettered
-                FROM delivery_attempt
-                WHERE event_id = ?::uuid
-                """,
-                eventId
-        );
+        return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
     private void awaitAttemptRows(String eventId, int expectedCount) throws InterruptedException {
@@ -371,8 +343,7 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private int attemptRowCount(String eventId) {
-        Integer count = this.jdbcTemplate.queryForObject("SELECT count(*) FROM delivery_attempt WHERE event_id = ?::uuid", Integer.class, eventId);
-        return Objects.isNull(count) ? 0 : count;
+        return this.cassandraTestRows.attemptCount(eventId);
     }
 
     private static String retryConsumerUri(String topic) {

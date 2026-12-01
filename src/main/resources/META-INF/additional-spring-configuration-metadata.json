@@ -28,7 +28,7 @@
             "name": "camel.component.kafka.auto-commit-enable",
             "type": "java.lang.Boolean",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "If true, periodically commit to ZooKeeper the offset of messages already fetched by the consumer."
+            "description": "If true, periodically commit consumer offsets to Kafka."
         },
         {
             "name": "camel.component.kafka.allow-manual-commit",
@@ -52,7 +52,7 @@
             "name": "camel.component.kafka.auto-offset-reset",
             "type": "java.lang.String",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "What to do when there is no initial offset in ZooKeeper or if an offset is out of range."
+            "description": "What to do when Kafka has no committed offset for the group or the offset is out of range."
         },
         {
             "name": "camel.component.kafka.max-poll-interval-ms",
@@ -100,7 +100,7 @@
             "name": "camel.component.kafka.additional-properties",
             "type": "java.util.Map<java.lang.String,java.lang.Object>",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "Sets additional properties for either kafka consumer or kafka producer in case they can't be set directly on the camel configurations."
+            "description": "Additional properties for the Kafka clients. Confluent settings include schema.registry.url, auto.register.schemas, use.latest.version, value.subject.name.strategy, and value.schema.id.serializer."
         }
     ]
 }

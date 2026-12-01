@@ -6,7 +6,6 @@ import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
-import io.vertx.core.Vertx;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import org.apache.camel.CamelContext;
@@ -17,6 +16,7 @@ import org.apache.camel.component.kafka.DefaultKafkaClientFactory;
 import org.apache.camel.component.kafka.KafkaComponent;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
+import org.apache.camel.model.ProcessDefinition;
 import org.apache.camel.spi.RouteController;
 import org.apache.camel.spi.Synchronization;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
@@ -41,11 +41,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -81,6 +81,7 @@ import java.util.function.BiFunction;
 @CamelSpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.webhook.maximum-attempts=4")
+@Import(CassandraTestRows.class)
 class DeliveryPublicationRedeliveryIntegrationTests {
 
     private static final Instant NOW = Instant.parse("2026-07-25T12:00:00.123456789Z");
@@ -97,26 +98,15 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     @Autowired
     private ProducerTemplate producerTemplate;
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-    @Autowired
-    private Vertx registryVertx;
-    @MockitoBean
+    private CassandraTestRows cassandraTestRows;
+    @MockitoSpyBean
     private Clock clock;
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        String postgresHost = System.getenv().getOrDefault("POSTGRES_HOST", "localhost");
-        String postgresPort = System.getenv().getOrDefault("POSTGRES_PORT", "5432");
-        String postgresDatabase = System.getenv().getOrDefault("POSTGRES_DB", "gregor");
-        String kafkaPort = System.getenv().getOrDefault("KAFKA_PORT", "9092");
-
-        dynamicPropertyRegistry.add("spring.datasource.url", () -> "jdbc:postgresql://" + postgresHost + ":" + postgresPort + "/" + postgresDatabase);
-        dynamicPropertyRegistry.add("spring.datasource.username", () -> System.getenv().getOrDefault("POSTGRES_USER", "gregor"));
-        dynamicPropertyRegistry.add("spring.datasource.password", () -> System.getenv().getOrDefault("POSTGRES_PASSWORD", "gregor"));
-        dynamicPropertyRegistry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
         dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
         dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
@@ -190,9 +180,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                             KafkaTestRecords.drainRetries(adminClient, routeController, delayedOffsets, currentInstantReference);
                         }
                     };
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, inputOffsets);
-                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, attemptOffsets);
-                    KafkaConsumer<String, Object> retryKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, successorOffsets)
+                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets);
+                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(attemptOffsets);
+                    KafkaConsumer<String, Object> retryKafkaConsumer = KafkaTestRecords.consumer(successorOffsets)
             ) {
                 TEST_RECEIVER.fail(eventId);
                 this.producerTemplate.sendBodyAndHeaders("kafka:" + inputTopic, webhookEvent, Map.of(KafkaConstants.KEY, "wrong-inbound-key", KafkaConstants.PARTITION_KEY, inputTopicPartition.partition()));
@@ -411,9 +401,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                             KafkaTestRecords.drainRetries(adminClient, routeController, retryOffsets, currentInstantReference);
                         }
                     };
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, inputOffsets);
-                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, terminalOffsets.attemptOffsets());
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(this.registryVertx, terminalOffsets.deadLetterOffsets())
+                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets);
+                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.attemptOffsets());
+                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.deadLetterOffsets())
             ) {
                 TEST_RECEIVER.fail(eventId, terminalInput.audit().httpStatus());
                 this.producerTemplate.sendBodyAndHeaders(
@@ -452,7 +442,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         Assertions.assertThat(consumerRecord.topic()).isEqualTo(DEAD_LETTER_TOPIC);
         Assertions.assertThat(consumerRecord.key()).isEqualTo(expectedWebhookEvent.getEndpointId());
         Assertions.assertThat(consumerRecord.value()).isEqualTo(expectedWebhookEvent);
-        Assertions.assertThat(consumerRecord.headers()).allSatisfy(header -> Assertions.assertThat(header.key()).startsWith("apicurio."));
+        Assertions.assertThat(consumerRecord.headers()).isEmpty();
         return consumerRecord;
     }
 
@@ -478,7 +468,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         AdviceWith.adviceWith(
                 this.camelContext,
                 KafkaTestRecords.consumerRoute(topic),
-                adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveAddFirst().process(exchange -> {
+                adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveByType(ProcessDefinition.class).selectFirst().after().process(exchange -> {
                     if (Objects.equals(eventId, exchange.getMessage().getBody(WebhookEvent.class).getEventId())) {
                         int delivery = deliveryCounter.incrementAndGet();
                         if (delivery == 1 && publicationAcknowledgements.terminal) {
@@ -544,13 +534,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     }
 
     private List<Map<String, Object>> attemptRows(String eventId) {
-        return this.jdbcTemplate.queryForList(
-                """
-                SELECT attempt_number, retry_count, replay_count, outcome, http_status, dead_lettered
-                FROM delivery_attempt WHERE event_id = ?::uuid
-                """,
-                eventId
-        );
+        return this.cassandraTestRows.attempts(eventId, CassandraTestRows.AUDIT_RESULT_COLUMNS);
     }
 
     private void assertSignedRequests(String eventId, byte[] payloadBytes, int count) {

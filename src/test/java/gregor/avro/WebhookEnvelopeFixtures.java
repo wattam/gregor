@@ -1,6 +1,5 @@
 package gregor.avro;
 
-import gregor.dto.StoredWebhookEnvelope;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.apache.avro.Schema;
@@ -62,8 +61,8 @@ public final class WebhookEnvelopeFixtures {
                 .build();
     }
 
-    public static Schema parseStoredWriterSchema(StoredWebhookEnvelope storedWebhookEnvelope) {
-        return WebhookEnvelopeSchemas.parseSnapshot(storedWebhookEnvelope.writerSchemaJson());
+    public static byte[] frame(int writerSchemaId, byte[] datumBytes) {
+        return ByteBuffer.allocate(5 + datumBytes.length).put((byte) 0).putInt(writerSchemaId).put(datumBytes).array();
     }
 
     public static Schema phaseOneSchemaWith(String writerOnlyFieldsJson) {

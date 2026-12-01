@@ -1,12 +1,8 @@
 package gregor.config;
 
-import gregor.avro.ApicurioWebhookEnvelopeReader;
-import gregor.avro.WebhookEnvelopeCodec;
 import gregor.config.properties.KafkaTopicProperties;
 import gregor.route.WebhookRoute;
-import io.apicurio.registry.resolver.config.SchemaResolverConfig;
-import io.apicurio.registry.serde.kafka.config.KafkaSerdeConfig;
-import io.vertx.core.Vertx;
+import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import lombok.AllArgsConstructor;
 import org.apache.camel.Ordered;
 import org.apache.camel.component.kafka.DefaultKafkaClientFactory;
@@ -26,7 +22,6 @@ import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
 
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -36,16 +31,10 @@ public class KafkaConfiguration {
 
     private final KafkaTopicProperties kafkaTopicProperties;
 
-    @Bean(destroyMethod = "close")
-    public Vertx registryVertx() {
-        return Vertx.vertx();
-    }
-
     @Bean
-    public ComponentCustomizer kafkaComponentCustomizer(Vertx registryVertx) {
+    public ComponentCustomizer kafkaComponentCustomizer() {
         return ComponentCustomizer.builder(KafkaComponent.class).withOrder(Ordered.LOWEST).build(kafkaComponent -> {
-            kafkaComponent.getConfiguration().getAdditionalProperties().put(SchemaResolverConfig.VERTX_INSTANCE, registryVertx);
-            // Keep Camel from autowiring the dead-letter endpoint's factory onto the shared component.
+            // Keep Camel from autowiring an endpoint-specific factory onto the shared component.
             if (Objects.isNull(kafkaComponent.getKafkaClientFactory())) {
                 kafkaComponent.setKafkaClientFactory(new DefaultKafkaClientFactory());
             }
@@ -54,16 +43,22 @@ public class KafkaConfiguration {
 
     @Bean
     public KafkaClientFactory deadLetterKafkaClientFactory() {
-        return new DeadLetterKafkaClientFactory();
+        return new PersistenceKafkaClientFactory();
+    }
+
+    @Bean
+    public KafkaClientFactory deliveryAttemptKafkaClientFactory() {
+        return new PersistenceKafkaClientFactory();
     }
 
     @Lazy
     @Bean(destroyMethod = "close")
-    public ApicurioWebhookEnvelopeReader apicurioWebhookEnvelopeReader(Environment environment, Vertx registryVertx, WebhookEnvelopeCodec webhookEnvelopeCodec) {
-        Map<String, Object> serdeProperties = new HashMap<>(Binder.get(environment).bind("camel.component.kafka.additional-properties", Bindable.mapOf(String.class, Object.class)).orElseGet(Map::of));
-        serdeProperties.put(SchemaResolverConfig.VERTX_INSTANCE, registryVertx);
-        serdeProperties.put(KafkaSerdeConfig.ENABLE_HEADERS, true);
-        return new ApicurioWebhookEnvelopeReader(webhookEnvelopeCodec, serdeProperties);
+    public RestService schemaRegistryRestService(Environment environment) {
+        Map<String, Object> serdeProperties = Binder.get(environment).bind("camel.component.kafka.additional-properties", Bindable.mapOf(String.class, Object.class)).orElseGet(Map::of);
+        String schemaRegistryUrl = (String) serdeProperties.get("schema.registry.url");
+        RestService restService = new RestService(schemaRegistryUrl);
+        restService.configure(serdeProperties);
+        return restService;
     }
 
     @Bean
@@ -98,16 +93,27 @@ public class KafkaConfiguration {
 
     @Bean
     public NewTopic webhookEventsDeadLetterTopic() {
-        return this.newTopicWithDeleteCleanupPolicy(WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC, this.kafkaTopicProperties.deadLetterRetention());
+        Duration retention = this.kafkaTopicProperties.deadLetterRetention();
+        long retentionMillis;
+        try {
+            retentionMillis = Math.addExact(retention.toMillis(), retention.getNano() % 1_000_000 == 0 ? 0L : 1L);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Unsupported dead-letter retention for Cassandra TTL");
+        }
+        return this.newTopicWithDeleteCleanupPolicy(WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC, retentionMillis);
     }
 
     private NewTopic newTopicWithDeleteCleanupPolicy(String topicName, Duration retention) {
+        return this.newTopicWithDeleteCleanupPolicy(topicName, retention.toMillis());
+    }
+
+    private NewTopic newTopicWithDeleteCleanupPolicy(String topicName, long retentionMillis) {
         return TopicBuilder
                 .name(topicName)
                 .partitions(this.kafkaTopicProperties.defaultPartitions())
                 .replicas(this.kafkaTopicProperties.replicationFactor())
                 .config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE)
-                .config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(retention.toMillis()))
+                .config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(retentionMillis))
                 .build();
     }
 }

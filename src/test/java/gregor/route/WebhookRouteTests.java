@@ -1,11 +1,13 @@
 package gregor.route;
 
+import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.DeliveryAttemptResult;
 import gregor.dto.DeliveryOutcome;
+import gregor.exception.InvalidWebhookEnvelopeException;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
@@ -18,6 +20,7 @@ import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -50,6 +53,10 @@ class WebhookRouteTests {
     private ProducerTemplate producerTemplate;
     @MockitoBean
     private RestComponent restComponent;
+    @MockitoBean
+    private ConfluentAvroValueReader confluentAvroValueReader;
+
+    private final byte[] valueBytes = {0, 0, 0, 0, 17, 1};
     @MockitoSpyBean
     private WebhookProperties webhookProperties;
     @MockitoSpyBean
@@ -106,17 +113,16 @@ class WebhookRouteTests {
         if (Objects.equals(failedPublication, FailedPublication.ATTEMPT_DETAILS)) {
             Mockito.doThrow(publicationException).when(this.jsonMapper).writeValueAsBytes(details);
         }
+        Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
         Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenAnswer(_ -> {
             operations.add("HTTP");
             return new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, details);
         });
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
         Mockito.doAnswer(_ -> {
-                    operations.add("commit");
-                    return null;
-                })
-                .when(kafkaManualCommit)
-                .commit();
+            operations.add("commit");
+            return null;
+        }).when(kafkaManualCommit).commit();
 
         MockEndpoint attemptMockEndpoint = this.camelContext.getEndpoint(ATTEMPT_OUTPUT, MockEndpoint.class);
         attemptMockEndpoint.whenAnyExchangeReceived(_ -> {
@@ -144,7 +150,7 @@ class WebhookRouteTests {
         Throwable publicationFailure = Assertions.catchThrowable(
                 () -> this.producerTemplate.sendBodyAndHeaders(
                         INPUT,
-                        webhookEvent,
+                        this.valueBytes,
                         Map.of(
                                 KafkaConstants.MANUAL_COMMIT, kafkaManualCommit,
                                 KafkaConstants.KEY, "wrong-inbound-key",
@@ -225,10 +231,27 @@ class WebhookRouteTests {
         WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0);
         this.startDeliveryRoutes(consumerRoute);
 
-        this.producerTemplate.sendBodyAndHeaders(INPUT, webhookEvent, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic));
+        Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
+        this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic));
 
         Mockito.verify(kafkaManualCommit).commit();
         Mockito.verifyNoInteractions(this.restComponent);
+        for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
+            Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"webhook-events", "webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h"})
+    void leavesMalformedValuesUncommittedWithoutDeliveryOrPublication(String topic) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes(topic);
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        InvalidWebhookEnvelopeException exception = new InvalidWebhookEnvelopeException("Confluent Avro value framing is malformed");
+        Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenThrow(exception);
+        this.startDeliveryRoutes(consumerRoute);
+
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic))).hasRootCause(exception);
+        Mockito.verifyNoInteractions(this.restComponent, kafkaManualCommit);
         for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
             Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
         }

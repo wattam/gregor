@@ -1,5 +1,6 @@
 package gregor.route;
 
+import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
 import gregor.dto.RetryPublication;
@@ -30,28 +31,33 @@ public class WebhookRoute extends BaseRoute {
     public static final String WEBHOOK_EVENT_DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
 
     private final WebhookService webhookService;
+    private final ConfluentAvroValueReader confluentAvroValueReader;
 
     @Override
     public void configure() {
         super.configureErrorHandler();
 
         // @formatter:off
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_TOPIC), WebhookEvent.class)
+        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_TOPIC), byte[].class)
+            .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_DELIVERY_ATTEMPT_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1M_TOPIC), WebhookEvent.class)
+        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1M_TOPIC), byte[].class)
+            .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_10M_TOPIC), WebhookEvent.class)
+        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_10M_TOPIC), byte[].class)
+            .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1H_TOPIC), WebhookEvent.class)
+        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1H_TOPIC), byte[].class)
+            .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)
             .process(super::commitOffset);
@@ -92,11 +98,12 @@ public class WebhookRoute extends BaseRoute {
                     .end()
                 .end()
             .end();
-
-        super.routeDefinition(super.kafkaConsumerUri(PERSIST_DELIVERY_ATTEMPT_TOPIC), DeliveryAttempt.class)
-            .bean(this.webhookService, "persistDeliveryAttempt")
-            .process(super::commitOffset);
         // @formatter:on
+    }
+
+    private void decodeWebhookEvent(Exchange exchange) {
+        Message message = exchange.getMessage();
+        message.setBody(this.confluentAvroValueReader.readWebhookEvent((byte[]) message.getBody()));
     }
 
     private void prepareAttemptPublication(Exchange exchange) throws InvalidPayloadException {

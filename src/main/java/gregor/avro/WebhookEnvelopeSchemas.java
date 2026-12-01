@@ -8,18 +8,13 @@ import org.apache.avro.Schema;
 import org.apache.avro.SchemaParseException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
-import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
-import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
-import tools.jackson.core.ObjectWriteContext;
 import tools.jackson.core.json.JsonFactory;
 
-import java.io.StringWriter;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,11 +30,6 @@ final class WebhookEnvelopeSchemas {
         return new Schema.Parser(new EnvelopeParseContext(referencedSchemas));
     }
 
-    static Schema parseSnapshot(String schemaJson) {
-        requireSchemaJson(schemaJson);
-        return WebhookEnvelopeDiagnostics.withoutAvroSchemaLogging(() -> parser(Map.of()).parse(schemaJson));
-    }
-
     static void requireSchemaJson(String schemaJson) {
         // Avro allows comments and trims non-JSON whitespace after the root value.
         try (JsonParser jsonParser = JSON_FACTORY.createParser(ObjectReadContext.empty(), schemaJson)) {
@@ -47,26 +37,6 @@ final class WebhookEnvelopeSchemas {
                 throw new SchemaParseException("Expected one Avro JSON schema");
             }
         }
-    }
-
-    static Snapshot snapshot(Schema writerSchema) {
-        // Avro emits only one JSON definition per full name.
-        Map<String, Schema> namedSchemas = new HashMap<>();
-        mergeNamedDefinitions(namedSchemas, List.of(writerSchema));
-        String schemaJson = writerSchema.toString();
-        if (namedSchemas.values().stream().anyMatch(schema -> Objects.isNull(schema.getNamespace()) || schema.getAliases().stream().anyMatch(alias -> Strings.CS.startsWith(alias, ".")))) {
-            schemaJson = writeExplicitEmptyNamespaceNames(writerSchema, schemaJson);
-        }
-
-        Schema snapshotSchema = parseSnapshot(schemaJson);
-        Map<String, Schema> snapshotNamedSchemas = new HashMap<>();
-        mergeNamedDefinitions(snapshotNamedSchemas, List.of(snapshotSchema));
-        if (!Objects.equals(snapshotSchema, writerSchema)
-                || !Objects.equals(snapshotNamedSchemas.keySet(), namedSchemas.keySet())
-                || namedSchemas.entrySet().stream().anyMatch(entry -> hasMetadataMismatch(entry.getValue(), snapshotNamedSchemas.get(entry.getKey())))) {
-            throw new SchemaParseException("Avro writer schema snapshot differs from its source");
-        }
-        return new Snapshot(schemaJson, snapshotSchema);
     }
 
     static void mergeNamedDefinitions(Map<String, Schema> namedSchemas, Iterable<Schema> schemaRoots) {
@@ -134,91 +104,6 @@ final class WebhookEnvelopeSchemas {
             case RECORD, ENUM, FIXED -> true;
             default -> false;
         };
-    }
-
-    private static String writeExplicitEmptyNamespaceNames(Schema writerSchema, String schemaJson) {
-        StringWriter stringWriter = new StringWriter();
-        try (
-                JsonParser jsonParser = JSON_FACTORY.createParser(ObjectReadContext.empty(), schemaJson);
-                JsonGenerator jsonGenerator = JSON_FACTORY.createGenerator(ObjectWriteContext.empty(), stringWriter)
-        ) {
-            jsonParser.nextToken();
-            new SnapshotWriter(jsonParser, jsonGenerator).writeType(writerSchema, null);
-        }
-        return stringWriter.toString();
-    }
-
-    record Snapshot(String schemaJson, Schema schema) {
-    }
-
-    private record SnapshotWriter(JsonParser jsonParser, JsonGenerator jsonGenerator) {
-
-        private void writeType(Schema schema, String namespace) {
-            switch (this.jsonParser.currentToken()) {
-                case VALUE_STRING -> {
-                    if (Objects.nonNull(namespace) && isNamed(schema) && Objects.isNull(schema.getNamespace())) {
-                        // A short name could bind in the enclosing namespace. Use Avro's empty-namespace alias spelling for references too.
-                        this.jsonGenerator.writeString("." + schema.getName());
-                    } else {
-                        this.jsonGenerator.copyCurrentEvent(this.jsonParser);
-                    }
-                }
-                case START_ARRAY -> {
-                    this.jsonGenerator.writeStartArray();
-                    for (Schema branchSchema : schema.getTypes()) {
-                        this.jsonParser.nextToken();
-                        this.writeType(branchSchema, namespace);
-                    }
-                    this.jsonParser.nextToken();
-                    this.jsonGenerator.writeEndArray();
-                }
-                case START_OBJECT -> this.writeTypeObject(schema, namespace);
-                default -> throw new SchemaParseException("Unexpected Avro schema JSON");
-            }
-        }
-
-        private void writeTypeObject(Schema schema, String namespace) {
-            this.jsonGenerator.writeStartObject();
-            while (Objects.equals(this.jsonParser.nextToken(), JsonToken.PROPERTY_NAME)) {
-                String propertyName = this.jsonParser.currentName();
-                this.jsonGenerator.writeName(propertyName);
-                this.jsonParser.nextToken();
-                switch (propertyName) {
-                    case "fields" -> this.writeFields(schema);
-                    case "items" -> this.writeType(schema.getElementType(), namespace);
-                    case "values" -> this.writeType(schema.getValueType(), namespace);
-                    case "aliases" -> {
-                        this.jsonGenerator.writeStartArray();
-                        schema.getAliases().forEach(this.jsonGenerator::writeString);
-                        this.jsonGenerator.writeEndArray();
-                        this.jsonParser.skipChildren();
-                    }
-                    default -> this.jsonGenerator.copyCurrentStructure(this.jsonParser);
-                }
-            }
-            this.jsonGenerator.writeEndObject();
-        }
-
-        private void writeFields(Schema schema) {
-            this.jsonGenerator.writeStartArray();
-            for (Schema.Field field : schema.getFields()) {
-                this.jsonParser.nextToken();
-                this.jsonGenerator.writeStartObject();
-                while (Objects.equals(this.jsonParser.nextToken(), JsonToken.PROPERTY_NAME)) {
-                    String propertyName = this.jsonParser.currentName();
-                    this.jsonGenerator.writeName(propertyName);
-                    this.jsonParser.nextToken();
-                    if (Objects.equals("type", propertyName)) {
-                        this.writeType(field.schema(), schema.getNamespace());
-                    } else {
-                        this.jsonGenerator.copyCurrentStructure(this.jsonParser);
-                    }
-                }
-                this.jsonGenerator.writeEndObject();
-            }
-            this.jsonParser.nextToken();
-            this.jsonGenerator.writeEndArray();
-        }
     }
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)

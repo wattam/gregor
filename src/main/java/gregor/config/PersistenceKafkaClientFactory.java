@@ -15,7 +15,7 @@ import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-final class DeadLetterKafkaClientFactory extends DefaultKafkaClientFactory {
+final class PersistenceKafkaClientFactory extends DefaultKafkaClientFactory {
 
     // Share unacknowledged positions across all clients created for this endpoint.
     private final ConcurrentMap<TopicPartition, Long> pendingOffsets = new ConcurrentHashMap<>();

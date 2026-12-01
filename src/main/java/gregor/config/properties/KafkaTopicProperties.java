@@ -15,5 +15,5 @@ public record KafkaTopicProperties(
         @Min(1) int defaultPartitions,
         @Min(1) @Max(Short.MAX_VALUE) int replicationFactor,
         @NotNull @DurationMin(hours = 1, inclusive = false) Duration retryRetention,
-        @NotNull @DurationMin(inclusive = false) Duration deadLetterRetention
+        @NotNull @DurationMin(millis = 1) Duration deadLetterRetention
 ) {}

@@ -25,6 +25,10 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class RestComponent {
 
+    public static final String TIMEOUT_MESSAGE = "Webhook request timed out.";
+    public static final String INVALID_RESPONSE_MESSAGE = "Webhook response was invalid.";
+    public static final String CONNECTION_FAILURE_MESSAGE = "Webhook connection failed.";
+
     private static final int MAXIMUM_RESPONSE_READ_BYTES = 4_096;
 
     private final RestClient restClient;
@@ -91,9 +95,9 @@ public class RestComponent {
         details.put("type", transportFailure.failureType());
         details.put("exceptionClass", transportFailure.failureThrowable().getClass().getSimpleName());
         String failureMessage = switch (transportFailure.failureType()) {
-            case "TIMEOUT" -> "Webhook request timed out.";
-            case "INVALID_RESPONSE" -> "Webhook response was invalid.";
-            default -> "Webhook connection failed.";
+            case "TIMEOUT" -> TIMEOUT_MESSAGE;
+            case "INVALID_RESPONSE" -> INVALID_RESPONSE_MESSAGE;
+            default -> CONNECTION_FAILURE_MESSAGE;
         };
         details.put("message", failureMessage);
         return Map.copyOf(details);

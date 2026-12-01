@@ -13,7 +13,6 @@ import gregor.dto.RetryTier;
 import gregor.dto.WebhookRouteMessage;
 import gregor.exception.EligibilityWaitInterruptedException;
 import gregor.exception.EventPublicationException;
-import gregor.repository.DeliveryAttemptRepository;
 import gregor.route.WebhookRoute;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,11 +21,9 @@ import org.apache.camel.Header;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -48,7 +45,6 @@ public class WebhookService {
     );
 
     private final RestComponent restComponent;
-    private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final ObjectMapper objectMapper;
     private final WebhookProperties webhookProperties;
     private final KafkaConsumerProperties kafkaConsumerProperties;
@@ -219,36 +215,6 @@ public class WebhookService {
         return Optional.of(RETRY_TIERS.get(retryCount));
     }
 
-    @Transactional
-    public void persistDeliveryAttempt(@Body DeliveryAttempt deliveryAttempt) {
-        byte[] detailsBytes = copy(deliveryAttempt.getDetails());
-        try {
-            this.objectMapper.readTree(detailsBytes);
-        } catch (Exception exception) {
-            throw new IllegalArgumentException("Delivery attempt details must contain valid JSON", exception);
-        }
-        String detailsJson = new String(detailsBytes, StandardCharsets.UTF_8);
-        int insertedRowCount = this.deliveryAttemptRepository.insertIfAbsent(
-                UUID.fromString(deliveryAttempt.getAttemptId()),
-                UUID.fromString(deliveryAttempt.getEventId()),
-                UUID.fromString(deliveryAttempt.getTenantId()),
-                UUID.fromString(deliveryAttempt.getEndpointId()),
-                deliveryAttempt.getEventType(),
-                deliveryAttempt.getAttemptNumber(),
-                deliveryAttempt.getOutcome().name(),
-                deliveryAttempt.getHttpStatus(),
-                deliveryAttempt.getLatencyMs(),
-                deliveryAttempt.getAttemptedAt(),
-                detailsJson,
-                deliveryAttempt.getRetryCount(),
-                deliveryAttempt.getReplayCount(),
-                deliveryAttempt.getDeadLettered()
-        );
-        if (insertedRowCount != 0 && insertedRowCount != 1) {
-            throw new IllegalStateException("Unexpected delivery attempt insert count: " + insertedRowCount);
-        }
-    }
-
     private static void restoreInterruptIfNeeded(Throwable throwable) {
         for (Throwable currentThrowable = throwable; Objects.nonNull(currentThrowable); currentThrowable = currentThrowable.getCause()) {
             if (currentThrowable instanceof InterruptedException) {
@@ -264,12 +230,5 @@ public class WebhookService {
             case RETRYABLE_FAILURE -> gregor.avro.DeliveryOutcome.RETRYABLE_FAILURE;
             case PERMANENT_FAILURE -> gregor.avro.DeliveryOutcome.PERMANENT_FAILURE;
         };
-    }
-
-    private static byte[] copy(ByteBuffer sourceByteBuffer) {
-        ByteBuffer duplicateByteBuffer = sourceByteBuffer.duplicate();
-        byte[] bytes = new byte[duplicateByteBuffer.remaining()];
-        duplicateByteBuffer.get(bytes);
-        return bytes;
     }
 }

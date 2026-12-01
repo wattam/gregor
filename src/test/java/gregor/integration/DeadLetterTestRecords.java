@@ -2,12 +2,6 @@ package gregor.integration;
 
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
-import io.apicurio.registry.resolver.client.RegistryArtifactReference;
-import io.apicurio.registry.resolver.client.RegistryClientFacade;
-import io.apicurio.registry.resolver.client.RegistryClientFacadeFactory;
-import io.apicurio.registry.resolver.client.RegistryVersionCoordinates;
-import io.apicurio.registry.resolver.config.SchemaResolverConfig;
-import io.vertx.core.Vertx;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.apache.avro.generic.GenericRecord;
@@ -16,18 +10,18 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Headers;
-import org.apache.kafka.common.header.internals.RecordHeaders;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.core.env.Environment;
+import org.assertj.core.api.Assertions;
+import tools.jackson.databind.ObjectMapper;
 
-import java.nio.ByteBuffer;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
@@ -35,21 +29,27 @@ final class DeadLetterTestRecords {
 
     static final String GROUP_ID = "webhook-events-dead-letter";
     static final String ROUTE_ID = KafkaTestRecords.consumerRoute(GROUP_ID);
-    static final List<String> APPLICATION_TOPICS = List.of("webhook-events", "persist-delivery-attempt", "webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h", "webhook-events-dead-letter");
+    static final List<String> APPLICATION_TOPICS = List.of("webhook-events", "persist-delivery-attempt", "webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h", GROUP_ID);
 
-    static RegistryClientFacade registry(Environment environment, Vertx registryVertx) {
-        Map<String, Object> serdeProperties = new HashMap<>(Binder.get(environment).bind("camel.component.kafka.additional-properties", Bindable.mapOf(String.class, Object.class)).get());
-        serdeProperties.put(SchemaResolverConfig.VERTX_INSTANCE, registryVertx);
-        return RegistryClientFacadeFactory.create(new SchemaResolverConfig(serdeProperties));
+    static int registerCurrent() throws Exception {
+        return register("gregor-it-current-webhook", WebhookEvent.getClassSchema().toString(), List.of());
     }
 
-    static RegistryVersionCoordinates registerCurrent(RegistryClientFacade registryClientFacade) {
-        return register(registryClientFacade, "current", WebhookEvent.getClassSchema().toString(), Set.of());
-    }
-
-    static RegistryVersionCoordinates register(RegistryClientFacade registryClientFacade, String fixtureName, String schemaJson, Set<RegistryArtifactReference> registryArtifactReferences) {
-        // Reuse fixture versions across runs. These artifacts are never the application's topic artifacts.
-        return registryClientFacade.createSchema("AVRO", "default", "gregor-it-dead-letter-" + fixtureName, null, "FIND_OR_CREATE_VERSION", false, schemaJson, registryArtifactReferences);
+    static int register(String subject, String schemaJson, List<Map<String, Object>> references) throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        HttpRequest httpRequest = HttpRequest
+                .newBuilder(URI.create(KafkaTestRecords.registryUrl() + "/subjects/" + subject + "/versions"))
+                .header("Content-Type", "application/vnd.schemaregistry.v1+json")
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(Map.of("schemaType", "AVRO", "schema", schemaJson, "references", references))))
+                .build();
+        try (HttpClient httpClient = HttpClient.newHttpClient()) {
+            HttpResponse<String> httpResponse = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            Assertions.assertThat(httpResponse.statusCode()).as("register fixture subject %s", subject).isEqualTo(200);
+            int writerSchemaId = objectMapper.readTree(httpResponse.body()).get("id").asInt();
+            Assertions.assertThat(writerSchemaId).isPositive();
+            return writerSchemaId;
+        }
     }
 
     static GenericRecord terminalDatum(String eventId, int replayCount, Instant nextEligibleAt) {
@@ -59,15 +59,6 @@ final class DeadLetterTestRecords {
         genericRecord.put("deliveryAttemptCount", 4);
         genericRecord.put("replayCount", replayCount);
         return genericRecord;
-    }
-
-    static byte[] prefix(RegistryVersionCoordinates coordinates, byte[] datumBytes) {
-        // Default Apicurio prefix: magic byte, four-byte content ID, then the binary datum.
-        return ByteBuffer.allocate(1 + Integer.BYTES + datumBytes.length).put((byte) 0).putInt(Math.toIntExact(coordinates.getContentId())).put(datumBytes).array();
-    }
-
-    static Headers idHeader(String headerName, long id) {
-        return new RecordHeaders().add(headerName, ByteBuffer.allocate(Long.BYTES).putLong(id).array());
     }
 
     static RecordMetadata send(KafkaProducer<String, byte[]> kafkaProducer, TopicPartition topicPartition, Instant timestamp, String key, byte[] valueBytes, Headers headers) throws Exception {

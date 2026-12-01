@@ -5,12 +5,10 @@ logging:
         root: WARN
         org.apache.kafka.common.config: WARN
         org.apache.camel: WARN
-        org.hibernate: WARN
 
 gregor:
-    dead-letter:
-        cleanup-interval: 1d # Keep background cleanup out of routine H2 and shared-store fixtures.
-        cleanup-batch-size: 100
+    cassandra:
+        keyspace: ${CASSANDRA_KEYSPACE:gregor}
     kafka:
         listener-concurrency: 1
         topics:
@@ -38,25 +36,27 @@ camel:
             max-poll-interval-ms: ${KAFKA_MAX_POLL_INTERVAL_MS:4500000}
             connection-max-idle-ms: ${camel.component.kafka.max-poll-interval-ms}
             key-serializer: org.apache.kafka.common.serialization.StringSerializer
-            value-serializer: io.apicurio.registry.serde.avro.AvroKafkaSerializer
+            value-serializer: gregor.avro.ConfluentAvroValueSerializer
             key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-            value-deserializer: io.apicurio.registry.serde.avro.AvroKafkaDeserializer
+            value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
             additional-properties:
-                "[apicurio.registry.url]": ${APICURIO_REGISTRY_URL:http://localhost:${SCHEMA_REGISTRY_PORT:8081}/apis/registry/v3}
-                "[apicurio.registry.use-specific-avro-reader]": true
-                "[apicurio.registry.auto-register]": true
+                "[schema.registry.url]": ${SCHEMA_REGISTRY_URL:http://localhost:${SCHEMA_REGISTRY_PORT:8081}}
+                "[auto.register.schemas]": true
+                "[use.latest.version]": false
+                "[value.subject.name.strategy]": io.confluent.kafka.serializers.subject.TopicNameStrategy
+                "[value.schema.id.serializer]": io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer
 
 spring:
     application:
         name: gregor
-    datasource:
-        url: jdbc:h2:mem:gregor;DB_CLOSE_DELAY=-1
-        username: sa
-        password:
-    jpa:
-        open-in-view: false
-        hibernate:
-            ddl-auto: none # Tests that exercise persistence override this and use PostgreSQL
+    cassandra:
+        contact-points: ${CASSANDRA_CONTACT_POINTS:localhost:${CASSANDRA_PORT:9042}}
+        local-datacenter: datacenter1
     kafka:
         admin:
             auto-create: false
+
+management:
+    health:
+        cassandra:
+            enabled: false

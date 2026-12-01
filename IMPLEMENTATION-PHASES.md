@@ -20,7 +20,7 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2H            | Implemented                        | Phase 2G                                                            |
 | Phase 2I through 2J | Planned                            | Phase 2H, in listed order                                           |
 | Phase 3A through 3J | Planned                            | Phase 2; subphases in listed order                                  |
-| Phase 4A through 4F | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
+| Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
 
@@ -31,12 +31,12 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 - Keep the application runnable and its behavior coherent after the increment. Ship infrastructure ahead of behavior only when the
   increment states exactly which paths stay inactive and proves the active paths unchanged.
 - Preserve at-least-once Kafka-to-HTTP behavior and document every new duplicate-delivery window.
-- Add unit tests for domain decisions and integration tests for Kafka, PostgreSQL, HTTP, restart, and failure boundaries affected by the
+- Add unit tests for domain decisions and integration tests for Kafka, Confluent Schema Registry, Cassandra, HTTP, restart, and failure boundaries affected by the
   increment.
-- Require Kafka acknowledgement before reporting publication success or committing a source offset. Distinguish durable outbox
-  acceptance from Kafka publication.
-- Add backward-compatible Avro defaults and regenerate Java from `.avsc` files; never edit generated Avro Java.
-- Add database migrations and rollback/compatibility notes before relying on new persisted state.
+- Require Kafka acknowledgement before reporting publication success or committing a source offset. Distinguish durable replay acceptance
+  from Kafka publication.
+- Add backward-compatible Avro defaults and regenerate Java from `.avsc` files. Verify compatibility with older Confluent-framed writers.
+- Define Cassandra key evolution and compatibility checks before relying on new persisted state.
 - Validate new configuration at startup and document its environment overrides.
 - Update operational documentation and security boundaries together with the behavior they describe.
 - Run the repository's complete test workflow before calling the increment complete.
@@ -48,7 +48,7 @@ signed webhook delivery and durable logical-attempt history.
 
 ### Tasks
 
-- [x] Expose `POST /api/events` as a public REST API that validates events and publishes Avro envelopes to the `webhook-events` Kafka topic.
+- [x] Expose `POST /api/events` as a local REST API that validates events and publishes Confluent Avro values to the `webhook-events` Kafka topic.
 - [x] Key source records by endpoint ID so Kafka preserves per-endpoint ordering within the source topic.
 - [x] Consume events in a delivery-worker consumer group and POST opaque JSON payloads to one configured endpoint.
 - [x] Sign requests with Standard Webhooks HMAC-SHA256 headers and a configured `whsec_` secret.
@@ -56,20 +56,21 @@ signed webhook delivery and durable logical-attempt history.
   `5xx` responses.
 - [x] Treat `2xx` as success and redirects and other `4xx` responses as permanent failures.
 - [x] Complete all immediate attempts for one event before processing the next event from the same Kafka partition.
-- [x] Publish every logical delivery attempt to `persist-delivery-attempt` and persist it to PostgreSQL through a separate consumer group.
-- [x] Store typed attempt fields with JSONB error or response details while excluding payloads and signing secrets.
-- [x] Deduplicate attempt persistence by event ID and attempt number without claiming exactly-once HTTP delivery.
+- [x] Publish every logical delivery attempt to `persist-delivery-attempt`. Consume it in a separate group and commit only after confirmed Cassandra persistence.
+- [x] Store typed attempt fields and a frozen map of structured audit details. Exclude payloads, receiver bodies, and signing secrets.
+- [x] Insert the first audit per event ID and attempt number conditionally, without TTL or overwrite. This does not give exactly-once HTTP delivery.
 - [x] Expose `POST /api/mocked-webhook-receiver` as a public local receiver that verifies signatures and acts as the default development
   destination.
 - [x] Require Kafka acknowledgement before accepting an ingest request or completing an attempt publication.
 - [x] Preserve at-least-once delivery when a worker stops after an HTTP request but before committing its Kafka offset.
-- [x] Use the local Kafka, PostgreSQL, and Apicurio Registry services with environment-overridable operational configuration where supported.
+- [x] Use the local Kafka, Confluent Schema Registry, and Cassandra stack. Keep writer IDs and schemas in the Kafka-backed compacted `_schemas` topic.
+- [x] Verify Confluent Avro interoperability and schema ID durability across a registry restart.
 
 ### Known limitations
 
 - Immediate attempt numbers run from 1 through 4 for each consumption of a source event. If Kafka redelivers the source record, numbering
   starts again at 1.
-- PostgreSQL deduplicates `(event_id, attempt_number)`. A repeated physical HTTP request caused by source-record redelivery can therefore
+- Cassandra deduplicates `(event_id, attempt_number)`. A repeated physical HTTP request caused by source-record redelivery can therefore
   share a logical attempt number and does not create another database row.
 - HTTP delivery happens before attempt publication and source-offset commit. A failure between those operations can leave the first
   physical request without an attempt record before Kafka redelivers the source event. This is expected at-least-once behavior, not
@@ -98,14 +99,13 @@ Strict FIFO is deferred to Phase 6.
   to `0`, and integer `replayCount` defaulting to `0`.
 - [x] Extend `DeliveryAttempt` with integer `retryCount` defaulting to `0`, integer `replayCount` defaulting to `0`, and boolean
   `deadLettered` defaulting to `false`. Keep the existing HTTP outcome values unchanged.
-- [x] Regenerate Avro Java and verify old/defaulted records still deserialize. Do not add an explicit schema-version field or a second
-  event schema.
+- [x] Verify older Confluent-framed writers fill the current Avro defaults. Use numeric writer IDs and pinned references, not an explicit schema-version field.
 - [x] Persist the new attempt audit fields without storing customer payloads or signing secrets.
 - [x] Add `gregor.webhook.maximum-attempts`, default it to `4`, accept values from `1` through `4`, and reject other values at startup.
 - [x] Add retry retention through `gregor.kafka.topics.retry-retention` and `KAFKA_RETRY_TOPIC_RETENTION`, default it to 7 days, and require
   it to be greater than 1 hour.
 - [x] Add dead-letter retention through `gregor.kafka.topics.dead-letter-retention` and `KAFKA_DEAD_LETTER_TOPIC_RETENTION`, default it to
-  30 days, and require it to be positive.
+  30 days, and require at least `1ms` and a supported Cassandra TTL. Round Kafka dead-letter retention up to milliseconds.
 - [x] Declare `webhook-events-retry-1m`, `webhook-events-retry-10m`, `webhook-events-retry-1h`, and
   `webhook-events-dead-letter` with delete cleanup, the configured default partition count and replication factor, and the appropriate
   configured retention.
@@ -115,8 +115,7 @@ Strict FIFO is deferred to Phase 6.
 
 #### Completion gate
 
-The service still performs the Phase 1 delivery loop, but all compatible contracts, persistence columns, validated settings, and Kafka
-topics needed by the next increment exist and pass the full test suite.
+The compatible contracts, validated settings, Cassandra audit fields, and Kafka topics support Phase 2. Independent Confluent consumers decode published values, and current readers decode compatible older writers.
 
 #### Status notes
 
@@ -235,60 +234,56 @@ exhausted event stops after its final tier and produces no dead-letter record ye
 
 #### Completion gate
 
-A committed terminal result has an acknowledged dead letter and terminal attempt. There is no Gregor dead-letter consumer.
+A committed terminal result has an acknowledged dead letter and terminal attempt, independently of Cassandra persistence.
 
 ### Phase 2F: Dead-letter occurrence model and envelope codec (IMPLEMENTED)
 
-**Goal:** Define a persistable, replay-ready representation of one terminal delivery generation.
+**Goal:** Keep the exact event datum and writer identity for one terminal delivery generation.
 
 #### Tasks
 
-- [x] Define a dead-letter occurrence model keyed by a unique occurrence ID and unique event/replay generation.
-- [x] Store the original opaque Avro event envelope, dead-letter timestamp, replay state, and replay generation; never store a signing
-  secret.
-- [x] Add a binary Avro codec for storing and reconstructing the exact event envelope, including registry-resolved schema handling.
-- [x] Add retained-occurrence lookup operations for later reads and replay.
-- [x] Document the schema addition, rollback expectations, and local database recreation requirement.
-- [x] Test envelope round trips across schema versions, generation uniqueness, payload and secret exclusion, and lookup behavior.
+- [x] Define a Cassandra occurrence keyed by event ID and replay generation with a distinct occurrence ID locator.
+- [x] Retain the Kafka timestamp, exact deadline, replay state, numeric writer schema ID, and original unframed binary Avro datum.
+- [x] Resolve the exact writer ID with pinned transitive references. Store no schema JSON, Kafka headers, or signing material.
+- [x] Provide internal retained lookups by occurrence ID, logical key, and highest retained replay generation.
+- [x] Verify decoding of compatible older writers and pinned references after newer reference versions are registered.
 
 #### Completion gate
 
-The envelope codec and occurrence table are available internally. Gregor has no dead-letter consumer or automatic occurrence writer.
+All retained lookups return the original occurrence and writer data. The binary datum decodes with the original reference graph.
 
 ### Phase 2G: Idempotent dead-letter persistence (IMPLEMENTED)
 
-**Goal:** Persist each terminal generation exactly once per generation before committing offsets.
+**Goal:** Confirm the retained first write before committing its Kafka offset.
 
 #### Tasks
 
-- [x] Consume the dead-letter topic in a separate consumer group.
-- [x] Insert occurrences idempotently before committing offsets so a duplicate record cannot create a second occurrence for one generation.
-- [x] Use Kafka publication time as the dead-letter time so redelivery does not extend retention.
-- [x] Fail the consumption without committing when persistence fails so Kafka redelivers the record.
-- [x] Test duplicate consumption, persistence failure and redelivery, restart recovery, and repeated generations.
+- [x] Consume the dead-letter topic in a separate group without calling the receiver.
+- [x] Conditionally insert the canonical row and occurrence ID locator in one Cassandra partition and batch. Reject collisions with other logical keys.
+- [x] Validate the frame, schema, datum, identity, and Kafka timestamp before expiry or persistence decisions.
+- [x] Leave offsets uncommitted when persistence is unconfirmed. Retry a pending record before later records on its partition after resume. Use broker offsets on restart.
+- [x] Verify retained duplicates, colliding IDs, and recovery after failed persistence or a lost offset commit.
 
 #### Completion gate
 
-Every terminal event is an idempotently persisted dead-letter occurrence that is written before its offset commits.
+A retained record commits only after confirmed persistence or confirmation of its first write. Duplicate delivery does not change stored columns, write identity, or TTL.
 
-### Phase 2H: Dead-letter retention and cleanup (IMPLEMENTED)
+### Phase 2H: Exact retained reads and Cassandra TTL (IMPLEMENTED)
 
-**Goal:** Bound retained dead-letter state without hiding it from operators before it expires.
+**Goal:** Keep exact logical expiry and expire data independently of Gregor.
 
 #### Tasks
 
-- [x] Exclude expired occurrences from every read immediately at the configured dead-letter retention boundary.
-- [x] Add scheduled physical cleanup with a validated interval and bounded batch size.
-- [x] Keep cleanup safe with concurrent readers, replay requests, and multiple instances.
-- [x] Add retained-volume and cleanup metrics and logs without payloads or signing secrets.
-- [x] Test the expiry boundary just inside and just outside retention, cleanup batching, concurrent cleanup, and read exclusion before
-  physical deletion.
+- [x] Store the deadline as epoch seconds and nanoseconds. Exclude rows at and after that instant. Filter before choosing the latest retained generation.
+- [x] Skip storage for valid expired records. Keep existing deadlines and TTL unchanged on redelivery and configuration changes.
+- [x] Give canonical and locator rows the same padded whole-second Cassandra TTL. Reject unsupported retention at startup.
+- [x] Verify exact fractional boundaries, paging fallback, clock skew allowance, and expiry of both rows without Gregor.
 
 #### Completion gate
 
-Retained occurrences are retention-bounded, expired state disappears from reads immediately, and physical cleanup is observable.
+No retained lookup returns an expired row. Cassandra TTL expires both rows independently of Kafka log retention and Gregor processes.
 
-### Phase 2I: Single-occurrence replay API
+### Phase 2I: Single-occurrence replay API (PLANNED)
 
 **Goal:** Accept at most one durable replay command per retained dead-letter occurrence. Give the same delivery a fresh attempt budget.
 
@@ -296,33 +291,23 @@ Retained occurrences are retention-bounded, expired state disappears from reads 
 
 - [ ] Define `(tenantId, eventId, endpointId)` as the stable delivery key, with one delivery per endpoint per source event. Keep
   `eventId` for grouping and `endpointId` as the Kafka key. Preserve the delivery key through retries, replay, attempts, and dead letters.
-- [ ] Deduplicate attempts by delivery key, replay generation, and attempt number. Deduplicate dead letters by delivery key and replay
-  generation. Backfill tenant and endpoint for existing occurrences from the stored envelopes without changing `occurrenceId`.
+- [ ] Evolve Cassandra keys to deduplicate attempts by delivery key, replay generation, and attempt number. Deduplicate occurrences by delivery key and replay generation. Backfill tenant and endpoint from stored Confluent envelopes without changing `occurrenceId`. Do not import former backend state.
 - [ ] Keep `deliveryAttemptCount` cumulative along the replay chain. Apply `gregor.webhook.maximum-attempts` per generation in both the
   delivery guard and the retry planner. Use the cumulative count as the generation attempt count for legacy generation-zero envelopes.
 - [ ] Start replay at the next generation with its own attempt budget, reset retry tier and next-eligible time, and preserve the original
   event metadata, payload bytes, cumulative attempt count, and `webhook-id`. Carry the generation and counters through retry envelopes,
   attempt records, and dead letters.
-- [ ] Verify Avro compatibility with old writer data and test the PostgreSQL migration and deduplication with deliveries that share an
-  event ID but have different endpoints.
+- [ ] Verify Avro compatibility with older Confluent writers. Verify that Cassandra key evolution preserves occurrence IDs and keeps independent deliveries separate when they share an event ID but have different endpoints.
 
 #### Replay acceptance and publication
 
-- [ ] Expose `POST /api/dead-letter-occurrences/{occurrenceId}/replay` with an empty request body. Lock that occurrence and recheck
-  retention in the write transaction. Never resolve the request to a newer occurrence.
-- [ ] Mark the occurrence accepted and insert a PostgreSQL outbox command in the same transaction. Enforce uniqueness by source
-  occurrence ID. Assign the replay command ID and generation once. Keep the command publishable after source occurrence cleanup, never
-  store signing secrets, and remove the outbox payload after confirmed publication.
-- [ ] Return `202 Accepted` with `eventId` and `replayCommandId` after the database commits. This means durably queued, not published.
-  Return `404` for an unknown or expired occurrence, `409` for a retained occurrence already accepted, and `503` if durable acceptance
-  cannot be confirmed.
-- [ ] Relay committed commands to the source topic with the original endpoint Kafka key. Retry pending commands with backoff after
-  publication failure or restart. Mark a command published only after Kafka acknowledges it. Repeated publication carries the same
-  command ID, delivery key, and generation. HTTP delivery remains at least once.
-- [ ] Document trusted-local access until Phase 5A adds authentication, the acceptance and publication guarantees, and outbox payload
-  handling.
-- [ ] Test concurrent requests, unknown and expired occurrences, retention races, and transaction rollback. Verify that rollback publishes
-  nothing and that a command accepted before expiry still publishes after occurrence cleanup.
+- [ ] Expose `POST /api/dead-letter-occurrences/{occurrenceId}/replay` with an empty body. Use Cassandra conditional admission for the exact source occurrence. Check retention at admission against the exact stored deadline, not whole-second TTL. Never substitute a newer occurrence.
+- [ ] Atomically mark acceptance and create one durable command per source occurrence ID. Co-locate both writes in one Cassandra partition or use an equivalent atomic conditional design. Do not extend source TTL.
+- [ ] Assign the command ID and generation once. Keep the command payload independent of occurrence expiry until Kafka confirms publication. Do not store signing secrets.
+- [ ] Return `202 Accepted` with `eventId` and `replayCommandId` only after durable acceptance. Return `404` for unknown or expired, `409` for retained and already accepted, and `503` for unconfirmed acceptance.
+- [ ] Publish durable commands to `webhook-events` keyed by `endpointId`. Recover pending commands after restart and retry with the same command ID, delivery key, and generation. Mark publication only after Kafka acknowledges it. HTTP delivery remains at least once.
+- [ ] Document trusted-local access until Phase 5A adds authentication, and the acceptance, publication, and command payload guarantees.
+- [ ] Test concurrent requests, unknown and expired occurrences, retention races, no-secret handling, and failed conditional admission. Verify that an admitted command remains publishable after source expiry and that rejected admission publishes nothing.
 - [ ] Test retry after a lost response when a newer occurrence exists. Verify that the retry never accepts the newer occurrence.
 - [ ] Test a Kafka outage and a relay crash after acknowledgement but before recording publication. Verify that accepted work survives
   and that resends preserve the command ID and generation.
@@ -330,16 +315,15 @@ Retained occurrences are retention-bounded, expired state disappears from reads 
 
 #### Completion gate
 
-One retained occurrence can create at most one durable replay command. The relay publishes accepted commands on recovery and may repeat
-publication under the same command ID. Replay re-enters delivery with the original delivery key, cumulative numbering, and a fresh attempt budget.
+A retained occurrence can create at most one durable replay command without extending its TTL. Verify all four HTTP statuses, endpoint-scoped deduplication, concurrency and retention races, and recovery of pending commands after restart. Kafka acknowledgements control publication confirmation. Replay keeps the original delivery key, cumulative numbering, and a fresh generation budget.
 
-### Phase 2J: Replay-aware delivery auditing
+### Phase 2J: Replay-aware delivery auditing (PLANNED)
 
 **Goal:** Make repeated generations of one delivery independently auditable.
 
 #### Tasks
 
-- [ ] Retain a distinct dead-letter occurrence for each terminal generation instead of overwriting an earlier occurrence.
+- [ ] Keep a distinct Cassandra occurrence and first-write audit history per replay generation. Preserve exact occurrence deadlines.
 - [ ] Record replayed attempts in the normal attempt stream; do not create a synthetic attempt for replay acceptance.
 - [ ] Verify that `webhook-id` stays stable and that each physical request computes its timestamp and signature anew.
 - [ ] Document cumulative numbering, generation-scoped deduplication, and how replay acceptance and publication interact with dead-letter
@@ -355,7 +339,7 @@ replay acceptance, and all Phase 2 acceptance criteria pass.
 ## Phase 3: Endpoint Health and Delivery Protection (PLANNED)
 
 Phase 3 is split so that every protection mechanism gets a durable state model before it is allowed to change delivery decisions. This order
-avoids implementing circuit breakers, disablement, or rate limits before there is trustworthy endpoint state to support them.
+avoids implementing circuit breakers, disablement, or rate limits before there is trustworthy endpoint state to support them. Plan endpoint state and projections in Cassandra. Use conditional transitions and fencing wherever workers coordinate ownership or act on a state revision.
 
 ### Phase 3A: Endpoint health state model and projection
 
@@ -364,9 +348,9 @@ avoids implementing circuit breakers, disablement, or rate limits before there i
 #### Tasks
 
 - [ ] Define endpoint health states, the result signals that affect them, rolling windows, consecutive-failure counters, and recovery rules.
-- [ ] Decide and document the source of truth: PostgreSQL only or PostgreSQL plus a compacted Kafka state topic.
+- [ ] Decide whether Cassandra alone is authoritative or a compacted Kafka state topic is also required. Document ownership and recovery for either choice.
 - [ ] Add a durable endpoint operational-state model that is separate from immutable attempt history.
-- [ ] Update health state idempotently from attempt events, including duplicates, retries, replay generations, and out-of-order persistence.
+- [ ] Update Cassandra health state idempotently with conditional writes from attempt events, including duplicates, retries, replay generations, and out-of-order persistence.
 - [ ] Define the meaning and bounds of recent-failure information, and keep it free of payloads and signing secrets.
 - [ ] Keep the projection non-authoritative: no delivery decision reads it in this increment.
 - [ ] Test state transitions, duplicate attempt events, concurrent updates, restart recovery, stale events, and tenant/endpoint key
@@ -400,7 +384,7 @@ Operators can inspect trustworthy endpoint health, but health state does not yet
 
 - [ ] Define configurable closed, open, and half-open thresholds, windows, cooldowns, and probe limits, and validate them at startup.
 - [ ] Derive breaker transitions from health signals with an explicit clock and documented time source.
-- [ ] Make breaker ownership and transitions safe across multiple worker instances, restarts, and Kafka rebalances.
+- [ ] Fence breaker ownership and conditionally apply Cassandra state transitions across worker instances, restarts, and Kafka rebalances.
 - [ ] Persist breaker state durably and document its relationship to the health projection.
 - [ ] Keep the breaker advisory: no delivery decision consults it in this increment.
 - [ ] Test threshold boundaries, concurrent writers, cooldown expiry, restart recovery, and clock movement.
@@ -433,7 +417,7 @@ without interruption.
 
 #### Tasks
 
-- [ ] Permit bounded half-open probes per cooldown window across concurrent workers.
+- [ ] Claim bounded half-open probes per cooldown window with conditional state and fencing across concurrent workers.
 - [ ] Close the breaker on probe success and reopen it with the documented cooldown on probe failure.
 - [ ] Ensure probe selection neither starves an endpoint nor duplicates probe work.
 - [ ] Record probe attempts in the normal attempt stream.
@@ -450,7 +434,7 @@ Breakers close or reopen from bounded probe results, and a recovering endpoint r
 #### Tasks
 
 - [ ] Define enabled, manually disabled, automatically disabled, and recovery states with reason, actor, and transition timestamps.
-- [ ] Add inspect, disable, and re-enable operations with optimistic concurrency or another explicit lost-update safeguard.
+- [ ] Add inspect, disable, and re-enable operations with version-checked Cassandra writes.
 - [ ] Publish auditable lifecycle transitions and expose sanitized recent-failure context.
 - [ ] Keep write operations restricted to trusted operational use until Phase 5 adds authentication and authorization.
 - [ ] Test repeated commands, concurrent conflicting commands, restart persistence, and audit completeness.
@@ -482,7 +466,7 @@ Disablement is consistently applied to initial delivery, retries, and replay, wi
 #### Tasks
 
 - [ ] Add configurable sustained-failure thresholds or periods that trigger automatic disablement, validated at startup.
-- [ ] Distinguish automatic from manual disablement in state, audit history, and API responses.
+- [ ] Distinguish automatic from manual disablement in state, audit history, and API responses. Fence automatic transitions against manual updates.
 - [ ] Define the interaction with circuit breakers so the two mechanisms neither double-count failures nor contend for state.
 - [ ] Define automatic recovery, or require explicit operator action instead.
 - [ ] Test manual and automatic races, repeated automatic triggers, breaker interaction, and recovery.
@@ -531,10 +515,9 @@ Per-endpoint delivery rates are enforced across workers with documented deferral
 Under the documented shared-partition workload, healthy endpoints meet the p99 target and resource limits hold. Restart does not lose
 accepted work. Deferral and ordering tradeoffs are documented.
 
-## Phase 4: Spring Boot Starter and Transactional Outbox (PLANNED)
+## Phase 4: Spring Boot Starter (PLANNED)
 
-Phase 4 is split into module boundaries, direct publication, outbox storage, relay, concurrency hardening, and operations. It can proceed in
-parallel with Phase 3 once the Phase 2 event envelope is stable.
+Phase 4 covers the shared Avro contract and a direct Confluent Avro publisher. It can proceed in parallel with Phase 3 once the Phase 2 event envelope is stable.
 
 ### Phase 4A: Module boundaries and shared event contract
 
@@ -561,86 +544,17 @@ The event contract lives in a separately consumable module, service behavior is 
 #### Tasks
 
 - [ ] Define the starter's public producer API, configuration properties, validation, and compatibility policy.
-- [ ] Auto-configure the Kafka producer, Apicurio serializer, endpoint-keyed publication, and acknowledgement handling using standard Spring
-  Boot conventions.
+- [ ] Auto-configure a Confluent Avro Kafka producer that uses numeric value framing, `<topic>-value` subjects, the endpoint key, and Kafka acknowledgements.
 - [ ] Expose a producer API that creates valid initial envelopes and either returns acknowledgement or reports publication failure without
   false acceptance.
 - [ ] Allow applications with custom infrastructure to replace the provided publisher through documented extension points.
 - [ ] Add starter slice tests and a sample application proving auto-configuration, override behavior, serialization compatibility, and
   acknowledgement semantics.
-- [ ] Document that direct publication is not atomic with an application's database transaction.
+- [ ] Document that direct publication is not atomic with the caller's database mutation.
 
 #### Completion gate
 
-A separate Spring Boot application can add the starter, configure Kafka and registry access, and publish a service-compatible event without
-calling the ingest HTTP API.
-
-### Phase 4C: Outbox storage and transaction participation
-
-**Goal:** Record a webhook intent atomically with the application's domain change.
-
-#### Tasks
-
-- [ ] Define a storage-neutral outbox abstraction and transaction-participating API for recording webhook intents.
-- [ ] Choose and implement the first JDBC or JPA backend; leave explicit interfaces for future non-JDBC stores.
-- [ ] Decide table ownership and provide versioned migrations, indexes, payload format, status fields, timestamps, and cleanup metadata.
-- [ ] Ensure the outbox insert joins the caller's existing database transaction rather than opening an independent transaction.
-- [ ] Assign the stable event ID when the intent is recorded so a later relay retry republishes the same identity.
-- [ ] Test commit, rollback, propagation behavior, serialization failure, and transaction-manager integration.
-
-#### Completion gate
-
-Committed transactions leave durable, correctly scoped outbox rows and rolled-back transactions leave none, with no relay yet and that
-limitation documented.
-
-### Phase 4D: Poll-and-publish outbox relay
-
-**Goal:** Move recorded intents to Kafka without losing or silently duplicating them.
-
-#### Tasks
-
-- [ ] Implement a basic poll-and-publish relay with configurable polling, ordering, batch size, and retry/backoff validated at startup.
-- [ ] Mark a row published only after Kafka acknowledgement and preserve enough state to retry an interrupted publication safely.
-- [ ] State the duplicate-publication contract clearly: a crash may publish the same stable event ID again, but must not lose a committed
-  intent.
-- [ ] Test Kafka failure, crash windows at every acknowledgement boundary, restart recovery, and end-to-end arrival on the source topic.
-
-#### Completion gate
-
-A committed application transaction eventually reaches `webhook-events`; a rolled-back transaction never does, and relay failures cause
-retry rather than intent loss.
-
-### Phase 4E: Concurrent relay claiming and ordering
-
-**Goal:** Make the relay safe when several application instances run it.
-
-#### Tasks
-
-- [ ] Add row claiming and locking that support concurrent relay instances without long database locks or starvation.
-- [ ] Define ordering guarantees across batches, applications, and endpoint keys, and verify they match the service's non-FIFO contract.
-- [ ] Add graceful shutdown so claimed work is completed or safely released.
-- [ ] Test concurrent pollers, lock expiry, process termination while claims are held, database failover, and Kafka recovery.
-
-#### Completion gate
-
-Multiple application instances relay concurrently with documented ordering, no stuck claims, and no committed-intent loss.
-
-### Phase 4F: Relay operations, cleanup, and starter documentation
-
-**Goal:** Make the outbox operable and supportable in production applications.
-
-#### Tasks
-
-- [ ] Add bounded retries, poison-row handling, and operator recovery for rows that cannot be published.
-- [ ] Add cleanup or archival for published rows with configurable retention.
-- [ ] Add metrics and logs for backlog age, batch latency, publication failures, duplicate publication, and cleanup.
-- [ ] Publish starter reference documentation, schema-compatibility policy, upgrade guidance, and a complete outbox sample.
-- [ ] Test poison rows, retry exhaustion, cleanup under load, observability output, and the documented sample application.
-
-#### Completion gate
-
-Relay backlog and failures are observable, poison rows have an operator path, published rows are cleaned up, and upgrade guidance is
-published.
+A separate Spring Boot application can use the starter to publish an endpoint-keyed Confluent Avro event directly. Verify publisher overrides, compatibility with Gregor, and reporting success only after Kafka acknowledgement.
 
 ## Phase 5: Portal, Multi-Tenancy, and Schema Validation (PLANNED)
 
@@ -672,8 +586,8 @@ the next increments.
 #### Tasks
 
 - [ ] Derive tenant context from the authenticated principal; stop trusting a configured or caller-supplied tenant as authority.
-- [ ] Define the database isolation strategy and record the decision with its tradeoffs.
-- [ ] Enforce isolation in keys, constraints, repositories, transactions, and administrative queries.
+- [ ] Define tenant-scoped Cassandra partition keys and query paths, including administrative queries.
+- [ ] Enforce tenant boundaries in repository access and limit conditional mutations to the tenant's partition scope.
 - [ ] Migrate existing single-tenant configuration and data into the tenant model and document the required local reset.
 - [ ] Test repository-level isolation, missing tenant context, and cross-tenant identifier probing.
 
@@ -776,17 +690,14 @@ Untrusted destinations cannot be used to reach protected networks, and configura
 
 #### Capacity gate before fixing the API contract
 
-- [ ] Define target ingest and read rates, fan-out, retry and replay rates, tenant skew, and retention horizons. Size a representative
-  PostgreSQL dataset and set attempt write-throughput and p99 history-query latency targets.
-- [ ] Benchmark concurrent attempt inserts and candidate portal cursor queries against the retained dataset. Record throughput, latency,
-  and query plans with the workload and database configuration. Use the results to select supported filters, sorts, and cursors before
-  committing to the API contract.
+- [ ] Define ingest and read rates, fan-out, retry and replay rates, tenant skew, and retention horizons. Set attempt write-throughput and history p99 targets.
+- [ ] Benchmark representative Cassandra tenant/time-bucket query tables, bounded partitions, and cursor reads under concurrent attempt writes. Record throughput and history p99 before choosing filters or sorts.
 
 #### Tasks
 
 - [ ] Add tenant-scoped event metadata storage needed for event inspection without weakening payload-retention rules.
 - [ ] Add paginated and filterable APIs for events and delivery attempts with stable sorting and cursor semantics.
-- [ ] Bound query cost for large histories and document the required indexes and partitioning.
+- [ ] Bound query cost for large histories with measured partition sizing and cursor reads.
 - [ ] Test tenant isolation, pagination stability under concurrent writes, and filter correctness. Verify the implemented queries and
   attempt writes meet the targets under the benchmark workload.
 
@@ -835,7 +746,7 @@ Every privileged change is auditable, and API responses, errors, and pagination 
 
 - [ ] Define event-type schema ownership, supported schema formats, versioning, compatibility modes, and registry namespace isolation.
 - [ ] Add authorized schema registration, version listing, activation, deprecation, and compatibility-check APIs.
-- [ ] Keep customer schemas isolated from the service's internal envelope schemas.
+- [ ] Keep customer subjects isolated from the service's internal Confluent subjects.
 - [ ] Test tenant namespace isolation, compatibility decisions, invalid schemas, and large schema documents.
 
 #### Completion gate
@@ -866,7 +777,7 @@ Tenants may opt into deterministic schema validation at ingestion without changi
 #### Tasks
 
 - [ ] Define service-level indicators and objectives for ingest acknowledgement, queue age, delivery latency, success rate, retries,
-  dead-letter volume, replay, endpoint health, and outbox backlog.
+  dead-letter volume, replay acceptance and publication recovery, and endpoint health.
 - [ ] Add tenant-safe metrics, tracing, and structured logs with bounded cardinality.
 - [ ] Add dashboards and alerts mapped to the objectives, with documented operator responses.
 - [ ] Test cardinality bounds, label safety, trace propagation across Kafka boundaries, and alert-rule correctness.
@@ -881,13 +792,11 @@ Reliability targets are defined, measured, and alerted on, with bounded cardinal
 
 #### Tasks
 
-- [ ] Add configurable retention policies for event metadata, attempts, dead letters, audit history, and optional payload storage.
-- [ ] Use the Phase 5H benchmark results to implement PostgreSQL partitioning and cleanup where required. Document the measured threshold
-  for moving analytics to a dedicated store such as ClickHouse.
+- [ ] Define separate retention policies for metadata, attempts, dead letters, audit history, and optional payload storage.
+- [ ] Use Phase 5H results to size Cassandra partitions and set per-table TTL and compaction policies. Document capacity limits.
 - [ ] Add capacity limits and quotas for tenants, endpoints, payload size, replay, schemas, and retained history with explicit rejection
   behavior.
-- [ ] Repeat the Phase 5H workload with retention cleanup enabled. Test partition maintenance, quota boundaries, and behavior at storage
-  limits.
+- [ ] Repeat the Phase 5H workload with expiry, tombstone, and compaction load. Verify quota rejection at storage limits.
 
 #### Completion gate
 
@@ -899,9 +808,9 @@ Storage growth is bounded by tested retention and partitioning, and per-tenant c
 
 #### Tasks
 
-- [ ] Document backup/restore, disaster recovery, secret/key recovery, schema-registry recovery, incident response, and safe upgrades.
-- [ ] Verify restore and recovery procedures against a real environment rather than documentation alone.
-- [ ] Run load, soak, failure-injection, and retention-cleanup tests with multiple tenants and slow or failing endpoints.
+- [ ] Document joint Kafka and `_schemas` recovery, Cassandra backup and restore, key recovery, incident response, and safe upgrades.
+- [ ] Verify restored Kafka records and Cassandra envelopes decode by their original schema IDs and pinned reference versions.
+- [ ] Run load, soak, failure-injection, expiry, tombstone, and compaction tests with multiple tenants and slow or failing endpoints.
 - [ ] Record the supported operating envelope and the capacity evidence behind it.
 
 #### Completion gate
@@ -914,7 +823,7 @@ Recovery procedures are tested, failure injection is survivable, and the support
 
 #### Tasks
 
-- [ ] Select the portal technology and deployment boundary without granting it direct PostgreSQL, Kafka, or registry access.
+- [ ] Select the portal technology and deployment boundary without granting it direct Cassandra, Kafka, or registry access.
 - [ ] Implement sign-in, tenant/application selection, authorization-aware navigation, and safe session handling.
 - [ ] Add security headers, CSRF protection, content-security-policy, and secure session and cookie configuration.
 - [ ] Establish accessibility and browser-support baselines with automated checks.
@@ -1043,5 +952,5 @@ worker restart, consumer rebalance, and all Phase 3 protection mechanisms. Unrel
 - Keep attempt publication and persistence separate from the hot HTTP path through Kafka.
 - Treat every API as non-production until it has authentication, authorization, tenant isolation, SSRF controls where applicable, and
   documented exposure rules.
-- Prefer backward-compatible contract evolution and explicit migrations; do not let a later phase silently reinterpret old event or attempt
-  records.
+- Evolve Confluent Avro contracts compatibly and preserve writer IDs and pinned versions through Kafka and Cassandra recovery.
+- Plan explicit Cassandra key evolution. Preserve durable first writes and their exact deadlines; never silently reinterpret old records.

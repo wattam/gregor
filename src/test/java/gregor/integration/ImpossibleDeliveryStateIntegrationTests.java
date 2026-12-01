@@ -16,7 +16,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"gregor.webhook.maximum-attempts=4", "camel.component.kafka.max-poll-interval-ms=4500000"})
+@Import(CassandraTestRows.class)
 class ImpossibleDeliveryStateIntegrationTests {
 
     private static final int MAXIMUM_ATTEMPTS = 4;
@@ -59,23 +60,13 @@ class ImpossibleDeliveryStateIntegrationTests {
     @Autowired
     private ProducerTemplate producerTemplate;
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private CassandraTestRows cassandraTestRows;
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        String postgresHost = System.getenv().getOrDefault("POSTGRES_HOST", "localhost");
-        String postgresPort = System.getenv().getOrDefault("POSTGRES_PORT", "5432");
-        String postgresDatabase = System.getenv().getOrDefault("POSTGRES_DB", "gregor");
-        String kafkaPort = System.getenv().getOrDefault("KAFKA_PORT", "9092");
-        String registryPort = System.getenv().getOrDefault("SCHEMA_REGISTRY_PORT", "8081");
-
-        dynamicPropertyRegistry.add("spring.datasource.url", () -> "jdbc:postgresql://" + postgresHost + ":" + postgresPort + "/" + postgresDatabase);
-        dynamicPropertyRegistry.add("spring.datasource.username", () -> System.getenv().getOrDefault("POSTGRES_USER", "gregor"));
-        dynamicPropertyRegistry.add("spring.datasource.password", () -> System.getenv().getOrDefault("POSTGRES_PASSWORD", "gregor"));
-        dynamicPropertyRegistry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", () -> "localhost:" + kafkaPort);
+        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
         dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
         dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
@@ -84,13 +75,7 @@ class ImpossibleDeliveryStateIntegrationTests {
         dynamicPropertyRegistry.add("camel.component.kafka.max-poll-records", () -> "1");
         dynamicPropertyRegistry.add("camel.main.auto-startup", () -> "true");
         dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-serializer", () -> "org.apache.kafka.common.serialization.StringSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-serializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaSerializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.key-deserializer", () -> "org.apache.kafka.common.serialization.StringDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.value-deserializer", () -> "io.apicurio.registry.serde.avro.AvroKafkaDeserializer");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.url]", () -> "http://localhost:" + registryPort + "/apis/registry/v3");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.auto-register]", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[apicurio.registry.use-specific-avro-reader]", () -> "true");
+
         dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "1");
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
@@ -185,26 +170,11 @@ class ImpossibleDeliveryStateIntegrationTests {
     }
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
-        Instant deadline = Instant.now().plusSeconds(15);
-        while (Instant.now().isBefore(deadline)) {
-            if (this.attemptRowCount(eventId) == 1) {
-                return this.jdbcTemplate.queryForMap(
-                        """
-                        SELECT attempt_number, outcome, http_status, retry_count, replay_count, dead_lettered
-                        FROM delivery_attempt
-                        WHERE event_id = ?::uuid
-                        """,
-                        eventId
-                );
-            }
-            Thread.sleep(50L);
-        }
-        throw new AssertionError("Expected one attempt row for event " + eventId);
+        return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
     private int attemptRowCount(String eventId) {
-        Integer count = this.jdbcTemplate.queryForObject("SELECT count(*) FROM delivery_attempt WHERE event_id = ?::uuid", Integer.class, eventId);
-        return Objects.isNull(count) ? 0 : count;
+        return this.cassandraTestRows.attemptCount(eventId);
     }
 
     private static WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {

@@ -10,6 +10,7 @@ import lombok.Synchronized;
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema;
 import org.apache.avro.SchemaCompatibility;
+import org.apache.commons.lang3.Strings;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 
@@ -56,7 +57,9 @@ final class WebhookEnvelopeDiagnostics {
 
         @Override
         public FilterReply decide(Marker marker, Logger logger, Level level, String format, Object[] arguments, Throwable throwable) {
-            return AVRO_SCHEMA_LOGGER_NAMES.contains(logger.getName()) && Objects.equals(Boolean.TRUE, AVRO_SCHEMA_LOGGING_SUPPRESSED.get()) ? FilterReply.DENY : FilterReply.NEUTRAL;
+            String loggerName = logger.getName();
+            boolean suppressedLogger = AVRO_SCHEMA_LOGGER_NAMES.contains(loggerName) || Strings.CS.startsWith(loggerName, "io.confluent.kafka.schemaregistry.") || Strings.CS.startsWith(loggerName, "io.confluent.kafka.serializers.");
+            return suppressedLogger && Objects.equals(Boolean.TRUE, AVRO_SCHEMA_LOGGING_SUPPRESSED.get()) ? FilterReply.DENY : FilterReply.NEUTRAL;
         }
     }
 }

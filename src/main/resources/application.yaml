@@ -5,12 +5,10 @@ logging:
         root: INFO
         org.apache.kafka: WARN
         org.apache.camel: WARN
-        org.hibernate: WARN
 
 gregor:
-    dead-letter:
-        cleanup-interval: ${DEAD_LETTER_CLEANUP_INTERVAL:1m}
-        cleanup-batch-size: ${DEAD_LETTER_CLEANUP_BATCH_SIZE:100}
+    cassandra:
+        keyspace: ${CASSANDRA_KEYSPACE:gregor}
     kafka:
         listener-concurrency: ${KAFKA_LISTENER_CONCURRENCY:12}
         topics:
@@ -41,16 +39,21 @@ camel:
             max-poll-interval-ms: ${KAFKA_MAX_POLL_INTERVAL_MS:4500000}
             connection-max-idle-ms: ${camel.component.kafka.max-poll-interval-ms}
             key-serializer: org.apache.kafka.common.serialization.StringSerializer
-            value-serializer: io.apicurio.registry.serde.avro.AvroKafkaSerializer
+            value-serializer: gregor.avro.ConfluentAvroValueSerializer
             key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-            value-deserializer: io.apicurio.registry.serde.avro.AvroKafkaDeserializer
+            value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
             request-required-acks: all
             additional-properties:
-                "[apicurio.registry.url]": ${APICURIO_REGISTRY_URL:http://localhost:${SCHEMA_REGISTRY_PORT:8081}/apis/registry/v3}
-                "[apicurio.registry.use-specific-avro-reader]": true
-                "[apicurio.registry.auto-register]": true
+                "[schema.registry.url]": ${SCHEMA_REGISTRY_URL:http://localhost:${SCHEMA_REGISTRY_PORT:8081}}
+                "[auto.register.schemas]": true
+                "[use.latest.version]": false
+                "[value.subject.name.strategy]": io.confluent.kafka.serializers.subject.TopicNameStrategy
+                "[value.schema.id.serializer]": io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer
 
 management:
+    health:
+        cassandra:
+            enabled: false
     endpoints:
         access:
             default: none
@@ -61,17 +64,12 @@ management:
 spring:
     application:
         name: gregor
-    datasource:
-        url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:gregor}
-        username: ${POSTGRES_USER:gregor}
-        password: ${POSTGRES_PASSWORD:gregor}
+    cassandra:
+        contact-points: ${CASSANDRA_CONTACT_POINTS:localhost:${CASSANDRA_PORT:9042}}
+        local-datacenter: datacenter1
     threads:
         virtual:
             enabled: true
-    jpa:
-        open-in-view: false
-        hibernate:
-            ddl-auto: update
     kafka:
         bootstrap-servers: "${KAFKA_BOOTSTRAP_SERVERS:localhost:${KAFKA_PORT:9092}}"
         admin:

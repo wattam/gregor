@@ -20,6 +20,15 @@ avro {
 
 repositories {
     mavenCentral()
+    MavenArtifactRepository confluentRepository = maven {
+        url = uri("https://packages.confluent.io/maven/")
+    }
+    exclusiveContent {
+        forRepositories(confluentRepository)
+        filter {
+            includeModuleByRegex("io[.]confluent", '(?!logredactor(?:-pom|-metrics)?$).+')
+        }
+    }
 }
 
 configurations {
@@ -27,9 +36,9 @@ configurations {
 }
 
 String camelVersion = "4.23.0"
-String apicurioVersion = "3.3.4"
-String vertxVersion = "4.5.36"
+String confluentVersion = "8.2.2"
 String avroVersion = "1.12.2"
+String guavaVersion = "33.8.0-jre"
 dependencyManagement {
     imports {
         mavenBom "org.apache.camel:camel-bom:${camelVersion}"
@@ -43,16 +52,9 @@ Map<String, List<String>> sourceDependencies = [
                 "ch.qos.logback:logback-classic",
                 "ch.qos.logback:logback-core",
                 "com.fasterxml.jackson.core:jackson-annotations",
-                "io.apicurio:apicurio-registry-avro-serde-kafka:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-java-sdk:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-java-sdk-adapter-vertx:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-schema-resolver:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-serde-common:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-serde-common-avro:${apicurioVersion}",
-                "io.apicurio:apicurio-registry-serde-kafka-common:${apicurioVersion}",
-                "io.micrometer:micrometer-core",
-                "io.vertx:vertx-core:${vertxVersion}",
-                "jakarta.persistence:jakarta.persistence-api",
+                "io.confluent:kafka-avro-serializer:${confluentVersion}",
+                "io.confluent:kafka-schema-serializer:${confluentVersion}",
+                "io.confluent:kafka-schema-registry-client:${confluentVersion}",
                 "jakarta.validation:jakarta.validation-api",
                 "org.apache.avro:avro:${avroVersion}",
                 "org.apache.camel:camel-api",
@@ -62,26 +64,22 @@ Map<String, List<String>> sourceDependencies = [
                 "org.apache.camel:camel-kafka-common",
                 "org.apache.camel:camel-mock",
                 "org.apache.camel:camel-util",
+                "org.apache.cassandra:java-driver-core",
                 "org.apache.commons:commons-lang3",
                 "org.apache.kafka:kafka-clients",
-                "org.hibernate.orm:hibernate-core",
                 "org.hibernate.validator:hibernate-validator",
                 "org.jspecify:jspecify",
                 "org.slf4j:slf4j-api",
                 "org.springframework.boot:spring-boot",
                 "org.springframework.boot:spring-boot-autoconfigure",
+                "org.springframework.boot:spring-boot-cassandra",
                 "org.springframework.boot:spring-boot-validation",
-                "org.springframework.data:spring-data-commons",
-                "org.springframework.data:spring-data-jpa",
                 "org.springframework.kafka:spring-kafka",
                 "org.springframework:spring-beans",
                 "org.springframework:spring-context",
                 "org.springframework:spring-core",
-                "org.springframework:spring-jdbc",
-                "org.springframework:spring-tx",
                 "org.springframework:spring-web",
                 "org.springframework:spring-webmvc",
-                "org.yaml:snakeyaml",
                 "tools.jackson.core:jackson-core",
                 "tools.jackson.core:jackson-databind"
         ],
@@ -97,12 +95,15 @@ Map<String, List<String>> sourceDependencies = [
 ]
 
 dependencies {
-    sourceDependencies.each { configurationName, modules ->
-        modules.each { module -> add(configurationName, module) }
+    sourceDependencies.each {
+        configurationName, modules ->
+            modules.each {
+                module -> add(configurationName, module)
+            }
     }
 
     implementation "org.springframework.boot:spring-boot-starter-actuator"
-    implementation "org.springframework.boot:spring-boot-starter-data-jpa"
+    implementation "org.springframework.boot:spring-boot-starter-cassandra"
     implementation "org.springframework.boot:spring-boot-starter-kafka"
     implementation "org.springframework.boot:spring-boot-starter-restclient"
     implementation "org.springframework.boot:spring-boot-starter-validation"
@@ -110,18 +111,19 @@ dependencies {
     implementation "org.apache.camel.springboot:camel-spring-boot-starter"
     implementation "org.apache.camel.springboot:camel-kafka-starter"
 
+    constraints {
+        add("implementation", "com.google.guava:guava:${guavaVersion}")
+    }
+
     compileOnly "org.projectlombok:lombok"
     annotationProcessor "org.projectlombok:lombok"
     annotationProcessor "org.springframework.boot:spring-boot-configuration-processor"
-
-    runtimeOnly "org.postgresql:postgresql"
 
     testImplementation "org.springframework.boot:spring-boot-starter-webmvc-test"
 
     testCompileOnly "org.projectlombok:lombok"
     testAnnotationProcessor "org.projectlombok:lombok"
 
-    testRuntimeOnly "com.h2database:h2"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 
     mockitoAgent("org.mockito:mockito-core") {

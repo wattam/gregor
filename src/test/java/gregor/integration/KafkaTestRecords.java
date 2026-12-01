@@ -3,8 +3,9 @@ package gregor.integration;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
-import io.apicurio.registry.resolver.config.SchemaResolverConfig;
-import io.vertx.core.Vertx;
+import io.confluent.kafka.serializers.KafkaAvroDeserializer;
+import io.confluent.kafka.serializers.KafkaAvroSerializer;
+import io.confluent.kafka.serializers.schema.id.PrefixSchemaIdDeserializer;
 import lombok.NoArgsConstructor;
 import org.apache.camel.spi.RouteController;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -17,6 +18,7 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -28,7 +30,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -101,20 +102,52 @@ final class KafkaTestRecords {
         Assertions.assertThat(routeController.stopRoute(routeId, 1, TimeUnit.SECONDS, false)).as("retry consumer %s is stopped", routeId).isTrue();
     }
 
-    static KafkaConsumer<String, Object> consumer(Vertx registryVertx, Map<TopicPartition, Long> offsets) {
-        Properties properties = new Properties();
+    static KafkaProducer<String, Object> confluentProducer() {
+        return new KafkaProducer<>(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers(),
+                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
+                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class,
+                ProducerConfig.ACKS_CONFIG, "all",
+                "schema.registry.url", registryUrl(),
+                "value.schema.id.serializer", "io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer"
+        ));
+    }
+
+    static KafkaConsumer<String, Object> consumer(Map<TopicPartition, Long> offsets) {
+        return consumer(offsets, Map.of(
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class,
+                "schema.registry.url", registryUrl(),
+                "specific.avro.reader", true,
+                "value.schema.id.deserializer", PrefixSchemaIdDeserializer.class
+        ));
+    }
+
+    static KafkaConsumer<String, byte[]> rawConsumer(Map<TopicPartition, Long> offsets) {
+        return consumer(offsets, Map.of(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class));
+    }
+
+    private static <T> KafkaConsumer<String, T> consumer(Map<TopicPartition, Long> offsets, Map<String, Object> valueProperties) {
+        Map<String, Object> properties = new HashMap<>(valueProperties);
         properties.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers());
         properties.put(ConsumerConfig.GROUP_ID_CONFIG, "gregor-test-observer-" + UUID.randomUUID());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, "io.apicurio.registry.serde.avro.AvroKafkaDeserializer");
-        properties.put("apicurio.registry.url", "http://localhost:" + System.getenv().getOrDefault("SCHEMA_REGISTRY_PORT", "8081") + "/apis/registry/v3");
-        properties.put("apicurio.registry.use-specific-avro-reader", true);
-        properties.put(SchemaResolverConfig.VERTX_INSTANCE, registryVertx);
-        KafkaConsumer<String, Object> kafkaConsumer = new KafkaConsumer<>(properties);
+        KafkaConsumer<String, T> kafkaConsumer = new KafkaConsumer<>(properties);
         kafkaConsumer.assign(offsets.keySet());
         offsets.forEach(kafkaConsumer::seek);
         return kafkaConsumer;
+    }
+
+    static ConsumerRecord<String, byte[]> awaitRawRecord(KafkaConsumer<String, byte[]> kafkaConsumer, TopicPartition topicPartition, long offset) {
+        Instant deadline = Instant.now().plusSeconds(20);
+        while (Instant.now().isBefore(deadline)) {
+            for (ConsumerRecord<String, byte[]> consumerRecord : kafkaConsumer.poll(Duration.ofMillis(200)).records(topicPartition)) {
+                if (consumerRecord.offset() == offset) {
+                    return consumerRecord;
+                }
+            }
+        }
+        throw new AssertionError("Kafka record was not observed at " + topicPartition + ":" + offset);
     }
 
     static ConsumerRecord<String, Object> awaitRecord(KafkaConsumer<String, Object> kafkaConsumer, String eventId) {
@@ -173,7 +206,11 @@ final class KafkaTestRecords {
         };
     }
 
-    private static String brokers() {
-        return "localhost:" + System.getenv().getOrDefault("KAFKA_PORT", "9092");
+    static String registryUrl() {
+        return System.getenv().getOrDefault("SCHEMA_REGISTRY_URL", "http://localhost:" + System.getenv().getOrDefault("SCHEMA_REGISTRY_PORT", "8081"));
+    }
+
+    static String brokers() {
+        return System.getenv().getOrDefault("KAFKA_BOOTSTRAP_SERVERS", "localhost:" + System.getenv().getOrDefault("KAFKA_PORT", "9092"));
     }
 }

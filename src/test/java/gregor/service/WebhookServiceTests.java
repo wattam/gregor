@@ -13,7 +13,6 @@ import gregor.dto.RetryPublication;
 import gregor.dto.WebhookRouteMessage;
 import gregor.exception.EligibilityWaitInterruptedException;
 import gregor.exception.EventPublicationException;
-import gregor.repository.DeliveryAttemptRepository;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.assertj.core.api.Assertions;
@@ -47,7 +46,6 @@ class WebhookServiceTests {
         RestComponent restComponent = Mockito.mock(RestComponent.class);
         WebhookService webhookService = new WebhookService(
                 restComponent,
-                Mockito.mock(DeliveryAttemptRepository.class),
                 new ObjectMapper(),
                 WebhookPropertiesFixtures.create(),
                 KAFKA_CONSUMER_PROPERTIES,
@@ -142,11 +140,10 @@ class WebhookServiceTests {
     })
     void plansEachTierFromHttpCompletionPreservingTheEnvelope(int retryCount, int successorCount, String topic, Instant eligibility) {
         RestComponent restComponent = Mockito.mock(RestComponent.class);
-        DeliveryAttemptRepository deliveryAttemptRepository = Mockito.mock(DeliveryAttemptRepository.class);
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenReturn(Instant.parse("2026-07-10T12:00:10Z"));
-        WebhookService webhookService = new WebhookService(restComponent, deliveryAttemptRepository, new ObjectMapper(), WebhookPropertiesFixtures.create(4), KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
+        WebhookService webhookService = new WebhookService(restComponent, new ObjectMapper(), WebhookPropertiesFixtures.create(4), KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
         Instant previousEligibility = Instant.parse("2026-07-10T11:55:00Z");
         byte[] payloadBytes = {0, -1, 10, 32};
         WebhookEvent inputWebhookEvent = WebhookEvent.newBuilder(webhookEvent(2, retryCount, 5, previousEligibility)).setPayload(ByteBuffer.wrap(payloadBytes)).build();
@@ -238,15 +235,7 @@ class WebhookServiceTests {
         Mockito.when(restComponent.sendWebhook(Mockito.any())).thenReturn(retryableResult());
         ObjectMapper objectMapper = new ObjectMapper();
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
-        WebhookService webhookService = new WebhookService(
-                restComponent,
-                Mockito.mock(DeliveryAttemptRepository.class),
-                objectMapper,
-                WebhookPropertiesFixtures.create(maximum),
-                KAFKA_CONSUMER_PROPERTIES,
-                producerTemplate,
-                Clock.systemUTC()
-        );
+        WebhookService webhookService = new WebhookService(restComponent, objectMapper, WebhookPropertiesFixtures.create(maximum), KAFKA_CONSUMER_PROPERTIES, producerTemplate, Clock.systemUTC());
         webhookService.ingestEvent(new EventIngestRequest("order.created", objectMapper.createObjectNode()));
         ArgumentCaptor<WebhookEvent> ingestedWebhookEventCaptor = ArgumentCaptor.forClass(WebhookEvent.class);
         Mockito.verify(producerTemplate).sendBodyAndHeader(Mockito.anyString(), ingestedWebhookEventCaptor.capture(), Mockito.anyString(), Mockito.any());
@@ -419,7 +408,7 @@ class WebhookServiceTests {
     }
 
     private static WebhookService webhookService(ObjectMapper objectMapper, WebhookProperties webhookProperties, ProducerTemplate producerTemplate, Clock clock) {
-        return new WebhookService(Mockito.mock(RestComponent.class), Mockito.mock(DeliveryAttemptRepository.class), objectMapper, webhookProperties, KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
+        return new WebhookService(Mockito.mock(RestComponent.class), objectMapper, webhookProperties, KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
     }
 
     private static WebhookEvent event() {
