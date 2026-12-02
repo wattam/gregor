@@ -4,6 +4,7 @@ import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
+import gregor.config.OfflineKafkaTest;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceWriter;
@@ -25,6 +26,7 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+@OfflineKafkaTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.kafka.topics.dead-letter-retention=30d")
 class DeadLetterOccurrenceServiceTests {
 

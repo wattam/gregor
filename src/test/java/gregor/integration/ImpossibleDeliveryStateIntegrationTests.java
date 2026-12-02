@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -27,7 +28,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +39,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"gregor.webhook.maximum-attempts=4", "camel.component.kafka.max-poll-interval-ms=4500000"})
 @Import(CassandraTestRows.class)
 class ImpossibleDeliveryStateIntegrationTests {
@@ -47,7 +48,6 @@ class ImpossibleDeliveryStateIntegrationTests {
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
     private static final String PAYLOAD_MARKER = "impossible-state-payload-marker";
-    private static final String SIGNING_SECRET = "whsec_" + Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));
     private static final String[] DOWNSTREAM_TOPICS = {
             WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC,
             WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC,
@@ -64,26 +64,8 @@ class ImpossibleDeliveryStateIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
-        dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.break-on-first-error", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-offset-reset", () -> "earliest");
-        dynamicPropertyRegistry.add("camel.component.kafka.max-poll-records", () -> "1");
-        dynamicPropertyRegistry.add("camel.main.auto-startup", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
-
-        dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "1");
-        dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
-        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
-        dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
-        dynamicPropertyRegistry.add("gregor.webhook.connection-timeout", () -> "2s");
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-timestamp-tolerance", () -> "5m");
     }
 
     @AfterAll

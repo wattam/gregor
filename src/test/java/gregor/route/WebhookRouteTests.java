@@ -4,6 +4,7 @@ import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
+import gregor.config.OfflineKafkaTest;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.DeliveryAttemptResult;
 import gregor.dto.DeliveryOutcome;
@@ -37,9 +38,10 @@ import java.util.Map;
 import java.util.Objects;
 
 @UseAdviceWith
+@OfflineKafkaTest
 @CamelSpringBootTest
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.webhook.maximum-attempts=4")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.webhook.maximum-attempts=4")
 class WebhookRouteTests {
 
     private static final String INPUT = "direct:delivery-input";

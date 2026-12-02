@@ -1,5 +1,6 @@
 package gregor.avro;
 
+import gregor.config.OfflineKafkaTest;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
@@ -23,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
+@OfflineKafkaTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class AvroContractsTests {
 

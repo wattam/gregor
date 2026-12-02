@@ -3,6 +3,7 @@ package gregor.route;
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
+import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.dto.RetryPublication;
 import gregor.dto.WebhookRouteMessage;
 import gregor.service.WebhookService;
@@ -32,31 +33,33 @@ public class WebhookRoute extends BaseRoute {
 
     private final WebhookService webhookService;
     private final ConfluentAvroValueReader confluentAvroValueReader;
+    private final KafkaConcurrencyProperties kafkaConcurrencyProperties;
 
     @Override
     public void configure() {
         super.configureErrorHandler();
+        int retryConcurrency = this.kafkaConcurrencyProperties.retryConcurrency();
 
         // @formatter:off
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_TOPIC), byte[].class)
+        super.kafkaConsumerRoute(WEBHOOK_EVENT_TOPIC, this.kafkaConcurrencyProperties.sourceConcurrency())
             .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_DELIVERY_ATTEMPT_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1M_TOPIC), byte[].class)
+        super.kafkaConsumerRoute(WEBHOOK_EVENT_RETRY_1M_TOPIC, retryConcurrency)
             .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_10M_TOPIC), byte[].class)
+        super.kafkaConsumerRoute(WEBHOOK_EVENT_RETRY_10M_TOPIC, retryConcurrency)
             .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)
             .process(super::commitOffset);
 
-        super.routeDefinition(super.kafkaConsumerUri(WEBHOOK_EVENT_RETRY_1H_TOPIC), byte[].class)
+        super.kafkaConsumerRoute(WEBHOOK_EVENT_RETRY_1H_TOPIC, retryConcurrency)
             .process(this::decodeWebhookEvent)
             .bean(this.webhookService, "createWebhookRouteMessage")
             .to(WEBHOOK_RETRY_ELIGIBILITY_DIRECT)

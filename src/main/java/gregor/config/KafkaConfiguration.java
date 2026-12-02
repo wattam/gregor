@@ -32,8 +32,14 @@ public class KafkaConfiguration {
     private final KafkaTopicProperties kafkaTopicProperties;
 
     @Bean
-    public ComponentCustomizer kafkaComponentCustomizer() {
+    public ComponentCustomizer kafkaComponentCustomizer(Environment environment) {
+        Binder binder = Binder.get(environment);
         return ComponentCustomizer.builder(KafkaComponent.class).withOrder(Ordered.LOWEST).build(kafkaComponent -> {
+            // Camel's Spring Kafka bridge misses indexed-only broker lists.
+            if (Objects.isNull(kafkaComponent.getConfiguration().getBrokers()) && binder.bind("camel.component.kafka.bridge-spring-kafka-properties", Boolean.class).orElse(true)) {
+                binder.bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class)).ifBound(brokers -> kafkaComponent.getConfiguration().setBrokers(String.join(",", brokers)));
+            }
+
             // Keep Camel from autowiring an endpoint-specific factory onto the shared component.
             if (Objects.isNull(kafkaComponent.getKafkaClientFactory())) {
                 kafkaComponent.setKafkaClientFactory(new DefaultKafkaClientFactory());

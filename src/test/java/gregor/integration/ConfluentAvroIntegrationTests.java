@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ContextConfiguration;
 
 import java.nio.ByteBuffer;
 import java.time.Instant;
@@ -43,7 +44,8 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"spring.config.location=file:./src/main/resources/application.yaml", "camel.main.auto-startup=false"})
+@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "camel.main.auto-startup=false")
 class ConfluentAvroIntegrationTests {
 
     @Autowired

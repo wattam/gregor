@@ -30,10 +30,16 @@ Gregor creates the Cassandra keyspace and tables on first persistence access, no
 | `WEBHOOK_RESPONSE_TIMEOUT` | `5s` |
 | `WEBHOOK_RECEIVER_TIMESTAMP_TOLERANCE` | `5m` |
 | `WEBHOOK_MAXIMUM_ATTEMPTS` | `4` |
-| `KAFKA_LISTENER_CONCURRENCY` | `12` |
+| `KAFKA_LISTENER_CONCURRENCY` | `1` |
+| `KAFKA_SOURCE_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
+| `KAFKA_RETRY_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
+| `KAFKA_DELIVERY_ATTEMPT_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
+| `KAFKA_DEAD_LETTER_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
 | `KAFKA_MAX_POLL_INTERVAL_MS` | `4500000` |
 | `KAFKA_RETRY_TOPIC_RETENTION` | `7d` |
 | `KAFKA_DEAD_LETTER_TOPIC_RETENTION` | `30d` |
+
+Camel and Spring Kafka topic administration use the bound `spring.kafka.bootstrap-servers` list by default. It takes its default from `KAFKA_BOOTSTRAP_SERVERS` and accepts a comma-separated value or an indexed list. Gregor starts six Kafka consumers by default: one for source, one for each of the three retry topics, one for delivery attempts, and one for dead letters. Consumer counts must be positive integers. Role-specific settings override the shared per-route count. `KAFKA_RETRY_CONCURRENCY` applies to each retry topic separately. The six topics each have 12 partitions by default.
 
 `WEBHOOK_MAXIMUM_ATTEMPTS` must be from `1` through `4`. `KAFKA_MAX_POLL_INTERVAL_MS` must exceed `3900000`. The maximum permitted eligibility wait is this poll interval minus five minutes. The default poll interval is 75 minutes, and the default maximum permitted wait is 70 minutes. Camel's Kafka client idle connection timeout follows the poll interval. `KAFKA_RETRY_TOPIC_RETENTION` must exceed `1h`.
 
@@ -179,16 +185,15 @@ Run the full suite after the destructive reset:
 bash ./gradlew clean test
 ```
 
-Run the focused offline checks without Kafka, Registry, or Cassandra:
+Run the focused offline checks without Kafka, Registry, or Cassandra. Offline fixtures pin the broker addresses and disable route auto-start and Kafka topic creation:
 
 ```bash
 bash ./gradlew test --tests 'gregor.avro.*' --tests 'gregor.component.*' --tests 'gregor.config.*' --tests 'gregor.controller.*' --tests 'gregor.route.*' --tests 'gregor.service.*'
 ```
 
-Run the live integration checks against the Compose stack:
+Run just the integration checks after the same destructive reset. Live fixtures use the same `KAFKA_BOOTSTRAP_SERVERS` (or `KAFKA_PORT` fallback) for Gregor and test clients:
 
 ```bash
-docker compose up -d --wait
 bash ./gradlew test --tests 'gregor.integration.*'
 ```
 

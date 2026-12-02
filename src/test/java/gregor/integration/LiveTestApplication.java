@@ -29,10 +29,7 @@ final class LiveTestApplication {
 
     static ConfigurableApplicationContext start(String retention, Clock clock, UnaryOperator<Object> decorateBean, String... overrides) {
         List<String> arguments = new ArrayList<>(List.of(
-                "--spring.config.location=file:./src/main/resources/application.yaml",
                 "--spring.kafka.admin.auto-create=false",
-                "--spring.kafka.bootstrap-servers=" + KafkaTestRecords.brokers(),
-                "--camel.component.kafka.brokers=" + KafkaTestRecords.brokers(),
                 "--camel.main.auto-startup=false",
                 "--camel.component.kafka.shutdown-timeout=1000",
                 "--gregor.kafka.listener-concurrency=1",
@@ -41,7 +38,7 @@ final class LiveTestApplication {
         arguments.addAll(List.of(overrides));
         return new SpringApplicationBuilder(Application.class)
                 .web(WebApplicationType.NONE)
-                .initializers(applicationContext -> {
+                .initializers(new KafkaFixtureBrokerInitializer(), applicationContext -> {
                     GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
                     genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));
                     genericApplicationContext.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {

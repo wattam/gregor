@@ -1,5 +1,6 @@
 package gregor.route;
 
+import gregor.config.OfflineKafkaTest;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import gregor.service.DeadLetterOccurrenceService;
 import org.apache.camel.CamelContext;
@@ -25,6 +26,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.util.Map;
 
 @UseAdviceWith
+@OfflineKafkaTest
 @CamelSpringBootTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)

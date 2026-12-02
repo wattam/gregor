@@ -1,0 +1,7 @@
+logging:
+    level:
+        root: WARN
+
+gregor:
+    webhook:
+        receiver-url: http://localhost:1/unreachable

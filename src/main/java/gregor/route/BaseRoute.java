@@ -10,6 +10,7 @@ import org.apache.kafka.common.errors.InterruptException;
 
 import java.util.Objects;
 
+@SuppressWarnings("SameParameterValue")
 public abstract class BaseRoute extends RouteBuilder {
 
     protected void configureErrorHandler() {
@@ -21,7 +22,7 @@ public abstract class BaseRoute extends RouteBuilder {
         return this.routeDefinition(uri, uri, inputType);
     }
 
-    protected RouteDefinition routeDefinition(String uri, String routeId, Class<?> inputType) {
+    private RouteDefinition routeDefinition(String uri, String routeId, Class<?> inputType) {
         return super.from(uri).routeId(routeId).inputType(inputType);
     }
 
@@ -29,8 +30,17 @@ public abstract class BaseRoute extends RouteBuilder {
         return "kafka:" + topicName;
     }
 
-    protected String kafkaConsumerUri(String topicName) {
-        return this.kafkaProducerUri(topicName) + "?groupId=" + topicName;
+    protected RouteDefinition kafkaConsumerRoute(String topicName, int consumersCount) {
+        return this.kafkaConsumerRoute(topicName, consumersCount, null);
+    }
+
+    protected RouteDefinition kafkaConsumerRoute(String topicName, int consumersCount, String kafkaClientFactoryBeanName) {
+        String routeId = this.kafkaProducerUri(topicName) + "?groupId=" + topicName;
+        String consumerUri = routeId + "&consumersCount=" + consumersCount;
+        if (Objects.nonNull(kafkaClientFactoryBeanName)) {
+            consumerUri += "&kafkaClientFactory=#bean:" + kafkaClientFactoryBeanName;
+        }
+        return this.routeDefinition(consumerUri, routeId, byte[].class);
     }
 
     protected void requireManualCommit(Exchange exchange, String errorMessage) {

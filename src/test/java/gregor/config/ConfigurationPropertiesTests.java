@@ -1,6 +1,7 @@
 package gregor.config;
 
 import gregor.config.properties.CassandraStoreProperties;
+import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.KafkaTopicProperties;
 import gregor.config.properties.WebhookProperties;
@@ -27,12 +28,15 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -62,9 +66,13 @@ class ConfigurationPropertiesTests {
             Assertions.assertThat(kafkaTopicProperties.retryRetention()).isEqualTo(Duration.ofDays(7));
             Assertions.assertThat(kafkaTopicProperties.deadLetterRetention()).isEqualTo(Duration.ofDays(30));
             Assertions.assertThat(assertableApplicationContext.getBean(CassandraStoreProperties.class).keyspace()).isEqualTo("gregor");
-            Assertions.assertThat(assertableApplicationContext.getEnvironment().getRequiredProperty("spring.cassandra.contact-points")).isEqualTo("localhost:9042");
-            Assertions.assertThat(assertableApplicationContext.getEnvironment().getRequiredProperty("spring.cassandra.local-datacenter")).isEqualTo("datacenter1");
-            Assertions.assertThat(assertableApplicationContext.getEnvironment().containsProperty("spring.cassandra.keyspace-name")).isFalse();
+            Environment environment = assertableApplicationContext.getEnvironment();
+            Assertions.assertThat(environment.getRequiredProperty("spring.cassandra.contact-points")).isEqualTo("localhost:9042");
+            Assertions.assertThat(environment.getRequiredProperty("spring.cassandra.local-datacenter")).isEqualTo("datacenter1");
+            Assertions.assertThat(environment.containsProperty("spring.cassandra.keyspace-name")).isFalse();
+            assertKafkaBrokers(environment, "localhost:9092");
+            Assertions.assertThat(environment.getRequiredProperty("camel.component.kafka.consumers-count", Integer.class)).isEqualTo(1);
+            Assertions.assertThat(assertableApplicationContext.getBean(KafkaConcurrencyProperties.class)).isEqualTo(new KafkaConcurrencyProperties(1, 1, 1, 1, 1));
             Assertions.assertThat(assertableApplicationContext.getBean(Clock.class).getZone().normalized()).isEqualTo(ZoneOffset.UTC);
         });
     }
@@ -107,6 +115,7 @@ class ConfigurationPropertiesTests {
                         Map.of(
                                 "WEBHOOK_MAXIMUM_ATTEMPTS", "1",
                                 "KAFKA_MAX_POLL_INTERVAL_MS", "4200000",
+                                "KAFKA_PORT", "19092",
                                 "KAFKA_RETRY_TOPIC_RETENTION", "2h",
                                 "KAFKA_DEAD_LETTER_TOPIC_RETENTION", "3d",
                                 "CASSANDRA_KEYSPACE", "my_gregor",
@@ -127,9 +136,62 @@ class ConfigurationPropertiesTests {
                     Assertions.assertThat(assertableApplicationContext.getBean(CassandraStoreProperties.class).keyspace()).isEqualTo("my_gregor");
                     Environment environment = assertableApplicationContext.getEnvironment();
                     Assertions.assertThat(environment.getRequiredProperty("spring.cassandra.contact-points")).isEqualTo("localhost:19042");
+                    assertKafkaBrokers(environment, "localhost:19092");
                     Map<String, String> serdeProperties = Binder.get(environment).bind("camel.component.kafka.additional-properties", Bindable.mapOf(String.class, String.class)).get();
                     Assertions.assertThat(serdeProperties).containsEntry("schema.registry.url", "http://localhost:18081");
                 });
+    }
+
+    @Test
+    void usesExplicitKafkaBootstrapServersInsteadOfThePortFallback() {
+        this.applicationContextRunner
+                .withInitializer(context -> addEnvironmentOverrides(context.getEnvironment(), Map.of("KAFKA_BOOTSTRAP_SERVERS", "broker-a.invalid:19092,broker-b.invalid:19093", "KAFKA_PORT", "29092")))
+                .run(context -> assertKafkaBrokers(context.getEnvironment(), "broker-a.invalid:19092", "broker-b.invalid:19093"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"KAFKA_SOURCE_CONCURRENCY", "KAFKA_RETRY_CONCURRENCY", "KAFKA_DELIVERY_ATTEMPT_CONCURRENCY", "KAFKA_DEAD_LETTER_CONCURRENCY"})
+    void rejectsKafkaConsumerCountsWithEndpointOptions(String propertyName) {
+        this.withInvalidEnvironmentOverride(propertyName, "1&maxPollRecords=10").run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(NumberFormatException.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "0",
+            "-1"
+    })
+    void rejectsEmptyAndNonPositiveKafkaConsumerCounts(String count) {
+        this.withInvalidEnvironmentOverride("KAFKA_RETRY_CONCURRENCY", count).run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "0",
+            "-1"
+    })
+    void rejectsTheInvalidSharedCountEvenWhenAllRoleCountsOverrideIt(String count) {
+        this.withInvalidEnvironmentOverride("KAFKA_LISTENER_CONCURRENCY", count)
+                .withPropertyValues("gregor.kafka.source-concurrency=2", "gregor.kafka.retry-concurrency=3", "gregor.kafka.delivery-attempt-concurrency=4", "gregor.kafka.dead-letter-concurrency=5")
+                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining("listenerConcurrency"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "listener-concurrency",
+            "source-concurrency",
+            "retry-concurrency",
+            "delivery-attempt-concurrency",
+            "dead-letter-concurrency"
+    })
+    void rejectsFractionalKafkaConsumerCountsFromYaml(String countProperty) throws IOException {
+        String propertyName = "gregor.kafka." + countProperty;
+        ByteArrayResource yamlResource = new ByteArrayResource((propertyName + ": 1.5").getBytes(StandardCharsets.UTF_8));
+        PropertySource<?> propertySource = new YamlPropertySourceLoader().load("fractional-count", yamlResource).getFirst();
+        this.invalidPropertiesApplicationContextRunner
+                .withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(propertySource))
+                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(NumberFormatException.class).hasStackTraceContaining(propertyName));
     }
 
     @Test
@@ -258,13 +320,17 @@ class ConfigurationPropertiesTests {
         this.withInvalidEnvironmentOverride("CASSANDRA_KEYSPACE", keyspace).run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
     }
 
+    private static void assertKafkaBrokers(Environment environment, String... expectedBrokers) {
+        Assertions.assertThat(Binder.get(environment).bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class)).get()).containsExactly(expectedBrokers);
+    }
+
     private static ApplicationContextRunner withProductionProperties(ApplicationContextRunner applicationContextRunner) {
         return applicationContextRunner
                 .withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment"))
                 .withInitializer(new ConfigDataApplicationContextInitializer())
                 .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class))
                 .withUserConfiguration(PropertiesConfiguration.class, TimeConfiguration.class, DeadLetterRetention.class)
-                .withPropertyValues("spring.config.location=file:./src/main/resources/application.yaml");
+                .withPropertyValues("spring.config.location=classpath:/application.yaml");
     }
 
     private ApplicationContextRunner withInvalidEnvironmentOverride(String name, String value) {
@@ -289,7 +355,7 @@ class ConfigurationPropertiesTests {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({WebhookProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
+    @EnableConfigurationProperties({WebhookProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
     private static class PropertiesConfiguration {
     }
 }

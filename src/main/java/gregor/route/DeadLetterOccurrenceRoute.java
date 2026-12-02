@@ -1,5 +1,6 @@
 package gregor.route;
 
+import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.service.DeadLetterOccurrenceService;
 import lombok.RequiredArgsConstructor;
 import org.apache.camel.Exchange;
@@ -12,15 +13,14 @@ import org.springframework.stereotype.Component;
 public class DeadLetterOccurrenceRoute extends BaseRoute {
 
     private final DeadLetterOccurrenceService deadLetterOccurrenceService;
+    private final KafkaConcurrencyProperties kafkaConcurrencyProperties;
 
     @Override
     public void configure() {
         super.configureErrorHandler();
-        String routeId = super.kafkaConsumerUri(WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC);
-        String consumerUri = routeId + "&kafkaClientFactory=#bean:deadLetterKafkaClientFactory";
 
         // @formatter:off
-        super.routeDefinition(consumerUri, routeId, byte[].class)
+        super.kafkaConsumerRoute(WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC, this.kafkaConcurrencyProperties.deadLetterConcurrency(), "deadLetterKafkaClientFactory")
             .process(this::persistOccurrence)
             .process(super::commitPersistenceOffset);
         // @formatter:on

@@ -7,12 +7,6 @@
             "description": "Whether routes should automatically start when Camel starts."
         },
         {
-            "name": "camel.component.kafka.brokers",
-            "type": "java.lang.String",
-            "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "URL of the Kafka brokers to use."
-        },
-        {
             "name": "camel.component.kafka.lazy-start-producer",
             "type": "java.lang.Boolean",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
@@ -22,7 +16,7 @@
             "name": "camel.component.kafka.consumers-count",
             "type": "java.lang.Integer",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "The number of consumers that connect to Kafka server."
+            "description": "Default number of consumers per Kafka route. Each route can use its role-specific concurrency setting."
         },
         {
             "name": "camel.component.kafka.auto-commit-enable",

@@ -88,7 +88,7 @@ class CassandraConfigurationTests {
         return this.applicationContextRunner
                 .withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment"))
                 .withInitializer(new ConfigDataApplicationContextInitializer())
-                .withPropertyValues("spring.config.location=file:./src/main/resources/application.yaml", "spring.cassandra.contact-points=localhost:1")
+                .withPropertyValues("spring.config.location=classpath:/application.yaml", "spring.cassandra.contact-points=localhost:1")
                 .withConfiguration(AutoConfigurations.of(CassandraAutoConfiguration.class, CassandraHealthContributorAutoConfiguration.class));
     }
 

@@ -1,6 +1,7 @@
 package gregor.route;
 
 import gregor.avro.ConfluentAvroValueReader;
+import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.service.DeliveryAttemptPersistenceService;
 import lombok.RequiredArgsConstructor;
 import org.apache.camel.Exchange;
@@ -12,15 +13,14 @@ public class DeliveryAttemptPersistenceRoute extends BaseRoute {
 
     private final ConfluentAvroValueReader confluentAvroValueReader;
     private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService;
+    private final KafkaConcurrencyProperties kafkaConcurrencyProperties;
 
     @Override
     public void configure() {
         super.configureErrorHandler();
-        String routeId = super.kafkaConsumerUri(WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC);
-        String consumerUri = routeId + "&kafkaClientFactory=#bean:deliveryAttemptKafkaClientFactory";
 
         // @formatter:off
-        super.routeDefinition(consumerUri, routeId, byte[].class)
+        super.kafkaConsumerRoute(WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC, this.kafkaConcurrencyProperties.deliveryAttemptConcurrency(), "deliveryAttemptKafkaClientFactory")
             .process(this::persistAttempt)
             .process(super::commitPersistenceOffset);
         // @formatter:on

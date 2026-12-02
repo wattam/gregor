@@ -61,7 +61,9 @@ services:
 
     cassandra:
         image: cassandra:5.0.9
+        mem_limit: 2g
         environment:
+            MAX_HEAP_SIZE: 1024M
             CASSANDRA_CLUSTER_NAME: gregor
             CASSANDRA_DC: datacenter1
             CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch

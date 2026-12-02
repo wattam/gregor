@@ -2,6 +2,7 @@ package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
+import gregor.config.OfflineKafkaTest;
 import gregor.dto.DeliveryOutcome;
 import gregor.repository.DeliveryAttemptRepository;
 import org.assertj.core.api.Assertions;
@@ -18,6 +19,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
+@OfflineKafkaTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class DeliveryAttemptPersistenceServiceTests {
 

@@ -14,7 +14,6 @@ import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
 import org.apache.camel.test.spring.junit5.UseAdviceWith;
 import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
@@ -25,6 +24,7 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -36,7 +36,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -50,13 +49,13 @@ import java.util.concurrent.atomic.AtomicReference;
 @UseAdviceWith
 @CamelSpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"camel.main.auto-startup=false", "camel.component.kafka.max-poll-interval-ms=4500000"})
 class RetryEligibilityWaitInterruptionIntegrationTests {
 
     private static final Instant INITIAL_INSTANT = Instant.parse("2026-07-25T12:00:00Z");
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
-    private static final String SIGNING_SECRET = "whsec_" + Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));
     private static final String RETRY_CONSUMER_URI = "kafka:" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC + "?groupId=" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC;
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
 
@@ -69,26 +68,8 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
-        dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.break-on-first-error", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-offset-reset", () -> "earliest");
-        dynamicPropertyRegistry.add("camel.component.kafka.max-poll-records", () -> "1");
-        dynamicPropertyRegistry.add("camel.component.kafka.max-poll-interval-ms", () -> "4500000");
-        dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
-
-        dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "1");
-        dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
-        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
-        dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
-        dynamicPropertyRegistry.add("gregor.webhook.connection-timeout", () -> "2s");
-        dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-timestamp-tolerance", () -> "5m");
+        dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "15s");
     }
 
     @AfterAll
@@ -135,22 +116,24 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
 
         currentInstantReference.set(nextEligibleAt);
         this.camelContext.getRouteController().startRoute(RETRY_CONSUMER_URI);
-        TEST_RECEIVER.awaitBlockedResponse();
-        this.assertOffsetUncommitted(topicPartition, expectedOffset);
-
-        TEST_RECEIVER.releaseResponses();
+        try {
+            TEST_RECEIVER.awaitBlockedResponse();
+            this.assertOffsetUncommitted(topicPartition, expectedOffset);
+        } finally {
+            TEST_RECEIVER.releaseResponses();
+        }
         this.awaitCommittedOffset(topicPartition, expectedOffset);
         Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
     }
 
     private long endOffset(TopicPartition topicPartition) throws Exception {
-        try (AdminClient adminClient = this.adminClient()) {
+        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             return adminClient.listOffsets(Map.of(topicPartition, OffsetSpec.latest())).partitionResult(topicPartition).get(5, TimeUnit.SECONDS).offset();
         }
     }
 
     private void assertOffsetUncommitted(TopicPartition topicPartition, long expectedOffset) throws Exception {
-        try (AdminClient adminClient = this.adminClient()) {
+        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, OffsetAndMetadata> offsets = adminClient.listConsumerGroupOffsets(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
             OffsetAndMetadata committedOffsetAndMetadata = offsets.get(topicPartition);
             Assertions.assertThat(Objects.isNull(committedOffsetAndMetadata) || committedOffsetAndMetadata.offset() < expectedOffset).isTrue();
@@ -158,7 +141,7 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
     }
 
     private void awaitCommittedOffset(TopicPartition topicPartition, long expectedOffset) throws Exception {
-        try (AdminClient adminClient = this.adminClient()) {
+        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Instant deadline = Instant.now().plusSeconds(15);
             while (Instant.now().isBefore(deadline)) {
                 Map<TopicPartition, OffsetAndMetadata> offsets = adminClient.listConsumerGroupOffsets(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
@@ -170,10 +153,6 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
             }
         }
         Assertions.fail("Retry offset was not committed after recovered delivery");
-    }
-
-    private AdminClient adminClient() {
-        return AdminClient.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:" + System.getenv().getOrDefault("KAFKA_PORT", "9092")));
     }
 
     private record CapturedRequest(String webhookId) {

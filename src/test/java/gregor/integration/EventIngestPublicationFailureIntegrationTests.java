@@ -1,5 +1,6 @@
 package gregor.integration;
 
+import gregor.config.OfflineKafkaTest;
 import org.apache.camel.ProducerTemplate;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 
+@OfflineKafkaTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "gregor.webhook.signing-secret=whsec_MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
 class EventIngestPublicationFailureIntegrationTests {
@@ -27,7 +29,8 @@ class EventIngestPublicationFailureIntegrationTests {
     @Test
     void returnsServiceUnavailableWithoutReportingAcceptanceWhenKafkaPublicationFails() throws Exception {
         Mockito.doThrow(new IllegalStateException("broker-internal:9092 unavailable")).when(this.producerTemplate).sendBodyAndHeader(Mockito.anyString(), Mockito.any(), Mockito.anyString(), Mockito.any());
-        HttpRequest httpRequest = HttpRequest.newBuilder()
+        HttpRequest httpRequest = HttpRequest
+                .newBuilder()
                 .uri(URI.create("http://localhost:" + this.serverPort + "/api/events"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"eventType\":\"order.created\",\"payload\":true}", StandardCharsets.UTF_8))

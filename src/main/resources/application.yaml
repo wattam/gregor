@@ -10,7 +10,11 @@ gregor:
     cassandra:
         keyspace: ${CASSANDRA_KEYSPACE:gregor}
     kafka:
-        listener-concurrency: ${KAFKA_LISTENER_CONCURRENCY:12}
+        listener-concurrency: ${KAFKA_LISTENER_CONCURRENCY:1}
+        source-concurrency: ${KAFKA_SOURCE_CONCURRENCY:${camel.component.kafka.consumers-count}}
+        retry-concurrency: ${KAFKA_RETRY_CONCURRENCY:${camel.component.kafka.consumers-count}}
+        delivery-attempt-concurrency: ${KAFKA_DELIVERY_ATTEMPT_CONCURRENCY:${camel.component.kafka.consumers-count}}
+        dead-letter-concurrency: ${KAFKA_DEAD_LETTER_CONCURRENCY:${camel.component.kafka.consumers-count}}
         topics:
             default-partitions: 12
             replication-factor: 1
@@ -29,7 +33,6 @@ gregor:
 camel:
     component:
         kafka:
-            brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:${KAFKA_PORT:9092}}
             consumers-count: ${gregor.kafka.listener-concurrency}
             auto-commit-enable: false
             allow-manual-commit: true

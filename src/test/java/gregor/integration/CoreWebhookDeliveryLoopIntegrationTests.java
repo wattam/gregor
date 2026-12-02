@@ -56,6 +56,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -93,9 +94,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"spring.config.location=file:./src/main/resources/application.yaml", "gregor.webhook.maximum-attempts=4"})
 @Import(CassandraTestRows.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"gregor.webhook.maximum-attempts=4", "gregor.kafka.source-concurrency=2"})
 class CoreWebhookDeliveryLoopIntegrationTests {
 
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
@@ -134,20 +136,15 @@ class CoreWebhookDeliveryLoopIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
         dynamicPropertyRegistry.add("camel.component.kafka.client-id", () -> KAFKA_CLIENT_ID);
         // Interrupt the pending wait before the first tier's real delay can elapse during shutdown.
         dynamicPropertyRegistry.add("camel.component.kafka.shutdown-timeout", () -> "1000");
 
-        dynamicPropertyRegistry.add("gregor.kafka.listener-concurrency", () -> "12");
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
-        dynamicPropertyRegistry.add("gregor.webhook.connection-timeout", () -> "2s");
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-timestamp-tolerance", () -> "5m");
     }
 
     @BeforeEach
@@ -570,15 +567,17 @@ class CoreWebhookDeliveryLoopIntegrationTests {
 
     @Test
     void processesOnePartitionSequentiallyAndDifferentPartitionsConcurrently() throws Exception {
-        this.awaitPartitionsAssignedToDifferentConsumers(WebhookRoute.WEBHOOK_EVENT_TOPIC, WebhookRoute.WEBHOOK_EVENT_TOPIC, 0, 1);
+        List<TopicPartition> topicPartitions = awaitPartitionsAssignedToDifferentConsumers(WebhookRoute.WEBHOOK_EVENT_TOPIC);
+        int sequentialPartition = topicPartitions.getFirst().partition();
+        int parallelPartition = topicPartitions.getLast().partition();
         WebhookEvent firstWebhookEvent = event("same-partition-first", "endpoint-a");
         WebhookEvent secondWebhookEvent = event("same-partition-second", "endpoint-a");
         WebhookEvent parallelWebhookEvent = event("different-partition", "endpoint-b");
         TEST_RECEIVER.blockResponses();
         try {
-            this.sendToPartition(firstWebhookEvent, 0);
-            this.sendToPartition(secondWebhookEvent, 0);
-            this.sendToPartition(parallelWebhookEvent, 1);
+            this.sendToPartition(firstWebhookEvent, sequentialPartition);
+            this.sendToPartition(secondWebhookEvent, sequentialPartition);
+            this.sendToPartition(parallelWebhookEvent, parallelPartition);
 
             TEST_RECEIVER.awaitRequests(firstWebhookEvent.getEventId(), parallelWebhookEvent.getEventId());
             Assertions.assertThat(TEST_RECEIVER.count(secondWebhookEvent.getEventId())).isZero();
@@ -746,23 +745,22 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         return KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, topic));
     }
 
-    @SuppressWarnings("SameParameterValue")
-    private void awaitPartitionsAssignedToDifferentConsumers(String groupId, String topic, int firstPartition, int secondPartition) throws InterruptedException {
-        TopicPartition firstTopicPartition = new TopicPartition(topic, firstPartition);
-        TopicPartition secondTopicPartition = new TopicPartition(topic, secondPartition);
+    private static List<TopicPartition> awaitPartitionsAssignedToDifferentConsumers(String topic) throws InterruptedException {
         Instant deadline = Instant.now().plusSeconds(15);
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             while (Instant.now().isBefore(deadline)) {
                 try {
-                    ConsumerGroupDescription consumerGroupDescription = adminClient.describeConsumerGroups(List.of(groupId)).all().get(2, TimeUnit.SECONDS).get(groupId);
-                    MemberDescription firstMemberDescription = ownerOf(consumerGroupDescription, firstTopicPartition);
-                    MemberDescription secondMemberDescription = ownerOf(consumerGroupDescription, secondTopicPartition);
-                    if (Objects.equals(consumerGroupDescription.groupState(), GroupState.STABLE)
-                            && consumerGroupDescription.members().size() == 12
-                            && Objects.nonNull(firstMemberDescription)
-                            && Objects.nonNull(secondMemberDescription)
-                            && !Objects.equals(firstMemberDescription.consumerId(), secondMemberDescription.consumerId())) {
-                        return;
+                    ConsumerGroupDescription consumerGroupDescription = adminClient.describeConsumerGroups(List.of(topic)).describedGroups().get(topic).get(2, TimeUnit.SECONDS);
+                    if (Objects.equals(consumerGroupDescription.groupState(), GroupState.STABLE) && consumerGroupDescription.members().size() == 2) {
+                        List<TopicPartition> topicPartitions = consumerGroupDescription
+                                .members()
+                                .stream()
+                                .filter(CoreWebhookDeliveryLoopIntegrationTests::isApplicationMember)
+                                .flatMap(memberDescription -> memberDescription.assignment().topicPartitions().stream().filter(topicPartition -> Objects.equals(topicPartition.topic(), topic)).limit(1))
+                                .toList();
+                        if (topicPartitions.size() == 2) {
+                            return topicPartitions;
+                        }
                     }
                 } catch (ExecutionException | TimeoutException exception) {
                     // The group can be absent or rebalancing while the application consumers start.
@@ -770,11 +768,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                 Thread.sleep(50L);
             }
         }
-        throw new AssertionError("Partitions " + firstPartition + " and " + secondPartition + " were not assigned to different consumers in stable group " + groupId);
-    }
-
-    private static MemberDescription ownerOf(ConsumerGroupDescription consumerGroupDescription, TopicPartition topicPartition) {
-        return consumerGroupDescription.members().stream().filter(memberDescription -> memberDescription.assignment().topicPartitions().contains(topicPartition)).findFirst().orElse(null);
+        throw new AssertionError("Expected two application consumers with partitions assigned in stable group " + topic);
     }
 
     private void awaitAttemptRows(String eventId, int expectedCount) throws InterruptedException {

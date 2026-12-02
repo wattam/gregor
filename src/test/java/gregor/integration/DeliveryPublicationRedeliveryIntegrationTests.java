@@ -43,6 +43,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -79,8 +80,18 @@ import java.util.function.BiFunction;
 
 @UseAdviceWith
 @CamelSpringBootTest
+@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.webhook.maximum-attempts=4")
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = {
+                "gregor.webhook.maximum-attempts=4",
+                "camel.main.auto-startup=false",
+                // The restart fixture pauses the next poll in the input group.
+                "gregor.kafka.source-concurrency=1",
+                "gregor.kafka.retry-concurrency=1"
+        }
+)
 @Import(CassandraTestRows.class)
 class DeliveryPublicationRedeliveryIntegrationTests {
 
@@ -104,18 +115,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("spring.kafka.bootstrap-servers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("spring.kafka.admin.auto-create", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.brokers", KafkaTestRecords::brokers);
-        dynamicPropertyRegistry.add("camel.component.kafka.consumers-count", () -> "1");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-commit-enable", () -> "false");
-        dynamicPropertyRegistry.add("camel.component.kafka.allow-manual-commit", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.break-on-first-error", () -> "true");
-        dynamicPropertyRegistry.add("camel.component.kafka.auto-offset-reset", () -> "earliest");
-        dynamicPropertyRegistry.add("camel.component.kafka.max-poll-records", () -> "1");
         dynamicPropertyRegistry.add("camel.component.kafka.shutdown-timeout", () -> "1000");
-        dynamicPropertyRegistry.add("camel.component.kafka.request-required-acks", () -> "all");
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
+        dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
     }
 
