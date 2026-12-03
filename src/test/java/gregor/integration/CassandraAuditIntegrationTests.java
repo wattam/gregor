@@ -218,6 +218,10 @@ class CassandraAuditIntegrationTests {
                     eventId
             );
 
+            Assertions.assertThat(cassandraTestRows.locatorRows(staleId)).singleElement().satisfies(row -> {
+                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getInt("target_replay_count")).isZero();
+            });
             Assertions.assertThat(repository.findById(staleId)).isEmpty();
             Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
         }

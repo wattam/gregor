@@ -105,6 +105,7 @@ public class WebhookRoute extends BaseRoute {
     }
 
     private void decodeWebhookEvent(Exchange exchange) {
+        super.requireManualCommit(exchange, BaseRoute.MANUAL_COMMIT_METADATA_ERROR);
         Message message = exchange.getMessage();
         message.setBody(this.confluentAvroValueReader.readWebhookEvent((byte[]) message.getBody()));
     }

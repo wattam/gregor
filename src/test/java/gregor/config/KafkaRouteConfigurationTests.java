@@ -3,6 +3,8 @@ package gregor.config;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Route;
 import org.apache.camel.ServiceStatus;
+import org.apache.camel.component.kafka.DefaultKafkaClientFactory;
+import org.apache.camel.component.kafka.KafkaComponent;
 import org.apache.camel.component.kafka.KafkaEndpoint;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.assertj.core.api.Assertions;
@@ -46,6 +48,7 @@ class KafkaRouteConfigurationTests {
     void keepsKafkaOfflineWhileApplyingSharedAndRoleSpecificConsumerCounts() {
         Assertions.assertThat(this.environment.getRequiredProperty("spring.kafka.admin.auto-create", Boolean.class)).isFalse();
         Assertions.assertThat(this.kafkaAdmin.getConfigurationProperties()).containsEntry(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, List.of("localhost:1"));
+        Assertions.assertThat(this.camelContext.getComponent("kafka", KafkaComponent.class).getKafkaClientFactory()).isExactlyInstanceOf(DefaultKafkaClientFactory.class);
 
         List<Route> kafkaRoutes = this.camelContext.getRoutes().stream().filter(route -> route.getEndpoint() instanceof KafkaEndpoint).toList();
         Assertions.assertThat(kafkaRoutes).allSatisfy(route -> {
@@ -54,6 +57,7 @@ class KafkaRouteConfigurationTests {
             Assertions.assertThat(kafkaEndpoint.getConfiguration().getBrokers()).isEqualTo("localhost:1");
             Assertions.assertThat(kafkaEndpoint.isLazyStartProducer()).isTrue();
             Assertions.assertThat(kafkaEndpoint.getConfiguration().getMaxPollRecords()).isEqualTo(1);
+            Assertions.assertThat(kafkaEndpoint.getConfiguration().getGroupId()).isEqualTo(kafkaEndpoint.getConfiguration().getTopic());
         });
 
         List<KafkaEndpoint> kafkaEndpoints = kafkaRoutes.stream().map(Route::getEndpoint).map(KafkaEndpoint.class::cast).toList();

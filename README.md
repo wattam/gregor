@@ -82,6 +82,8 @@ The delivery result route schedules a successor only after a retryable failure b
 
 For a retry successor, `nextEligibleAt` is the HTTP completion time plus the tier delay, truncated to millisecond precision. Success produces no successor. Permanent failures and retryable failures with no attempt budget or higher tier are terminal and do not schedule another retry. The dead-letter topic receives the completed Avro `WebhookEvent` keyed by `endpointId`. It preserves the original identity, creation time, payload bytes, retry and replay counts, and nullable `nextEligibleAt`. Only `deliveryAttemptCount` increases. The record contains no signing secret, signature, or added failure metadata.
 
+The `webhook-events`, `webhook-events-retry-1m`, `webhook-events-retry-10m`, and `webhook-events-retry-1h` consumers require a `KafkaManualCommit` in `KafkaConstants.MANUAL_COMMIT` before decoding. Missing or wrong-type metadata fails processing without waiting, calling the receiver, publishing downstream records, or committing the offset. The final commit step also fails if the handle is missing or invalid.
+
 The source consumer routes directly to the shared delivery path. It ignores `nextEligibleAt`. A source record with a future `nextEligibleAt` does not wait.
 
 Before every HTTP request, the shared delivery path rejects these impossible states:

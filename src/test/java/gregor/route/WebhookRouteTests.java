@@ -2,6 +2,7 @@ package gregor.route;
 
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
 import gregor.config.OfflineKafkaTest;
@@ -10,15 +11,19 @@ import gregor.dto.DeliveryAttemptResult;
 import gregor.dto.DeliveryOutcome;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import org.apache.camel.CamelContext;
+import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
 import org.apache.camel.component.mock.MockEndpoint;
+import org.apache.camel.support.TypeConverterSupport;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
 import org.apache.camel.test.spring.junit5.UseAdviceWith;
 import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
+import org.jspecify.annotations.NonNull;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -31,11 +36,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @UseAdviceWith
 @OfflineKafkaTest
@@ -48,6 +56,10 @@ class WebhookRouteTests {
     private static final String ATTEMPT_OUTPUT = "mock:delivery-attempt";
     private static final String RETRY_OUTPUT = "mock:retry-event";
     private static final String DEAD_LETTER_OUTPUT = "mock:dead-letter";
+    private static final String ELIGIBILITY_INPUT = "mock:retry-eligibility";
+    private static final String INVALID_HEADER = "private-header-marker";
+    private static final String PAYLOAD = "private-payload-marker";
+    private static final String EXPECTED_METADATA_ERROR = "Kafka manual commit metadata is missing or invalid";
 
     @Autowired
     private CamelContext camelContext;
@@ -63,6 +75,8 @@ class WebhookRouteTests {
     private WebhookProperties webhookProperties;
     @MockitoSpyBean
     private JsonMapper jsonMapper;
+    @MockitoSpyBean
+    private Clock clock;
 
     @ParameterizedTest
     @CsvSource({
@@ -238,9 +252,113 @@ class WebhookRouteTests {
 
         Mockito.verify(kafkaManualCommit).commit();
         Mockito.verifyNoInteractions(this.restComponent);
-        for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
-            Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
-        }
+        this.assertNoPublications();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "webhook-events, 0, false",
+            "webhook-events, 0, true",
+            "webhook-events-retry-1m, 1, false",
+            "webhook-events-retry-1m, 1, true",
+            "webhook-events-retry-10m, 2, false",
+            "webhook-events-retry-10m, 2, true",
+            "webhook-events-retry-1h, 3, false",
+            "webhook-events-retry-1h, 3, true"
+    })
+    void rejectsInvalidCommitMetadataBeforeDecodeOrSideEffects(String topic, int priorAttempts, boolean wrongType) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes(topic);
+        AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT, false, advice -> advice.weaveAddFirst().to(ELIGIBILITY_INPUT));
+        MockEndpoint mockEndpoint = this.camelContext.getEndpoint(ELIGIBILITY_INPUT, MockEndpoint.class);
+        mockEndpoint.whenAnyExchangeReceived(_ -> {
+            throw new IllegalStateException("Invalid metadata reached retry eligibility");
+        });
+        Instant now = Instant.parse("2026-01-01T12:00:00Z");
+        Mockito.doReturn(now).when(this.clock).instant();
+        Instant nextEligibleAt = priorAttempts == 0 ? null : now.plusSeconds(60);
+        byte[] framedValueBytes = this.stubDeliverableRecord(priorAttempts, nextEligibleAt);
+        AtomicBoolean convertedHeader = new AtomicBoolean();
+        KafkaManualCommit kafkaManualCommit = this.registerHeaderConverter(convertedHeader);
+        Map<String, Object> headers = wrongType ? Map.of(KafkaConstants.TOPIC, topic, KafkaConstants.MANUAL_COMMIT, INVALID_HEADER) : Map.of(KafkaConstants.TOPIC, topic);
+        this.startDeliveryRoutes(consumerRoute);
+
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, framedValueBytes, headers)).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage(EXPECTED_METADATA_ERROR).hasNoCause();
+        Assertions.assertThat(convertedHeader).isFalse();
+        Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.restComponent, kafkaManualCommit);
+        Assertions.assertThat(mockEndpoint.getExchanges()).isEmpty();
+        this.assertNoPublications();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {
+            false,
+            true
+    })
+    void failsFinalCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
+        AdviceWith.adviceWith(
+                this.camelContext,
+                consumerRoute,
+                false,
+                advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> {
+                    if (wrongType) {
+                        exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, INVALID_HEADER);
+                    } else {
+                        exchange.getMessage().removeHeader(KafkaConstants.MANUAL_COMMIT);
+                    }
+                })
+        );
+        byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        AtomicBoolean convertedHeader = new AtomicBoolean();
+        KafkaManualCommit convertedKafkaManualCommit = this.registerHeaderConverter(convertedHeader);
+        this.startDeliveryRoutes(consumerRoute);
+
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit))
+                .cause()
+                .isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage(EXPECTED_METADATA_ERROR)
+                .hasNoCause();
+        Mockito.verify(this.confluentAvroValueReader).readWebhookEvent(framedValueBytes);
+        Mockito.verify(this.restComponent).sendWebhook(Mockito.any(WebhookEvent.class));
+        Assertions.assertThat(this.camelContext.getEndpoint(ATTEMPT_OUTPUT, MockEndpoint.class).getExchanges()).hasSize(1);
+        Assertions.assertThat(convertedHeader).isFalse();
+        Mockito.verifyNoInteractions(kafkaManualCommit, convertedKafkaManualCommit);
+    }
+
+    @Test
+    void commitsTheValidHandlePresentAtTheFinalStep() throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
+        KafkaManualCommit ingressKafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        KafkaManualCommit finalKafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        AdviceWith.adviceWith(
+                this.camelContext,
+                consumerRoute,
+                false,
+                advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, finalKafkaManualCommit))
+        );
+        byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
+        this.startDeliveryRoutes(consumerRoute);
+
+        this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, ingressKafkaManualCommit);
+
+        Mockito.verify(finalKafkaManualCommit).commit();
+        Mockito.verifyNoInteractions(ingressKafkaManualCommit);
+    }
+
+    @Test
+    void propagatesDeliveryCommitFailureWithoutRetryingInTheRoute() throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
+        byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        IllegalStateException commitFailure = new IllegalStateException("delivery commit failed");
+        Mockito.doThrow(commitFailure).when(kafkaManualCommit).commit();
+        this.startDeliveryRoutes(consumerRoute);
+
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit)).cause().isSameAs(commitFailure);
+        Mockito.verify(this.restComponent).sendWebhook(Mockito.any(WebhookEvent.class));
+        Mockito.verify(kafkaManualCommit).commit();
+        Assertions.assertThat(this.camelContext.getEndpoint(ATTEMPT_OUTPUT, MockEndpoint.class).getExchanges()).hasSize(1);
     }
 
     @ParameterizedTest
@@ -254,6 +372,45 @@ class WebhookRouteTests {
 
         Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic))).hasRootCause(exception);
         Mockito.verifyNoInteractions(this.restComponent, kafkaManualCommit);
+        this.assertNoPublications();
+    }
+
+    private byte[] stubDeliverableRecord(int priorAttempts, Instant nextEligibleAt) throws Exception {
+        WebhookEvent webhookEvent = new WebhookEvent(
+                WebhookEnvelopeFixtures.EVENT_ID,
+                WebhookEnvelopeFixtures.EVENT_TYPE,
+                WebhookEnvelopeFixtures.TENANT_ID,
+                WebhookEnvelopeFixtures.ENDPOINT_ID,
+                Instant.EPOCH,
+                ByteBuffer.wrap(PAYLOAD.getBytes(StandardCharsets.UTF_8)),
+                priorAttempts,
+                nextEligibleAt,
+                priorAttempts,
+                0
+        );
+        byte[] framedValueBytes = WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
+        Mockito.when(this.confluentAvroValueReader.readWebhookEvent(framedValueBytes)).thenReturn(webhookEvent);
+        Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenReturn(new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH, Map.of()));
+        return framedValueBytes;
+    }
+
+    private KafkaManualCommit registerHeaderConverter(AtomicBoolean convertedHeader) {
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        this.camelContext.getTypeConverterRegistry().addTypeConverter(
+                KafkaManualCommit.class,
+                String.class,
+                new TypeConverterSupport() {
+                    @Override
+                    public <T> T convertTo(@NonNull Class<T> type, Exchange exchange, Object value) {
+                        convertedHeader.set(true);
+                        return type.cast(kafkaManualCommit);
+                    }
+                }
+        );
+        return kafkaManualCommit;
+    }
+
+    private void assertNoPublications() {
         for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
             Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
         }

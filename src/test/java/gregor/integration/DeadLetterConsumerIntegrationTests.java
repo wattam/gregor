@@ -5,8 +5,10 @@ import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.datastax.oss.driver.api.core.cql.Statement;
+import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
@@ -20,12 +22,16 @@ import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.component.kafka.KafkaConstants;
+import org.apache.camel.component.kafka.consumer.DefaultKafkaManualSyncCommit;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
 import org.apache.camel.model.Model;
+import org.apache.camel.spi.RouteController;
 import org.apache.camel.spi.Synchronization;
+import org.apache.commons.lang3.Strings;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.RecordsToDelete;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -38,6 +44,7 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -49,13 +56,16 @@ import org.springframework.context.ConfigurableApplicationContext;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -63,6 +73,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 class DeadLetterConsumerIntegrationTests {
@@ -73,59 +84,58 @@ class DeadLetterConsumerIntegrationTests {
     private static final Instant EXPIRED_TIMESTAMP = Instant.EPOCH;
 
     @ParameterizedTest
-    @CsvSource({"ATTEMPT, false", "ATTEMPT, true", "OCCURRENCE, false", "OCCURRENCE, true"})
-    void resumesThePendingRowBeforeAReadableBeyondEndCommit(StreamKind streamKind, boolean appliesBeforeFailure) throws Exception {
+    @CsvSource({
+            "ATTEMPT, false, RESUME",
+            "ATTEMPT, true, RESUME",
+            "ATTEMPT, false, RECONNECT",
+            "OCCURRENCE, false, RESUME",
+            "OCCURRENCE, true, RESUME",
+            "OCCURRENCE, false, RECONNECT"
+    })
+    void recoversThePendingRowBeforeAReadableBeyondEndCommit(StreamKind streamKind, boolean appliesBeforeFailure, SameProcessRecovery sameProcessRecovery) throws Exception {
         try (
                 Input input = new Input(streamKind, TimestampType.CREATE_TIME);
                 WriteFault writeFault = new WriteFault(streamKind, appliesBeforeFailure);
                 ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)
         ) {
-            UUID trimmedId = UUID.randomUUID();
-            UUID firstId = UUID.randomUUID();
-            UUID followerId = UUID.randomUUID();
-            UUID seededId = UUID.randomUUID();
-            input.send(trimmedId, 0);
-            RecordMetadata first = input.send(firstId, 0);
-            TopicPartition topicPartition = partition(first);
-            input.trimBefore(first);
-            input.seed(topicPartition, first.offset() + 2);
-            input.start(
-                    applicationContext,
-                    _ -> {
-                    }
-            );
+            PendingRecovery pendingRecovery = suspendWithPendingRecord(input, writeFault, applicationContext);
+            switch (sameProcessRecovery) {
+                case RESUME -> input.camelConsumer(applicationContext).resume();
+                case RECONNECT -> input.reconnect(applicationContext);
+            }
+            assertSuccess(input.next(), pendingRecovery.first());
+            assertSuccess(input.next(), pendingRecovery.follower());
+            assertSuccess(input.next(), pendingRecovery.seeded());
+            input.awaitCommit(pendingRecovery.seeded());
+            assertMissing(applicationContext, streamKind, pendingRecovery.trimmedId());
+            WriteSnapshot recoveredWrite = captureWrite(applicationContext, streamKind, pendingRecovery.firstId(), pendingRecovery.first());
+            if (appliesBeforeFailure) {
+                recoveredWrite.assertUnchangedFrom(pendingRecovery.unacknowledgedWrite());
+            }
+            Assertions.assertThat(snapshot(applicationContext, streamKind, pendingRecovery.followerId())).isNotNull();
+            Assertions.assertThat(snapshot(applicationContext, streamKind, pendingRecovery.seededId())).isNotNull();
+        }
+    }
 
-            writeFault.awaitReached();
-            org.apache.camel.component.kafka.KafkaConsumer consumer = input.camelConsumer(applicationContext);
-            consumer.suspend();
-            try {
-                RecordMetadata follower = input.send(followerId, 0);
-                RecordMetadata seeded = input.send(seededId, 0);
-                Assertions.assertThat(seeded.offset()).isEqualTo(first.offset() + 2);
-                Assertions.assertThat(input.committed(topicPartition)).isEqualTo(seeded.offset());
-                Object unacknowledgedWrite = snapshot(applicationContext, streamKind, firstId);
-                Assertions.assertThat(Objects.nonNull(unacknowledgedWrite)).isEqualTo(appliesBeforeFailure);
-                assertMissing(applicationContext, streamKind, followerId, seededId);
-                writeFault.release();
-                assertFailure(input.next(), first, streamKind.failureMessage);
-                awaitPaused(consumer);
-                Assertions.assertThat(input.committed(topicPartition)).isEqualTo(seeded.offset());
-                assertMissing(applicationContext, streamKind, followerId, seededId);
+    @ParameterizedTest
+    @EnumSource(StreamKind.class)
+    void restartsAtTheReadableBrokerCommitRatherThanTheOldPendingRecord(StreamKind streamKind) throws Exception {
+        try (Input input = new Input(streamKind, TimestampType.CREATE_TIME)) {
+            PendingRecovery pendingRecovery;
+            try (
+                    WriteFault writeFault = new WriteFault(streamKind, false);
+                    ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)
+            ) {
+                pendingRecovery = suspendWithPendingRecord(input, writeFault, applicationContext);
+            }
+            Assertions.assertThat(input.committed(partition(pendingRecovery.seeded()))).isEqualTo(pendingRecovery.seeded().offset());
 
-                consumer.resume();
-                assertSuccess(input.next(), first);
-                assertSuccess(input.next(), follower);
-                assertSuccess(input.next(), seeded);
-                input.awaitCommit(seeded);
-                assertMissing(applicationContext, streamKind, trimmedId);
-                if (appliesBeforeFailure) {
-                    Assertions.assertThat(snapshot(applicationContext, streamKind, firstId)).isEqualTo(unacknowledgedWrite);
-                }
-                for (UUID eventId : List.of(firstId, followerId, seededId)) {
-                    Assertions.assertThat(snapshot(applicationContext, streamKind, eventId)).isNotNull();
-                }
-            } finally {
-                writeFault.release();
+            try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+                input.start(applicationContext);
+                assertSuccess(input.next(), pendingRecovery.seeded());
+                input.awaitCommit(pendingRecovery.seeded());
+                captureWrite(applicationContext, streamKind, pendingRecovery.seededId(), pendingRecovery.seeded());
+                assertMissing(applicationContext, streamKind, pendingRecovery.trimmedId(), pendingRecovery.firstId(), pendingRecovery.followerId());
             }
         }
     }
@@ -142,12 +152,14 @@ class DeadLetterConsumerIntegrationTests {
             RecordMetadata follower = input.send(followerId, 0);
             CountDownLatch commitReached = new CountDownLatch(1);
             CountDownLatch releaseCommit = new CountDownLatch(1);
-            Object firstWrite;
+            AtomicReference<Object> originalCommitHeader = new AtomicReference<>();
+            WriteSnapshot firstWrite;
             try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
                 input.start(
                         applicationContext,
                         exchange -> {
                             if (Objects.equals(exchange.getMessage().getHeader(KafkaConstants.OFFSET), pending.offset())) {
+                                originalCommitHeader.set(exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT));
                                 exchange.getMessage().setHeader(
                                         KafkaConstants.MANUAL_COMMIT,
                                         (KafkaManualCommit) () -> {
@@ -162,8 +174,8 @@ class DeadLetterConsumerIntegrationTests {
                 try {
                     assertSuccess(input.next(), anchor);
                     awaitGate(commitReached, "persistence reached offset commit");
-                    firstWrite = snapshot(applicationContext, streamKind, pendingId);
-                    Assertions.assertThat(firstWrite).isNotNull();
+                    Assertions.assertThat(originalCommitHeader.get()).isExactlyInstanceOf(DefaultKafkaManualSyncCommit.class);
+                    firstWrite = captureWrite(applicationContext, streamKind, pendingId, pending);
                     Assertions.assertThat(input.committed(partition(pending))).isEqualTo(pending.offset());
                     assertMissing(applicationContext, streamKind, followerId);
                     org.apache.camel.component.kafka.KafkaConsumer consumer = input.camelConsumer(applicationContext);
@@ -179,16 +191,17 @@ class DeadLetterConsumerIntegrationTests {
             }
 
             try (ConfigurableApplicationContext restartedApplicationContext = LiveTestApplication.start("60d")) {
-                input.start(
-                        restartedApplicationContext,
-                        _ -> {
-                        }
-                );
+                input.start(restartedApplicationContext);
                 assertSuccess(input.next(), pending);
                 assertSuccess(input.next(), follower);
                 input.awaitCommit(follower);
-                Assertions.assertThat(snapshot(restartedApplicationContext, streamKind, pendingId)).isEqualTo(firstWrite);
+                captureWrite(restartedApplicationContext, streamKind, pendingId, pending).assertUnchangedFrom(firstWrite);
                 Assertions.assertThat(snapshot(restartedApplicationContext, streamKind, followerId)).isNotNull();
+
+                RecordMetadata duplicate = input.sendDuplicate(pendingId, pending);
+                assertSuccess(input.next(), duplicate);
+                input.awaitCommit(duplicate);
+                captureWrite(restartedApplicationContext, streamKind, pendingId, pending).assertUnchangedFrom(firstWrite);
             }
         }
     }
@@ -216,11 +229,7 @@ class DeadLetterConsumerIntegrationTests {
                 expectedRecords.add(new ExpectedRecord(retained, retainedId, skippedId));
             }
 
-            input.start(
-                    applicationContext,
-                    _ -> {
-                    }
-            );
+            input.start(applicationContext);
             List<Observation> observations = List.of(input.next(), input.next(), input.next());
             Assertions.assertThat(observations).containsExactlyInAnyOrderElementsOf(expectedRecords.stream().map(record -> Observation.success(record.recordMetadata())).toList());
             for (ExpectedRecord expectedRecord : expectedRecords) {
@@ -232,38 +241,97 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     @Test
-    void storesBrokerAppendTimeAndSkipsAValidExpiredRecord() throws Exception {
-        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.LOG_APPEND_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+    void storesBrokerAppendTimeInsteadOfProducerTime() throws Exception {
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.instant()).thenAnswer(_ -> now.get());
+        try (
+                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.LOG_APPEND_TIME);
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)
+        ) {
             UUID eventId = UUID.randomUUID();
             RecordMetadata recordMetadata = input.send(eventId, 0, EXPIRED_TIMESTAMP, input.value(eventId), new RecordHeaders());
             TopicPartition topicPartition = partition(recordMetadata);
             try (KafkaConsumer<String, byte[]> kafkaConsumer = KafkaTestRecords.rawConsumer(Map.of(topicPartition, recordMetadata.offset()))) {
-                var consumerRecord = KafkaTestRecords.awaitRawRecord(kafkaConsumer, topicPartition, recordMetadata.offset());
+                ConsumerRecord<String, byte[]> consumerRecord = KafkaTestRecords.awaitRawRecord(kafkaConsumer, topicPartition, recordMetadata.offset());
                 Assertions.assertThat(consumerRecord.timestampType()).isEqualTo(TimestampType.LOG_APPEND_TIME);
-                input.start(
-                        applicationContext,
-                        _ -> {
-                        }
-                );
+                Instant brokerTimestamp = Instant.ofEpochMilli(consumerRecord.timestamp());
+                Instant deadline = brokerTimestamp.plus(Duration.ofDays(30));
+                input.start(applicationContext);
                 input.awaitCommit(recordMetadata);
-                DeadLetterOccurrence occurrence = (DeadLetterOccurrence) snapshot(applicationContext, StreamKind.OCCURRENCE, eventId);
-                Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(consumerRecord.timestamp())).isAfter(EXPIRED_TIMESTAMP);
+
+                DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+                DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+                Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(brokerTimestamp).isAfter(EXPIRED_TIMESTAMP);
+                Assertions.assertThat(occurrence.expiresAt()).isEqualTo(deadline);
+                UUID occurrenceId = occurrence.occurrenceId();
+                now.set(deadline.minusNanos(1));
+                Assertions.assertThat(repository.findById(occurrenceId)).contains(occurrence);
+                for (Instant expiredTime : List.of(deadline, deadline.plusNanos(1))) {
+                    now.set(expiredTime);
+                    Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
+                }
+                CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+                Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).hasSize(1);
+                Assertions.assertThat(cassandraTestRows.locatorRows(occurrenceId)).hasSize(1);
             }
         }
-        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {
+            0,
+            1
+    })
+    void commitsValidDeadLettersAtOrAfterTheirDeadlineWithoutWriting(long millisPastDeadline) throws Exception {
+        Instant now = Instant.parse("2026-02-15T12:00:00.123Z");
+        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+        Instant recordTime = now.minus(Duration.ofDays(30)).minusMillis(millisPastDeadline);
+        try (
+                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)
+        ) {
             UUID eventId = UUID.randomUUID();
-            RecordMetadata recordMetadata = input.send(eventId, 0, EXPIRED_TIMESTAMP, input.value(eventId), new RecordHeaders());
-            input.start(
-                    applicationContext,
-                    _ -> {
-                    }
-            );
+            RecordMetadata recordMetadata = input.send(eventId, 0, recordTime, input.value(eventId), new RecordHeaders());
+            input.start(applicationContext);
             assertSuccess(input.next(), recordMetadata);
             input.awaitCommit(recordMetadata);
-            Assertions.assertThat(applicationContext.getBeanFactory().containsSingleton("cassandraStore")).isFalse();
-            String[] sessionBeanNames = applicationContext.getBeanNamesForType(CqlSession.class);
-            Assertions.assertThat(sessionBeanNames).singleElement().satisfies(sessionBeanName -> Assertions.assertThat(applicationContext.getBeanFactory().containsSingleton(sessionBeanName)).isFalse());
-            assertMissing(applicationContext, StreamKind.OCCURRENCE, eventId);
+
+            CqlSession observedSession = applicationContext.getBean(CqlSession.class);
+            Mockito.verify(observedSession, Mockito.never()).execute(Mockito.<Statement<?>>argThat(DeadLetterConsumerIntegrationTests::isCassandraWrite));
+            Mockito.verify(observedSession, Mockito.never()).executeAsync(Mockito.<Statement<?>>argThat(DeadLetterConsumerIntegrationTests::isCassandraWrite));
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
+            Assertions.assertThat(cassandraTestRows.locatorRowsForEvent(eventId)).isEmpty();
+        }
+    }
+
+    private static boolean isCassandraWrite(Statement<?> statement) {
+        if (statement instanceof BatchStatement) {
+            return true;
+        }
+        String query = switch (statement) {
+            case BoundStatement boundStatement -> boundStatement.getPreparedStatement().getQuery();
+            case SimpleStatement simpleStatement -> simpleStatement.getQuery();
+            case null, default -> "";
+        };
+        return Strings.CI.startsWithAny(query.stripLeading(), "INSERT", "UPDATE", "DELETE", "BEGIN");
+    }
+
+    @Test
+    void invalidRetainedAttemptBlocksItsPartitionWithoutCommitting() throws Exception {
+        try (Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            UUID eventId = UUID.randomUUID();
+            UUID followerId = UUID.randomUUID();
+            DeliveryAttempt invalidAttempt = DeliveryAttemptFixtures.attempt(PAYLOAD_MARKER, eventId.toString(), 1, "{}");
+            RecordMetadata rejected = input.sendAttempt(0, invalidAttempt);
+            input.send(followerId, 0);
+            input.start(applicationContext);
+
+            assertFailure(input.next(), rejected, "Delivery attempt IDs must be UUIDs");
+            assertFailure(input.next(), rejected, "Delivery attempt IDs must be UUIDs");
+            Assertions.assertThat(input.committed(partition(rejected))).isEqualTo(-1L);
+            assertMissing(applicationContext, StreamKind.ATTEMPT, eventId, followerId);
         }
     }
 
@@ -354,11 +422,7 @@ class DeadLetterConsumerIntegrationTests {
             UUID followerId = UUID.randomUUID();
             RecordMetadata rejected = input.send(eventId, 0);
             input.send(followerId, 0);
-            input.start(
-                    applicationContext,
-                    _ -> {
-                    }
-            );
+            input.start(applicationContext);
 
             assertFailure(input.next(), rejected, StreamKind.OCCURRENCE.failureMessage);
             assertFailure(input.next(), rejected, StreamKind.OCCURRENCE.failureMessage);
@@ -394,11 +458,7 @@ class DeadLetterConsumerIntegrationTests {
                         }
                 )
         ) {
-            input.start(
-                    applicationContext,
-                    _ -> {
-                    }
-            );
+            input.start(applicationContext);
             RecordMetadata original = input.send(eventId, 0);
             input.awaitCommit(original);
             assertSuccess(input.next(), original);
@@ -411,7 +471,7 @@ class DeadLetterConsumerIntegrationTests {
                 assertSuccess(input.next(), later);
                 Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 1)).contains(repository.findById(laterOccurrenceId).orElseThrow());
             }
-            var priorLaterOccurrence = repository.findByEventIdAndReplayCount(eventId, 1);
+            Optional<DeadLetterOccurrence> priorLaterOccurrence = repository.findByEventIdAndReplayCount(eventId, 1);
             RecordMetadata conflicting = input.send(eventId, 0, Instant.now(), laterValue, new RecordHeaders());
             assertFailure(input.next(), conflicting, "Dead-letter occurrence ID collision");
             assertFailure(input.next(), conflicting, "Dead-letter occurrence ID collision");
@@ -425,6 +485,46 @@ class DeadLetterConsumerIntegrationTests {
                 Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
                 Assertions.assertThat(row.getInt("target_replay_count")).isZero();
             });
+        }
+    }
+
+    private static PendingRecovery suspendWithPendingRecord(Input input, WriteFault writeFault, ConfigurableApplicationContext applicationContext) throws Exception {
+        UUID trimmedId = UUID.randomUUID();
+        UUID firstId = UUID.randomUUID();
+        UUID followerId = UUID.randomUUID();
+        UUID seededId = UUID.randomUUID();
+        input.send(trimmedId, 0);
+        RecordMetadata first = input.send(firstId, 0);
+        TopicPartition topicPartition = partition(first);
+        input.trimBefore(first);
+        long seededOffset = first.offset() + 2;
+        input.seed(topicPartition, seededOffset);
+        input.start(applicationContext);
+
+        try {
+            writeFault.awaitReached();
+            org.apache.camel.component.kafka.KafkaConsumer kafkaConsumer = input.camelConsumer(applicationContext);
+            kafkaConsumer.suspend();
+            Assertions.assertThat(input.committed(topicPartition)).isEqualTo(seededOffset);
+            WriteSnapshot unacknowledgedWrite = null;
+            if (writeFault.appliesBeforeFailure) {
+                unacknowledgedWrite = captureWrite(applicationContext, input.streamKind, firstId, first);
+            } else {
+                assertMissing(applicationContext, input.streamKind, firstId);
+            }
+            writeFault.release();
+            assertFailure(input.next(), first, input.streamKind.failureMessage);
+            awaitPaused(kafkaConsumer);
+            Assertions.assertThat(input.committed(topicPartition)).isEqualTo(seededOffset);
+
+            RecordMetadata follower = input.send(followerId, 0);
+            RecordMetadata seeded = input.send(seededId, 0);
+            Assertions.assertThat(follower.offset()).isEqualTo(first.offset() + 1);
+            Assertions.assertThat(seeded.offset()).isEqualTo(seededOffset);
+            assertMissing(applicationContext, input.streamKind, followerId, seededId);
+            return new PendingRecovery(trimmedId, firstId, first, followerId, follower, seededId, seeded, unacknowledgedWrite);
+        } finally {
+            writeFault.release();
         }
     }
 
@@ -466,6 +566,27 @@ class DeadLetterConsumerIntegrationTests {
         return applicationContext.getBean(DeadLetterOccurrenceRepository.class).findByEventIdAndReplayCount(eventId, 0).orElse(null);
     }
 
+    private static WriteSnapshot captureWrite(ConfigurableApplicationContext applicationContext, StreamKind streamKind, UUID eventId, RecordMetadata recordMetadata) {
+        CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+        Object storedRecord = snapshot(applicationContext, streamKind, eventId);
+        Assertions.assertThat(storedRecord).isNotNull();
+        if (storedRecord instanceof DeadLetterOccurrence occurrence) {
+            Instant recordTime = Instant.ofEpochMilli(recordMetadata.timestamp());
+            Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(recordTime);
+            Assertions.assertThat(occurrence.expiresAt()).isEqualTo(recordTime.plus(Duration.ofDays(30)));
+            List<WrittenCell> writtenCells = List.of(
+                    WrittenCell.expiring(cassandraTestRows.canonicalRows(eventId).getFirst()),
+                    WrittenCell.expiring(cassandraTestRows.locatorRows(occurrence.occurrenceId()).getFirst())
+            );
+            return new WriteSnapshot(storedRecord, writtenCells);
+        }
+        List<Map<String, Object>> attemptRows = cassandraTestRows.attempts(eventId.toString(), "attempt_number, TTL(attempt_id) AS ttl, WRITETIME(attempt_id) AS written_at");
+        Assertions.assertThat(attemptRows).singleElement().satisfies(attempt -> Assertions.assertThat(attempt).containsEntry("attempt_number", 1).containsEntry("ttl", null));
+        Long writeTime = (Long) attemptRows.getFirst().get("written_at");
+        Assertions.assertThat(writeTime).isNotNull().isPositive();
+        return new WriteSnapshot(storedRecord, List.of(new WrittenCell(writeTime, null)));
+    }
+
     private static void assertMissing(ConfigurableApplicationContext applicationContext, StreamKind streamKind, UUID... eventIds) {
         for (UUID eventId : eventIds) {
             if (streamKind == StreamKind.OCCURRENCE) {
@@ -495,6 +616,10 @@ class DeadLetterConsumerIntegrationTests {
 
     private static TopicPartition partition(RecordMetadata recordMetadata) {
         return new TopicPartition(recordMetadata.topic(), recordMetadata.partition());
+    }
+
+    private enum SameProcessRecovery {
+        RESUME, RECONNECT
     }
 
     private enum StreamKind {
@@ -536,6 +661,43 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     private record ExpectedRecord(RecordMetadata recordMetadata, UUID retainedId, UUID skippedId) {}
+
+    private record PendingRecovery(
+            UUID trimmedId,
+            UUID firstId,
+            RecordMetadata first,
+            UUID followerId,
+            RecordMetadata follower,
+            UUID seededId,
+            RecordMetadata seeded,
+            WriteSnapshot unacknowledgedWrite
+    ) {}
+
+    private record WriteSnapshot(Object record, List<WrittenCell> writtenCells) {
+
+        void assertUnchangedFrom(WriteSnapshot firstWrite) {
+            Assertions.assertThat(this.record).isEqualTo(firstWrite.record());
+            Assertions.assertThat(this.writtenCells).zipSatisfy(
+                    firstWrite.writtenCells(), (current, original) -> {
+                        Assertions.assertThat(current.writeTime()).isEqualTo(original.writeTime());
+                        if (Objects.isNull(original.ttl())) {
+                            Assertions.assertThat(current.ttl()).isNull();
+                        } else {
+                            Assertions.assertThat(current.ttl()).isNotNull().isLessThanOrEqualTo(original.ttl());
+                        }
+                    }
+            );
+        }
+    }
+
+    private record WrittenCell(long writeTime, @Nullable Integer ttl) {
+
+        static WrittenCell expiring(Row row) {
+            int ttl = row.getInt("ttl");
+            Assertions.assertThat(ttl).isPositive();
+            return new WrittenCell(row.getLong("written_at"), ttl);
+        }
+    }
 
     private static final class WriteFault implements AutoCloseable {
 
@@ -603,6 +765,13 @@ class DeadLetterConsumerIntegrationTests {
             this.adminClient.createTopics(List.of(newTopic)).all().get(15, TimeUnit.SECONDS);
         }
 
+        void start(ConfigurableApplicationContext applicationContext) throws Exception {
+            this.start(
+                    applicationContext, _ -> {
+                    }
+            );
+        }
+
         void start(ConfigurableApplicationContext applicationContext, Consumer<Exchange> adjustExchange) throws Exception {
             CamelContext camelContext = applicationContext.getBean(CamelContext.class);
             Model model = camelContext.getCamelContextExtension().getContextPlugin(Model.class);
@@ -635,6 +804,12 @@ class DeadLetterConsumerIntegrationTests {
             camelContext.getRouteController().startRoute(this.routeId);
         }
 
+        void reconnect(ConfigurableApplicationContext applicationContext) throws Exception {
+            RouteController routeController = applicationContext.getBean(CamelContext.class).getRouteController();
+            Assertions.assertThat(routeController.stopRoute(this.routeId, 10, TimeUnit.SECONDS, false)).isTrue();
+            routeController.startRoute(this.routeId);
+        }
+
         org.apache.camel.component.kafka.KafkaConsumer camelConsumer(ConfigurableApplicationContext applicationContext) {
             return (org.apache.camel.component.kafka.KafkaConsumer) applicationContext.getBean(CamelContext.class).getRoute(this.routeId).getConsumer();
         }
@@ -653,10 +828,22 @@ class DeadLetterConsumerIntegrationTests {
 
         RecordMetadata send(UUID eventId, int partition) throws Exception {
             if (this.streamKind == StreamKind.ATTEMPT) {
-                Object deliveryAttempt = DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, "{}");
-                return this.kafkaProducer.send(new ProducerRecord<>(this.topic, partition, eventId.toString(), deliveryAttempt)).get(15, TimeUnit.SECONDS);
+                return this.sendAttempt(partition, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, "{}"));
             }
             return this.send(eventId, partition, Instant.now().truncatedTo(ChronoUnit.MILLIS), this.value(eventId), new RecordHeaders());
+        }
+
+        RecordMetadata sendAttempt(int partition, DeliveryAttempt deliveryAttempt) throws Exception {
+            return this.kafkaProducer.send(new ProducerRecord<>(this.topic, partition, deliveryAttempt.getEventId(), deliveryAttempt)).get(15, TimeUnit.SECONDS);
+        }
+
+        RecordMetadata sendDuplicate(UUID eventId, RecordMetadata recordMetadata) throws Exception {
+            if (this.streamKind == StreamKind.ATTEMPT) {
+                return this.sendAttempt(recordMetadata.partition(), DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, "{\"type\":\"TIMEOUT\"}"));
+            }
+            GenericRecord duplicate = DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null);
+            byte[] valueBytes = WebhookEnvelopeFixtures.frame(this.writerSchemaId, WebhookEnvelopeFixtures.writeDatum(duplicate));
+            return this.send(eventId, recordMetadata.partition(), Instant.ofEpochMilli(recordMetadata.timestamp()).minusMillis(1), valueBytes, new RecordHeaders());
         }
 
         byte[] value(UUID eventId) throws Exception {

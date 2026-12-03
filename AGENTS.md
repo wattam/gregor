@@ -28,6 +28,7 @@ gregor
 ## Java
 
 - Prefer newer finalized JDK features when they simplify the code. Never use preview or incubator features.
+- Use explicit local variable types. Never use `var`.
 - Name fields, parameters, and locals after their declared type (`ObjectMapper objectMapper`). If several variables share a type, prefix their roles (`receivedWebhookEvent`, `attemptedWebhookEvent`). Apply the same rule to constants in uppercase snake case (`TEST_RECEIVER`).
 - Use plural names for collections, maps, arrays, and similar containers (`List<WebhookEvent> webhookEvents`). Use descriptive names for primitives, boxed primitives, `String`, `Object`, and value types such as `UUID`, `Instant`, and `Duration`.
 - Limit lines to 240 columns. Keep arguments and parameters on one line or put exactly one per line. Put `)` on its own line when wrapping the list, not when only a lambda body wraps.

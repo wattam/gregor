@@ -27,6 +27,7 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 
@@ -100,7 +101,7 @@ class ConfluentAvroIntegrationTests {
         Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(recordTime);
         Assertions.assertThat(occurrence.replayAccepted()).isFalse();
 
-        try (var freshContext = LiveTestApplication.start("30d")) {
+        try (ConfigurableApplicationContext freshContext = LiveTestApplication.start("30d")) {
             WebhookEvent webhookEvent = freshContext.getBean(WebhookEnvelopeCodec.class).decode(occurrence.storedWebhookEnvelope());
             Assertions.assertThat(webhookEvent).isEqualTo(WebhookEnvelopeFixtures.currentEvent(eventId.toString(), 0, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT));
         }
@@ -134,7 +135,10 @@ class ConfluentAvroIntegrationTests {
                 runCompose("restart", "schema-registry");
                 runCompose("up", "-d", "--wait");
 
-                try (RestService freshRestService = new RestService(KafkaTestRecords.registryUrl()); var freshContext = LiveTestApplication.start("30d")) {
+                try (
+                        RestService freshRestService = new RestService(KafkaTestRecords.registryUrl());
+                        ConfigurableApplicationContext freshContext = LiveTestApplication.start("30d")
+                ) {
                     ConfluentAvroValueReader freshReader = freshContext.getBean(ConfluentAvroValueReader.class);
                     for (int index = 0; index < records.size(); index++) {
                         RecordMetadata recordMetadata = records.get(index);

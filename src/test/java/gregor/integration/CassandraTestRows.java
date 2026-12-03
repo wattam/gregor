@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @RequiredArgsConstructor
@@ -49,7 +50,7 @@ final class CassandraTestRows {
 
     List<Row> canonicalRows(UUID eventId) {
         return this.query(
-                "SELECT replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, replay_accepted, TTL(writer_schema_id) AS ttl"
+                "SELECT replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, replay_accepted, TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at"
                         + " FROM " + this.table("dead_letter_occurrence")
                         + " WHERE bucket = ? AND row_kind = 0 AND row_id = ?",
                 DeadLetterOccurrenceIds.bucketForEvent(eventId),
@@ -59,10 +60,18 @@ final class CassandraTestRows {
 
     List<Row> locatorRows(UUID occurrenceId) {
         return this.query(
-                "SELECT event_id, target_replay_count, TTL(event_id) AS ttl FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1",
+                "SELECT event_id, target_replay_count, TTL(event_id) AS ttl, WRITETIME(event_id) AS written_at FROM " + this.table("dead_letter_occurrence")
+                        + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1",
                 DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
                 occurrenceId
         );
+    }
+
+    List<Row> locatorRowsForEvent(UUID eventId) {
+        return this.query("SELECT event_id FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 1", DeadLetterOccurrenceIds.bucketForEvent(eventId))
+                .stream()
+                .filter(row -> Objects.equals(row.getUuid("event_id"), eventId))
+                .toList();
     }
 
     List<Row> query(String cql, Object... values) {

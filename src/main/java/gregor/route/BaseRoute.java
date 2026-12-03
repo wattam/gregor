@@ -13,6 +13,8 @@ import java.util.Objects;
 @SuppressWarnings("SameParameterValue")
 public abstract class BaseRoute extends RouteBuilder {
 
+    protected static final String MANUAL_COMMIT_METADATA_ERROR = "Kafka manual commit metadata is missing or invalid";
+
     protected void configureErrorHandler() {
         super.errorHandler(super.defaultErrorHandler().disableRedelivery());
         super.onException(Exception.class).maximumRedeliveries(0).logStackTrace(true).log(LoggingLevel.ERROR, "Route processing failed [routeId=${routeId}]");
@@ -43,10 +45,11 @@ public abstract class BaseRoute extends RouteBuilder {
         return this.routeDefinition(consumerUri, routeId, byte[].class);
     }
 
-    protected void requireManualCommit(Exchange exchange, String errorMessage) {
-        if (!(exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT) instanceof KafkaManualCommit)) {
-            throw new IllegalStateException(errorMessage);
+    protected KafkaManualCommit requireManualCommit(Exchange exchange, String errorMessage) {
+        if (exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT) instanceof KafkaManualCommit kafkaManualCommit) {
+            return kafkaManualCommit;
         }
+        throw new IllegalStateException(errorMessage);
     }
 
     protected void commitPersistenceOffset(Exchange exchange) {
@@ -64,9 +67,6 @@ public abstract class BaseRoute extends RouteBuilder {
     }
 
     protected void commitOffset(Exchange exchange) {
-        KafkaManualCommit kafkaManualCommit = exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT, KafkaManualCommit.class);
-        if (Objects.nonNull(kafkaManualCommit)) {
-            kafkaManualCommit.commit();
-        }
+        this.requireManualCommit(exchange, MANUAL_COMMIT_METADATA_ERROR).commit();
     }
 }

@@ -6,12 +6,15 @@ import gregor.config.OfflineKafkaTest;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import gregor.service.DeliveryAttemptPersistenceService;
 import org.apache.camel.CamelContext;
+import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
+import org.apache.camel.model.ProcessDefinition;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
 import org.apache.camel.test.spring.junit5.UseAdviceWith;
+import org.apache.kafka.common.errors.InterruptException;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +28,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.Map;
+import java.util.function.Consumer;
 
 @UseAdviceWith
 @OfflineKafkaTest
@@ -47,10 +51,20 @@ class DeliveryAttemptPersistenceRouteTests {
 
     private final KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
     private final byte[] valueBytes = {0, 0, 0, 0, 23, 1};
+    private Consumer<Exchange> beforeCommit = _ -> {
+    };
 
     @BeforeEach
     void startOnlyThePersistenceRoute() throws Exception {
-        AdviceWith.adviceWith(this.camelContext, ROUTE_ID, false, adviceWithRouteBuilder -> adviceWithRouteBuilder.replaceFromWith(INPUT));
+        AdviceWith.adviceWith(
+                this.camelContext,
+                ROUTE_ID,
+                false,
+                advice -> {
+                    advice.replaceFromWith(INPUT);
+                    advice.weaveByType(ProcessDefinition.class).selectLast().before().process(exchange -> this.beforeCommit.accept(exchange));
+                }
+        );
         this.camelContext.start();
         this.camelContext.getRouteController().startRoute(ROUTE_ID);
     }
@@ -97,6 +111,55 @@ class DeliveryAttemptPersistenceRouteTests {
 
         Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
         Mockito.verifyNoInteractions(this.kafkaManualCommit);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {
+            false,
+            true
+    })
+    void failsPersistenceCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) {
+        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
+        this.beforeCommit = exchange -> {
+            if (wrongType) {
+                exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, "private header detail");
+            } else {
+                exchange.getMessage().removeHeader(KafkaConstants.MANUAL_COMMIT);
+            }
+        };
+
+        Assertions.assertThatThrownBy(this::send).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
+        Mockito.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        Mockito.verifyNoInteractions(this.kafkaManualCommit);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {
+            false,
+            true
+    })
+    void restoresInterruptAndSanitizesPersistenceCommitFailure(boolean kafkaInterrupt) {
+        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
+        // Kafka's exception constructor sets the flag. Inject the type without setting it.
+        Throwable interruption = kafkaInterrupt ? Mockito.mock(InterruptException.class) : new InterruptedException("private interrupt detail");
+        Mockito.doThrow(new IllegalStateException("private commit detail", interruption)).when(this.kafkaManualCommit).commit();
+
+        Throwable failure;
+        boolean interrupted;
+        try {
+            failure = Assertions.catchThrowable(this::send);
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        Assertions.assertThat(interrupted).isTrue();
+        Assertions.assertThat(failure).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
+        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
+        inOrder.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        inOrder.verify(this.kafkaManualCommit).commit();
+        Mockito.verifyNoMoreInteractions(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
     }
 
     private void send() {

@@ -19,7 +19,6 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
@@ -31,8 +30,8 @@ class DeadLetterRetentionIntegrationTests {
 
     @ParameterizedTest
     @CsvSource({
-            "false, 30d, 2026-01-31T12:00:00.122Z, 2026-01-31T12:00:00.123Z",
-            "true, 30d, 2026-01-31T12:00:00.122Z, 2026-01-31T12:00:00.123Z",
+            "false, 30d, 2026-01-31T12:00:00.122999999Z, 2026-01-31T12:00:00.123Z",
+            "true, 30d, 2026-01-31T12:00:00.122999999Z, 2026-01-31T12:00:00.123Z",
             "false, PT0.0015S, 2026-01-01T12:00:00.124499999Z, 2026-01-01T12:00:00.124500Z",
             "true, PT0.0015S, 2026-01-01T12:00:00.124499999Z, 2026-01-01T12:00:00.124500Z"
     })
@@ -111,18 +110,25 @@ class DeadLetterRetentionIntegrationTests {
     void changedRetentionAndNewTimestampDoNotRewriteTheRetainedRowsOrRefreshTheirTtl() throws Exception {
         UUID eventId = UUID.randomUUID();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        Clock clock = Clock.fixed(RECORD_TIME.plusSeconds(10), ZoneOffset.UTC);
+        AtomicReference<Instant> now = new AtomicReference<>(RECORD_TIME.plusSeconds(10));
+        Clock clock = clock(now);
+        Instant firstWriteDeadline = Instant.parse("2026-01-31T12:00:00.123Z");
         DeadLetterOccurrence first;
         int firstCanonicalTtl;
         int firstLocatorTtl;
-        long firstWriteTime;
+        long firstCanonicalWriteTime;
+        long firstLocatorWriteTime;
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)) {
             persist(applicationContext, eventId, 0, RECORD_TIME, writerSchemaId);
             first = applicationContext.getBean(DeadLetterOccurrenceRepository.class).findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            Assertions.assertThat(first.expiresAt()).isEqualTo(firstWriteDeadline);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            firstCanonicalTtl = cassandraTestRows.canonicalRows(eventId).getFirst().getInt("ttl");
-            firstLocatorTtl = cassandraTestRows.locatorRows(first.occurrenceId()).getFirst().getInt("ttl");
-            firstWriteTime = writerWriteTime(cassandraTestRows, eventId);
+            Row canonicalRow = cassandraTestRows.canonicalRows(eventId).getFirst();
+            Row locatorRow = cassandraTestRows.locatorRows(first.occurrenceId()).getFirst();
+            firstCanonicalTtl = canonicalRow.getInt("ttl");
+            firstLocatorTtl = locatorRow.getInt("ttl");
+            firstCanonicalWriteTime = canonicalRow.getLong("written_at");
+            firstLocatorWriteTime = locatorRow.getLong("written_at");
             Assertions.assertThat(firstCanonicalTtl).isPositive();
             Assertions.assertThat(firstLocatorTtl).isPositive();
         }
@@ -130,12 +136,25 @@ class DeadLetterRetentionIntegrationTests {
             persist(applicationContext, eventId, 0, RECORD_TIME.plusSeconds(9), writerSchemaId);
 
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            now.set(firstWriteDeadline.minusNanos(1));
             Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).contains(first);
             Assertions.assertThat(repository.findById(first.occurrenceId())).contains(first);
+            Assertions.assertThat(repository.findFirstByEventIdOrderByReplayCountDesc(eventId)).contains(first);
+
+            for (Instant expiredTime : List.of(firstWriteDeadline, firstWriteDeadline.plusNanos(1))) {
+                now.set(expiredTime);
+                Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).isEmpty();
+                Assertions.assertThat(repository.findById(first.occurrenceId())).isEmpty();
+                Assertions.assertThat(repository.findFirstByEventIdOrderByReplayCountDesc(eventId)).isEmpty();
+            }
+
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId).getFirst().getInt("ttl")).isPositive().isLessThanOrEqualTo(firstCanonicalTtl);
-            Assertions.assertThat(cassandraTestRows.locatorRows(first.occurrenceId()).getFirst().getInt("ttl")).isPositive().isLessThanOrEqualTo(firstLocatorTtl);
-            Assertions.assertThat(writerWriteTime(cassandraTestRows, eventId)).isEqualTo(firstWriteTime);
+            Row canonicalRow = cassandraTestRows.canonicalRows(eventId).getFirst();
+            Row locatorRow = cassandraTestRows.locatorRows(first.occurrenceId()).getFirst();
+            Assertions.assertThat(canonicalRow.getInt("ttl")).isPositive().isLessThanOrEqualTo(firstCanonicalTtl);
+            Assertions.assertThat(locatorRow.getInt("ttl")).isPositive().isLessThanOrEqualTo(firstLocatorTtl);
+            Assertions.assertThat(canonicalRow.getLong("written_at")).isEqualTo(firstCanonicalWriteTime);
+            Assertions.assertThat(locatorRow.getLong("written_at")).isEqualTo(firstLocatorWriteTime);
         }
     }
 
@@ -170,7 +189,14 @@ class DeadLetterRetentionIntegrationTests {
 
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("8s")) {
             persist(applicationContext, eventId, 3, deadLetteredAt, writerSchemaId);
-            Assertions.assertThat(LiveTestApplication.rows(applicationContext).canonicalRows(eventId)).isEmpty();
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
+            cassandraTestRows.query(
+                    "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, 3) USING TTL 60",
+                    DeadLetterOccurrenceIds.bucketForOccurrence(firstOccurrenceId),
+                    firstOccurrenceId,
+                    eventId
+            );
             Instant newerTimestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS);
             persist(applicationContext, eventId, 3, newerTimestamp, writerSchemaId);
 
@@ -179,6 +205,11 @@ class DeadLetterRetentionIntegrationTests {
                 Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(newerTimestamp);
                 Assertions.assertThat(occurrence.expiresAt()).isEqualTo(newerTimestamp.plusSeconds(8));
                 Assertions.assertThat(occurrence.occurrenceId()).isNotEqualTo(firstOccurrenceId);
+                Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
+            });
+            Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).singleElement().satisfies(row -> {
+                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getInt("target_replay_count")).isEqualTo(3);
             });
             Assertions.assertThat(repository.findById(firstOccurrenceId)).isEmpty();
         }
@@ -191,14 +222,6 @@ class DeadLetterRetentionIntegrationTests {
                 eventId,
                 generation
         );
-    }
-
-    private static long writerWriteTime(CassandraTestRows cassandraTestRows, UUID eventId) {
-        return cassandraTestRows.query(
-                "SELECT writetime(writer_schema_id) AS written_at FROM " + cassandraTestRows.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0",
-                DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                eventId
-        ).getFirst().getLong("written_at");
     }
 
     private static void persist(ConfigurableApplicationContext applicationContext, UUID eventId, int generation, Instant deadLetteredAt, int writerSchemaId) throws Exception {
