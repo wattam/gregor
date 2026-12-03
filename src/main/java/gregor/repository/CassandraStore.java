@@ -6,17 +6,7 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Statement;
 
-public record CassandraStore(
-        CqlSession cqlSession,
-        PreparedStatement insertAttempt,
-        PreparedStatement insertOccurrence,
-        PreparedStatement insertLocator,
-        PreparedStatement selectLocator,
-        PreparedStatement selectOccurrence,
-        PreparedStatement selectOccurrences
-) {
-
-    private static final String OCCURRENCE_COLUMNS = "occurrence_id, replay_count, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, replay_accepted";
+public record CassandraStore(CqlSession cqlSession, PreparedStatement insertAttempt, PreparedStatement insertOccurrence, PreparedStatement insertLocator) {
 
     ResultSet execute(Statement<?> statement) {
         // Spring manages the shared session's lifecycle.
@@ -25,6 +15,37 @@ public record CassandraStore(
 
     public static CassandraStore initialize(CqlSession cqlSession, String keyspace) {
         String qualifiedKeyspace = CqlIdentifier.fromInternal(keyspace).asCql(true);
+        initializeSchema(cqlSession, qualifiedKeyspace);
+        String attempts = qualifiedKeyspace + ".delivery_attempt";
+        String occurrences = qualifiedKeyspace + ".dead_letter_occurrence";
+        return new CassandraStore(
+                cqlSession,
+                cqlSession.prepare(
+                        """
+                        INSERT INTO %s (
+                            event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome,
+                            http_status, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS
+                        """.formatted(attempts)
+                ),
+                cqlSession.prepare(
+                        """
+                        INSERT INTO %s (
+                            bucket, row_kind, row_id, replay_count, occurrence_id, writer_schema_id, datum_bytes,
+                            dead_lettered_at, expires_epoch_second, expires_nano, replay_accepted
+                        ) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, false) IF NOT EXISTS USING TTL ?
+                        """.formatted(occurrences)
+                ),
+                cqlSession.prepare(
+                        """
+                        INSERT INTO %s (bucket, row_kind, row_id, replay_count, event_id, target_replay_count)
+                        VALUES (?, 1, ?, -1, ?, ?) IF NOT EXISTS USING TTL ?
+                        """.formatted(occurrences)
+                )
+        );
+    }
+
+    private static void initializeSchema(CqlSession cqlSession, String qualifiedKeyspace) {
         String attempts = qualifiedKeyspace + ".delivery_attempt";
         String occurrences = qualifiedKeyspace + ".dead_letter_occurrence";
         cqlSession.execute(
@@ -54,34 +75,6 @@ public record CassandraStore(
                     PRIMARY KEY ((bucket), row_kind, row_id, replay_count)
                 ) WITH CLUSTERING ORDER BY (row_kind ASC, row_id ASC, replay_count DESC)
                 """.formatted(occurrences)
-        );
-        return new CassandraStore(
-                cqlSession,
-                cqlSession.prepare(
-                        """
-                        INSERT INTO %s (
-                            event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome,
-                            http_status, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS
-                        """.formatted(attempts)
-                ),
-                cqlSession.prepare(
-                        """
-                        INSERT INTO %s (
-                            bucket, row_kind, row_id, replay_count, occurrence_id, writer_schema_id, datum_bytes,
-                            dead_lettered_at, expires_epoch_second, expires_nano, replay_accepted
-                        ) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, false) IF NOT EXISTS USING TTL ?
-                        """.formatted(occurrences)
-                ),
-                cqlSession.prepare(
-                        """
-                        INSERT INTO %s (bucket, row_kind, row_id, replay_count, event_id, target_replay_count)
-                        VALUES (?, 1, ?, -1, ?, ?) IF NOT EXISTS USING TTL ?
-                        """.formatted(occurrences)
-                ),
-                cqlSession.prepare("SELECT event_id, target_replay_count FROM %s WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1".formatted(occurrences)),
-                cqlSession.prepare("SELECT %s FROM %s WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = ?".formatted(OCCURRENCE_COLUMNS, occurrences)),
-                cqlSession.prepare("SELECT %s FROM %s WHERE bucket = ? AND row_kind = 0 AND row_id = ?".formatted(OCCURRENCE_COLUMNS, occurrences))
         );
     }
 }

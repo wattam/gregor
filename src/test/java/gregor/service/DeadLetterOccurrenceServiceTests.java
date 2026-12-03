@@ -7,7 +7,7 @@ import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.OfflineKafkaTest;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
-import gregor.repository.DeadLetterOccurrenceWriter;
+import gregor.repository.DeadLetterOccurrenceRepository;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +43,7 @@ class DeadLetterOccurrenceServiceTests {
     @MockitoBean
     private DeadLetterOccurrenceIds deadLetterOccurrenceIds;
     @MockitoBean
-    private DeadLetterOccurrenceWriter deadLetterOccurrenceWriter;
+    private DeadLetterOccurrenceRepository deadLetterOccurrenceRepository;
     @MockitoSpyBean
     private Clock clock;
 
@@ -63,7 +63,7 @@ class DeadLetterOccurrenceServiceTests {
 
         this.deadLetterOccurrenceService.persistKafkaRecord(this.valueBytes, DEAD_LETTERED_AT.toEpochMilli());
 
-        Mockito.verify(this.deadLetterOccurrenceWriter).insertIfAbsent(new DeadLetterOccurrence(OCCURRENCE_ID, EVENT_ID, 2, this.storedWebhookEnvelope, DEAD_LETTERED_AT, Instant.parse("2026-01-31T12:00:00.123Z"), false));
+        Mockito.verify(this.deadLetterOccurrenceRepository).insertIfAbsent(new DeadLetterOccurrence(OCCURRENCE_ID, EVENT_ID, 2, this.storedWebhookEnvelope, DEAD_LETTERED_AT, Instant.parse("2026-01-31T12:00:00.123Z"), false));
     }
 
     @ParameterizedTest
@@ -97,7 +97,7 @@ class DeadLetterOccurrenceServiceTests {
 
     private void assertRejected(Object timestamp, String message) {
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deadLetterOccurrenceService.persistKafkaRecord(this.valueBytes, timestamp)).withMessage(message).withNoCause();
-        Mockito.verifyNoInteractions(this.deadLetterOccurrenceWriter);
+        Mockito.verifyNoInteractions(this.deadLetterOccurrenceRepository);
     }
 
     private static Stream<Arguments> badTimestamps() {

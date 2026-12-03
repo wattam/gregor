@@ -2,15 +2,17 @@ package gregor.integration;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.exception.InvalidWebhookEnvelopeException;
 import gregor.repository.DeadLetterOccurrenceRepository;
-import gregor.repository.DeadLetterOccurrenceWriter;
 import gregor.route.WebhookRoute;
+import gregor.service.DeadLetterOccurrenceService;
 import gregor.service.WebhookService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -126,11 +128,13 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     @Autowired
     private WebhookEnvelopeCodec webhookEnvelopeCodec;
     @Autowired
+    private ConfluentAvroValueReader confluentAvroValueReader;
+    @Autowired
     private DeadLetterOccurrenceRepository deadLetterOccurrenceRepository;
     @MockitoSpyBean
     private WebhookService webhookService;
     @MockitoSpyBean
-    private DeadLetterOccurrenceWriter deadLetterOccurrenceWriter;
+    private DeadLetterOccurrenceService deadLetterOccurrenceService;
     @MockitoSpyBean
     private Clock clock;
 
@@ -442,12 +446,12 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         CountDownLatch allowWrite = new CountDownLatch(1);
         UUID eventUuid = UUID.fromString(eventId);
         Mockito.doAnswer(invocationOnMock -> {
-            writeEntered.countDown();
-            Assertions.assertThat(allowWrite.await(30, TimeUnit.SECONDS)).isTrue();
-            return invocationOnMock.callRealMethod();
-        }).when(this.deadLetterOccurrenceWriter).insertIfAbsent(Mockito.argThat(occurrence -> Objects.equals(occurrence.eventId(), eventUuid)));
-        RouteController routeController = this.camelContext.getRouteController();
-        routeController.stopRoute(DeadLetterTestRecords.ROUTE_ID);
+                    writeEntered.countDown();
+                    Assertions.assertThat(allowWrite.await(30, TimeUnit.SECONDS)).isTrue();
+                    return invocationOnMock.callRealMethod();
+                })
+                .when(this.deadLetterOccurrenceService)
+                .persistKafkaRecord(Mockito.argThat(valueBytes -> this.matchesFramedEvent(valueBytes, eventId)), Mockito.any());
         try (
                 AdminClient adminClient = KafkaTestRecords.adminClient();
                 KafkaConsumer<String, Object> sourceKafkaConsumer = this.observeNewRecords(adminClient, WebhookRoute.WEBHOOK_EVENT_TOPIC);
@@ -456,12 +460,18 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         ) {
             ConsumerRecord<String, Object> deadLetterConsumerRecord;
             try {
+                WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(event("unrelated.test", ENDPOINT_ID)).setPayload(ByteBuffer.wrap(("{\"relatedEventId\":\"" + eventId + "\"}").getBytes(StandardCharsets.UTF_8))).build();
+                this.producerTemplate.sendBodyAndHeader("kafka:" + DeadLetterTestRecords.GROUP_ID, unrelatedWebhookEvent, KafkaConstants.KEY, ENDPOINT_ID);
+                ConsumerRecord<String, Object> unrelatedConsumerRecord = KafkaTestRecords.awaitRecord(deadLetterKafkaConsumer, unrelatedWebhookEvent.getEventId());
+                KafkaTestRecords.awaitCommit(adminClient, unrelatedConsumerRecord);
+                this.assertOccurrence(unrelatedConsumerRecord, UUID.fromString(unrelatedWebhookEvent.getEventId()));
+                Assertions.assertThat(writeEntered.getCount()).isEqualTo(1);
+
                 this.sendToPartition(webhookEvent, 0);
                 deadLetterConsumerRecord = KafkaTestRecords.awaitRecord(deadLetterKafkaConsumer, eventId);
                 ConsumerRecord<String, Object> sourceConsumerRecord = KafkaTestRecords.awaitRecord(sourceKafkaConsumer, eventId);
                 Instant recordTime = Instant.ofEpochMilli(deadLetterConsumerRecord.timestamp());
                 Assertions.assertThat(recordTime).isNotIn(webhookEvent.getCreatedAt(), webhookEvent.getNextEligibleAt(), httpTime);
-                routeController.startRoute(DeadLetterTestRecords.ROUTE_ID);
                 Assertions.assertThat(writeEntered.await(20, TimeUnit.SECONDS)).isTrue();
 
                 Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, sourceConsumerRecord)).isLessThanOrEqualTo(sourceConsumerRecord.offset());
@@ -487,9 +497,14 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
         } finally {
             terminalDeliveryCountDownLatch.countDown();
-            if (routeController.getRouteStatus(DeadLetterTestRecords.ROUTE_ID).isStopped()) {
-                routeController.startRoute(DeadLetterTestRecords.ROUTE_ID);
-            }
+        }
+    }
+
+    private boolean matchesFramedEvent(byte[] valueBytes, String eventId) {
+        try {
+            return Objects.equals(this.confluentAvroValueReader.readWebhookEvent(valueBytes).getEventId(), eventId);
+        } catch (InvalidWebhookEnvelopeException exception) {
+            return false;
         }
     }
 

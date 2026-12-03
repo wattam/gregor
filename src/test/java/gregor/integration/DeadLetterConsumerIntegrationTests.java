@@ -3,11 +3,11 @@ package gregor.integration;
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
-import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.datastax.oss.driver.api.core.cql.Statement;
+import com.datastax.oss.driver.api.core.session.Request;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.WebhookEnvelopeFixtures;
@@ -306,16 +306,49 @@ class DeadLetterConsumerIntegrationTests {
         }
     }
 
+    @Test
+    void commitsAFreshDuplicateWithoutReplacingAnExactlyExpiredOccurrence() throws Exception {
+        Instant recordTime = Instant.parse("2026-01-01T12:00:00.123Z");
+        Instant deadline = Instant.parse("2026-01-31T12:00:00.123Z");
+        AtomicReference<Instant> now = new AtomicReference<>(recordTime);
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.instant()).thenAnswer(_ -> now.get());
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)) {
+            UUID eventId = UUID.randomUUID();
+            RecordMetadata first = input.send(eventId, 0, recordTime, input.value(eventId), new RecordHeaders());
+            input.start(applicationContext);
+            assertSuccess(input.next(), first);
+            input.awaitCommit(first);
+
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Row canonical = cassandraTestRows.canonicalRows(eventId).getFirst();
+            UUID occurrenceId = canonical.getUuid("occurrence_id");
+            WrittenCell canonicalCell = WrittenCell.expiring(canonical);
+            WrittenCell locatorCell = WrittenCell.expiring(cassandraTestRows.locatorRows(occurrenceId).getFirst());
+            now.set(deadline);
+            RecordMetadata duplicate = input.send(eventId, 0, deadline, input.value(eventId), new RecordHeaders());
+            assertSuccess(input.next(), duplicate);
+            input.awaitCommit(duplicate);
+
+            Assertions.assertThat(input.committed(partition(duplicate))).isEqualTo(duplicate.offset() + 1);
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
+            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).isEmpty();
+            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).singleElement().satisfies(row -> {
+                Assertions.assertThat(row.getUuid("occurrence_id")).isEqualTo(occurrenceId);
+                Assertions.assertThat(row.getInstant("dead_lettered_at")).isEqualTo(recordTime);
+                WrittenCell.expiring(row).assertUnchangedFrom(canonicalCell);
+            });
+            Assertions.assertThat(cassandraTestRows.locatorRowsForEvent(eventId)).hasSize(1);
+            Assertions.assertThat(cassandraTestRows.locatorRows(occurrenceId)).singleElement().satisfies(row -> WrittenCell.expiring(row).assertUnchangedFrom(locatorCell));
+        }
+    }
+
     private static boolean isCassandraWrite(Statement<?> statement) {
         if (statement instanceof BatchStatement) {
             return true;
         }
-        String query = switch (statement) {
-            case BoundStatement boundStatement -> boundStatement.getPreparedStatement().getQuery();
-            case SimpleStatement simpleStatement -> simpleStatement.getQuery();
-            case null, default -> "";
-        };
-        return Strings.CI.startsWithAny(query.stripLeading(), "INSERT", "UPDATE", "DELETE", "BEGIN");
+        return Strings.CI.startsWithAny(CassandraTestRows.cql(statement), "INSERT", "UPDATE", "DELETE", "BEGIN");
     }
 
     @Test
@@ -473,10 +506,13 @@ class DeadLetterConsumerIntegrationTests {
             }
             Optional<DeadLetterOccurrence> priorLaterOccurrence = repository.findByEventIdAndReplayCount(eventId, 1);
             RecordMetadata conflicting = input.send(eventId, 0, Instant.now(), laterValue, new RecordHeaders());
+            UUID followerId = UUID.randomUUID();
+            input.send(followerId, 0);
             assertFailure(input.next(), conflicting, "Dead-letter occurrence ID collision");
             assertFailure(input.next(), conflicting, "Dead-letter occurrence ID collision");
 
             Assertions.assertThat(input.committed(partition(conflicting))).isEqualTo(conflicting.offset());
+            assertMissing(applicationContext, StreamKind.OCCURRENCE, followerId);
             Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 1)).isEqualTo(priorLaterOccurrence);
             Assertions.assertThat(repository.findById(occurrenceId)).contains(firstWrite);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
@@ -623,8 +659,7 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     private enum StreamKind {
-        ATTEMPT("persist-delivery-attempt", "Delivery attempt persistence not confirmed"),
-        OCCURRENCE(DeadLetterTestRecords.GROUP_ID, "Dead-letter occurrence persistence not confirmed");
+        ATTEMPT("persist-delivery-attempt", "Delivery attempt persistence not confirmed"), OCCURRENCE(DeadLetterTestRecords.GROUP_ID, "Dead-letter occurrence persistence not confirmed");
 
         private final String topic;
         private final String failureMessage;
@@ -677,20 +712,20 @@ class DeadLetterConsumerIntegrationTests {
 
         void assertUnchangedFrom(WriteSnapshot firstWrite) {
             Assertions.assertThat(this.record).isEqualTo(firstWrite.record());
-            Assertions.assertThat(this.writtenCells).zipSatisfy(
-                    firstWrite.writtenCells(), (current, original) -> {
-                        Assertions.assertThat(current.writeTime()).isEqualTo(original.writeTime());
-                        if (Objects.isNull(original.ttl())) {
-                            Assertions.assertThat(current.ttl()).isNull();
-                        } else {
-                            Assertions.assertThat(current.ttl()).isNotNull().isLessThanOrEqualTo(original.ttl());
-                        }
-                    }
-            );
+            Assertions.assertThat(this.writtenCells).zipSatisfy(firstWrite.writtenCells(), WrittenCell::assertUnchangedFrom);
         }
     }
 
     private record WrittenCell(long writeTime, @Nullable Integer ttl) {
+
+        void assertUnchangedFrom(WrittenCell firstCell) {
+            Assertions.assertThat(this.writeTime).isEqualTo(firstCell.writeTime);
+            if (Objects.isNull(firstCell.ttl)) {
+                Assertions.assertThat(this.ttl).isNull();
+            } else {
+                Assertions.assertThat(this.ttl).isNotNull().isLessThanOrEqualTo(firstCell.ttl);
+            }
+        }
 
         static WrittenCell expiring(Row row) {
             int ttl = row.getInt("ttl");
@@ -704,7 +739,8 @@ class DeadLetterConsumerIntegrationTests {
         private final StreamKind streamKind;
         private final CountDownLatch reached = new CountDownLatch(1);
         private final CountDownLatch released = new CountDownLatch(1);
-        private final AtomicBoolean failNextWrite = new AtomicBoolean(true);
+        private final AtomicBoolean firstWrite = new AtomicBoolean(true);
+        private final AtomicBoolean failConfirmation = new AtomicBoolean();
         private final boolean appliesBeforeFailure;
 
         private WriteFault(StreamKind streamKind, boolean appliesBeforeFailure) {
@@ -718,17 +754,30 @@ class DeadLetterConsumerIntegrationTests {
             }
             CqlSession faultingSession = Mockito.spy(cqlSession);
             Mockito.doAnswer(invocation -> {
-                if (this.failNextWrite.compareAndSet(true, false)) {
+                Statement<?> statement = invocation.getArgument(0);
+                boolean conditionalWrite = this.streamKind == StreamKind.ATTEMPT ? Strings.CI.startsWith(CassandraTestRows.cql(statement), "INSERT") : statement instanceof BatchStatement;
+                if (conditionalWrite && this.firstWrite.compareAndSet(true, false)) {
                     if (this.appliesBeforeFailure) {
-                        invocation.callRealMethod();
+                        Object result = invocation.callRealMethod();
+                        this.failConfirmation.set(true);
+                        return result;
                     }
-                    this.reached.countDown();
-                    awaitGate(this.released, "release pending write");
-                    throw new DriverTimeoutException(PAYLOAD_MARKER + SCHEMA_MARKER + SIGNING_MARKER);
+                    throw this.pendingFailure();
+                }
+                if (CassandraTestRows.isSelect(statement) && this.failConfirmation.compareAndSet(true, false)) {
+                    throw this.pendingFailure();
                 }
                 return invocation.callRealMethod();
-            }).when(faultingSession).execute(Mockito.<Statement<?>>argThat(statement -> this.streamKind == StreamKind.ATTEMPT ? statement instanceof BoundStatement : statement instanceof BatchStatement));
+            }).when(faultingSession).execute(Mockito.<Request>argThat(Statement.class::isInstance), Mockito.any());
             return faultingSession;
+        }
+
+        private DriverTimeoutException pendingFailure() {
+            this.reached.countDown();
+            awaitGate(this.released, "release pending persistence");
+            DriverTimeoutException exception = new DriverTimeoutException("private Cassandra detail " + PAYLOAD_MARKER);
+            exception.addSuppressed(new IllegalStateException(SCHEMA_MARKER + SIGNING_MARKER));
+            return exception;
         }
 
         void awaitReached() {

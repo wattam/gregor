@@ -6,7 +6,7 @@ import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
-import gregor.repository.DeadLetterOccurrenceWriter;
+import gregor.repository.DeadLetterOccurrenceRepository;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.Nullable;
@@ -24,7 +24,7 @@ public class DeadLetterOccurrenceService {
     private final WebhookEnvelopeCodec webhookEnvelopeCodec;
     private final DeadLetterOccurrenceIds deadLetterOccurrenceIds;
     private final DeadLetterRetention deadLetterRetention;
-    private final DeadLetterOccurrenceWriter deadLetterOccurrenceWriter;
+    private final DeadLetterOccurrenceRepository deadLetterOccurrenceRepository;
 
     public void persistKafkaRecord(byte[] valueBytes, @Nullable Object timestamp) {
         StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframeWebhookEvent(valueBytes);
@@ -36,7 +36,7 @@ public class DeadLetterOccurrenceService {
         requireOccurrenceId(occurrenceId, eventId);
 
         Instant expiresAt = this.deadLetterRetention.deadline(deadLetteredAt);
-        this.deadLetterOccurrenceWriter.insertIfAbsent(new DeadLetterOccurrence(occurrenceId, eventId, replayCount, storedWebhookEnvelope, deadLetteredAt, expiresAt, false));
+        this.deadLetterOccurrenceRepository.insertIfAbsent(new DeadLetterOccurrence(occurrenceId, eventId, replayCount, storedWebhookEnvelope, deadLetteredAt, expiresAt, false));
     }
 
     private static Instant requireKafkaTimestamp(@Nullable Object timestamp) {

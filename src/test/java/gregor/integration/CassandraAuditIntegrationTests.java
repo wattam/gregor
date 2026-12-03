@@ -2,9 +2,9 @@ package gregor.integration;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
-import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.Statement;
+import com.datastax.oss.driver.api.core.session.Request;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.DeliveryOutcome;
@@ -18,9 +18,10 @@ import gregor.service.DeadLetterOccurrenceService;
 import gregor.service.DeliveryAttemptPersistenceService;
 import org.apache.avro.SchemaParser;
 import org.apache.avro.generic.GenericRecord;
-import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -228,6 +229,39 @@ class CassandraAuditIntegrationTests {
     }
 
     @Test
+    void treatsAMissingCanonicalRowAsEmptyButRejectsMalformedLocatorTargets() {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            UUID eventId = UUID.randomUUID();
+            UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
+            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+            Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
+            String insert = "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, ?) USING TTL 60";
+            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, 0);
+
+            Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
+            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).isEmpty();
+            Assertions.assertThat(repository.findFirstByEventIdOrderByReplayCountDesc(eventId)).isEmpty();
+
+            UUID foreignEventId = UUID.randomUUID();
+            while (DeadLetterOccurrenceIds.bucketForEvent(foreignEventId) == bucket) {
+                foreignEventId = UUID.randomUUID();
+            }
+            cassandraTestRows.query(insert, bucket, occurrenceId, foreignEventId, 0);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+            cassandraTestRows.query(insert, bucket, occurrenceId, occurrenceId, 0);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, -1);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, null);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+            cassandraTestRows.query(insert, bucket, occurrenceId, null, 0);
+            assertSafeLookupFailure(() -> repository.findById(occurrenceId));
+        }
+    }
+
+    @Test
     void redactsDriverErrorsFromOccurrenceLookups() {
         try (
                 ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
@@ -238,10 +272,9 @@ class CassandraAuditIntegrationTests {
                                 return bean;
                             }
                             CqlSession faultingSession = Mockito.spy(cqlSession);
-                            Mockito.doThrow(new DriverTimeoutException("private lookup detail"))
-                                    .when(faultingSession)
-                                    .execute(Mockito.<Statement<?>>argThat(statement -> statement instanceof BoundStatement boundStatement
-                                            && Strings.CI.startsWith(boundStatement.getPreparedStatement().getQuery().stripLeading(), "SELECT")));
+                            DriverTimeoutException exception = new DriverTimeoutException("private lookup detail");
+                            exception.addSuppressed(new IllegalStateException("private bound value"));
+                            Mockito.doThrow(exception).when(faultingSession).execute(Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && CassandraTestRows.isSelect(statement)), Mockito.any());
                             return faultingSession;
                         }
                 )
@@ -255,8 +288,16 @@ class CassandraAuditIntegrationTests {
         }
     }
 
-    @Test
-    void doesNotReturnAnOccurrenceWhenItsStoredEnvelopeCannotBeMapped() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "writer_schema_id = 0",
+            "expires_epoch_second = null",
+            "expires_nano = null",
+            "expires_nano = -1",
+            "expires_nano = 1000000000",
+            "expires_epoch_second = 9223372036854775807"
+    })
+    void reportsCorruptCanonicalDataEvenWhenTheLocatorUuidDiffers(String mutation) throws Exception {
         UUID eventId = UUID.randomUUID();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null));
@@ -265,12 +306,22 @@ class CassandraAuditIntegrationTests {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            UUID staleId = new DeadLetterOccurrenceIds().create(eventId);
+            int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
             cassandraTestRows.query(
-                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 60 SET writer_schema_id = 0 WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0",
-                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
+                    "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, 0) USING TTL 60",
+                    bucket,
+                    staleId,
+                    eventId
+            );
+            Assertions.assertThat(repository.findById(staleId)).isEmpty();
+            cassandraTestRows.query(
+                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 60 SET " + mutation + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0",
+                    bucket,
                     eventId
             );
 
+            assertSafeLookupFailure(() -> repository.findById(staleId));
             assertSafeLookupFailure(() -> repository.findById(occurrence.occurrenceId()));
             assertSafeLookupFailure(() -> repository.findByEventIdAndReplayCount(eventId, 0));
             assertSafeLookupFailure(() -> repository.findFirstByEventIdOrderByReplayCountDesc(eventId));
@@ -278,7 +329,11 @@ class CassandraAuditIntegrationTests {
     }
 
     private static void assertSafeLookupFailure(Runnable lookup) {
-        Assertions.assertThatThrownBy(lookup::run).hasMessage("Dead-letter occurrence lookup failed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(lookup::run)
+                .isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage("Dead-letter occurrence lookup failed")
+                .hasNoCause()
+                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static Map<String, String> columnTypes(ConfigurableApplicationContext applicationContext, String table) {

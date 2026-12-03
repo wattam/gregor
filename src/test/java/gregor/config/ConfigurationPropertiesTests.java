@@ -10,6 +10,7 @@ import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -264,15 +265,19 @@ class ConfigurationPropertiesTests {
         }
     }
 
-    @Test
-    void acceptsFractionalDeadLetterRetentionAtOrAboveOneMillisecond() {
+    @ParameterizedTest
+    @CsvSource({
+            "1ms, 1000000",
+            "PT0.0015S, 1500000"
+    })
+    void acceptsDeadLetterRetentionAtAndAboveOneMillisecond(String retention, long expectedNanoseconds) {
         this.applicationContextRunner
-                .withPropertyValues("gregor.kafka.topics.retry-retention=3600001ms", "gregor.kafka.topics.dead-letter-retention=PT0.0015S")
+                .withPropertyValues("gregor.kafka.topics.retry-retention=3600001ms", "gregor.kafka.topics.dead-letter-retention=" + retention)
                 .run(assertableApplicationContext -> {
                     Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
                     KafkaTopicProperties kafkaTopicProperties = assertableApplicationContext.getBean(KafkaTopicProperties.class);
                     Assertions.assertThat(kafkaTopicProperties.retryRetention()).isEqualTo(Duration.ofMillis(3_600_001L));
-                    Assertions.assertThat(kafkaTopicProperties.deadLetterRetention()).isEqualTo(Duration.ofNanos(1_500_000L));
+                    Assertions.assertThat(kafkaTopicProperties.deadLetterRetention()).isEqualTo(Duration.ofNanos(expectedNanoseconds));
                 });
     }
 

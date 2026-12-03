@@ -3,12 +3,15 @@ package gregor.integration;
 import com.datastax.oss.driver.api.core.CqlIdentifier;
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
+import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
+import com.datastax.oss.driver.api.core.cql.Statement;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.repository.CassandraStore;
 import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.Strings;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.Instant;
@@ -81,6 +84,18 @@ final class CassandraTestRows {
 
     String table(String tableName) {
         return CqlIdentifier.fromInternal(this.cassandraStoreProperties.keyspace()).asCql(true) + "." + tableName;
+    }
+
+    static String cql(Statement<?> statement) {
+        return switch (statement) {
+            case BoundStatement boundStatement -> boundStatement.getPreparedStatement().getQuery().stripLeading();
+            case SimpleStatement simpleStatement -> simpleStatement.getQuery().stripLeading();
+            case null, default -> "";
+        };
+    }
+
+    static boolean isSelect(Statement<?> statement) {
+        return Strings.CI.startsWith(cql(statement), "SELECT");
     }
 
     private static Map<String, Object> columns(Row row) {

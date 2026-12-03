@@ -74,6 +74,8 @@ Map<String, List<String>> sourceDependencies = [
                 "org.springframework.boot:spring-boot-autoconfigure",
                 "org.springframework.boot:spring-boot-cassandra",
                 "org.springframework.boot:spring-boot-validation",
+                "org.springframework.data:spring-data-cassandra",
+                "org.springframework.data:spring-data-commons",
                 "org.springframework.kafka:spring-kafka",
                 "org.springframework:spring-beans",
                 "org.springframework:spring-context",
