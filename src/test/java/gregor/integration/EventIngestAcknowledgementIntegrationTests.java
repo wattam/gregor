@@ -64,24 +64,27 @@ class EventIngestAcknowledgementIntegrationTests {
                         CompletableFuture<RecordMetadata> observedResult = new CompletableFuture<>();
                         Assertions.assertThat(producerRecord.topic()).isEqualTo(TOPIC);
                         ProducerRecord<Object, Object> fixtureRecord = new ProducerRecord<>(fixtureTopic, producerRecord.partition(), producerRecord.timestamp(), producerRecord.key(), producerRecord.value(), producerRecord.headers());
-                        super.send(fixtureRecord, (recordMetadata, exception) -> {
-                            if (Objects.nonNull(exception)) {
-                                brokerAcknowledged.completeExceptionally(exception);
-                            } else {
-                                brokerAcknowledged.complete((WebhookEvent) producerRecord.value());
-                            }
-                            release.whenComplete((_, _) -> {
-                                Exception reportedFailure = loseAcknowledgement ? new IllegalStateException("private-broker-failure-marker") : exception;
-                                if (Objects.isNull(reportedFailure)) {
-                                    observedResult.complete(recordMetadata);
-                                } else {
-                                    observedResult.completeExceptionally(reportedFailure);
+                        super.send(
+                                fixtureRecord,
+                                (recordMetadata, exception) -> {
+                                    if (Objects.nonNull(exception)) {
+                                        brokerAcknowledged.completeExceptionally(exception);
+                                    } else {
+                                        brokerAcknowledged.complete((WebhookEvent) producerRecord.value());
+                                    }
+                                    release.whenComplete((_, _) -> {
+                                        Exception reportedFailure = loseAcknowledgement ? new IllegalStateException("private-broker-failure-marker") : exception;
+                                        if (Objects.isNull(reportedFailure)) {
+                                            observedResult.complete(recordMetadata);
+                                        } else {
+                                            observedResult.completeExceptionally(reportedFailure);
+                                        }
+                                        if (Objects.nonNull(callback)) {
+                                            callback.onCompletion(recordMetadata, reportedFailure);
+                                        }
+                                    });
                                 }
-                                if (Objects.nonNull(callback)) {
-                                    callback.onCompletion(recordMetadata, reportedFailure);
-                                }
-                            });
-                        });
+                        );
                         return observedResult;
                     }
                 };

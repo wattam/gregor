@@ -115,9 +115,7 @@ public class ConfluentWriterSchemaResolver {
         }
     }
 
-    private record ReferenceVersion(String subject, int version) {
-    }
+    private record ReferenceVersion(String subject, int version) {}
 
-    private record ResolvedSchema(Schema schema, Map<String, Schema> namedSchemas) {
-    }
+    private record ResolvedSchema(Schema schema, Map<String, Schema> namedSchemas) {}
 }

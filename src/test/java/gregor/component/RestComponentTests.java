@@ -222,6 +222,5 @@ class RestComponentTests {
         return new WebhookEvent("event-123", "order.created", "tenant-123", "endpoint-123", Instant.EPOCH, payloadByteBuffer, 0, null, 0, 0);
     }
 
-    private record Fixture(MockRestServiceServer mockRestServiceServer, SignatureComponent signatureComponent, RestComponent restComponent) {
-    }
+    private record Fixture(MockRestServiceServer mockRestServiceServer, SignatureComponent signatureComponent, RestComponent restComponent) {}
 }

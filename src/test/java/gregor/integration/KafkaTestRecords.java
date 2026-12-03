@@ -114,12 +114,15 @@ final class KafkaTestRecords {
     }
 
     static KafkaConsumer<String, Object> consumer(Map<TopicPartition, Long> offsets) {
-        return consumer(offsets, Map.of(
-                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class,
-                "schema.registry.url", registryUrl(),
-                "specific.avro.reader", true,
-                "value.schema.id.deserializer", PrefixSchemaIdDeserializer.class
-        ));
+        return consumer(
+                offsets,
+                Map.of(
+                        ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class,
+                        "schema.registry.url", registryUrl(),
+                        "specific.avro.reader", true,
+                        "value.schema.id.deserializer", PrefixSchemaIdDeserializer.class
+                )
+        );
     }
 
     static KafkaConsumer<String, byte[]> rawConsumer(Map<TopicPartition, Long> offsets) {

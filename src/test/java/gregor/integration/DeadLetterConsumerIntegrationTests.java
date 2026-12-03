@@ -89,8 +89,11 @@ class DeadLetterConsumerIntegrationTests {
             TopicPartition topicPartition = partition(first);
             input.trimBefore(first);
             input.seed(topicPartition, first.offset() + 2);
-            input.start(applicationContext, _ -> {
-            });
+            input.start(
+                    applicationContext,
+                    _ -> {
+                    }
+            );
 
             writeFault.awaitReached();
             org.apache.camel.component.kafka.KafkaConsumer consumer = input.camelConsumer(applicationContext);
@@ -141,15 +144,21 @@ class DeadLetterConsumerIntegrationTests {
             CountDownLatch releaseCommit = new CountDownLatch(1);
             Object firstWrite;
             try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
-                input.start(applicationContext, exchange -> {
-                    if (Objects.equals(exchange.getMessage().getHeader(KafkaConstants.OFFSET), pending.offset())) {
-                        exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, (KafkaManualCommit) () -> {
-                            commitReached.countDown();
-                            awaitGate(releaseCommit, "release offset commit gate");
-                            throw new IllegalStateException(PAYLOAD_MARKER + SCHEMA_MARKER + SIGNING_MARKER);
-                        });
-                    }
-                });
+                input.start(
+                        applicationContext,
+                        exchange -> {
+                            if (Objects.equals(exchange.getMessage().getHeader(KafkaConstants.OFFSET), pending.offset())) {
+                                exchange.getMessage().setHeader(
+                                        KafkaConstants.MANUAL_COMMIT,
+                                        (KafkaManualCommit) () -> {
+                                            commitReached.countDown();
+                                            awaitGate(releaseCommit, "release offset commit gate");
+                                            throw new IllegalStateException(PAYLOAD_MARKER + SCHEMA_MARKER + SIGNING_MARKER);
+                                        }
+                                );
+                            }
+                        }
+                );
                 try {
                     assertSuccess(input.next(), anchor);
                     awaitGate(commitReached, "persistence reached offset commit");
@@ -170,8 +179,11 @@ class DeadLetterConsumerIntegrationTests {
             }
 
             try (ConfigurableApplicationContext restartedApplicationContext = LiveTestApplication.start("60d")) {
-                input.start(restartedApplicationContext, _ -> {
-                });
+                input.start(
+                        restartedApplicationContext,
+                        _ -> {
+                        }
+                );
                 assertSuccess(input.next(), pending);
                 assertSuccess(input.next(), follower);
                 input.awaitCommit(follower);
@@ -204,8 +216,11 @@ class DeadLetterConsumerIntegrationTests {
                 expectedRecords.add(new ExpectedRecord(retained, retainedId, skippedId));
             }
 
-            input.start(applicationContext, _ -> {
-            });
+            input.start(
+                    applicationContext,
+                    _ -> {
+                    }
+            );
             List<Observation> observations = List.of(input.next(), input.next(), input.next());
             Assertions.assertThat(observations).containsExactlyInAnyOrderElementsOf(expectedRecords.stream().map(record -> Observation.success(record.recordMetadata())).toList());
             for (ExpectedRecord expectedRecord : expectedRecords) {
@@ -225,8 +240,11 @@ class DeadLetterConsumerIntegrationTests {
             try (KafkaConsumer<String, byte[]> kafkaConsumer = KafkaTestRecords.rawConsumer(Map.of(topicPartition, recordMetadata.offset()))) {
                 var consumerRecord = KafkaTestRecords.awaitRawRecord(kafkaConsumer, topicPartition, recordMetadata.offset());
                 Assertions.assertThat(consumerRecord.timestampType()).isEqualTo(TimestampType.LOG_APPEND_TIME);
-                input.start(applicationContext, _ -> {
-                });
+                input.start(
+                        applicationContext,
+                        _ -> {
+                        }
+                );
                 input.awaitCommit(recordMetadata);
                 DeadLetterOccurrence occurrence = (DeadLetterOccurrence) snapshot(applicationContext, StreamKind.OCCURRENCE, eventId);
                 Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(consumerRecord.timestamp())).isAfter(EXPIRED_TIMESTAMP);
@@ -235,8 +253,11 @@ class DeadLetterConsumerIntegrationTests {
         try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
             UUID eventId = UUID.randomUUID();
             RecordMetadata recordMetadata = input.send(eventId, 0, EXPIRED_TIMESTAMP, input.value(eventId), new RecordHeaders());
-            input.start(applicationContext, _ -> {
-            });
+            input.start(
+                    applicationContext,
+                    _ -> {
+                    }
+            );
             assertSuccess(input.next(), recordMetadata);
             input.awaitCommit(recordMetadata);
             Assertions.assertThat(applicationContext.getBeanFactory().containsSingleton("cassandraStore")).isFalse();
@@ -286,11 +307,14 @@ class DeadLetterConsumerIntegrationTests {
             }
             RecordMetadata rejected = input.send(eventId, 0, EXPIRED_TIMESTAMP, valueBytes, headers);
             input.send(followerId, 0);
-            input.start(applicationContext, exchange -> {
-                if (invalidRecord == InvalidRecord.TIMESTAMP) {
-                    exchange.getMessage().setHeader(KafkaConstants.TIMESTAMP, -1L);
-                }
-            });
+            input.start(
+                    applicationContext,
+                    exchange -> {
+                        if (invalidRecord == InvalidRecord.TIMESTAMP) {
+                            exchange.getMessage().setHeader(KafkaConstants.TIMESTAMP, -1L);
+                        }
+                    }
+            );
 
             assertFailure(input.next(), rejected, invalidRecord.message);
             assertFailure(input.next(), rejected, invalidRecord.message);
@@ -309,25 +333,32 @@ class DeadLetterConsumerIntegrationTests {
         AtomicInteger returnedResults = new AtomicInteger();
         try (
                 Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
-                    if (!(bean instanceof CqlSession cqlSession)) {
-                        return bean;
-                    }
-                    CqlSession faultingSession = Mockito.spy(cqlSession);
-                    Mockito.doAnswer(_ -> {
-                        ResultSet resultSet = cqlSession.execute(SimpleStatement.newInstance(query));
-                        returnedResults.incrementAndGet();
-                        return resultSet;
-                    }).when(faultingSession).execute(Mockito.<Statement<?>>argThat(BatchStatement.class::isInstance));
-                    return faultingSession;
-                })
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
+                        "30d",
+                        Clock.systemUTC(),
+                        bean -> {
+                            if (!(bean instanceof CqlSession cqlSession)) {
+                                return bean;
+                            }
+                            CqlSession faultingSession = Mockito.spy(cqlSession);
+                            Mockito.doAnswer(_ -> {
+                                ResultSet resultSet = cqlSession.execute(SimpleStatement.newInstance(query));
+                                returnedResults.incrementAndGet();
+                                return resultSet;
+                            }).when(faultingSession).execute(Mockito.<Statement<?>>argThat(BatchStatement.class::isInstance));
+                            return faultingSession;
+                        }
+                )
         ) {
             UUID eventId = UUID.randomUUID();
             UUID followerId = UUID.randomUUID();
             RecordMetadata rejected = input.send(eventId, 0);
             input.send(followerId, 0);
-            input.start(applicationContext, _ -> {
-            });
+            input.start(
+                    applicationContext,
+                    _ -> {
+                    }
+            );
 
             assertFailure(input.next(), rejected, StreamKind.OCCURRENCE.failureMessage);
             assertFailure(input.next(), rejected, StreamKind.OCCURRENCE.failureMessage);
@@ -346,21 +377,28 @@ class DeadLetterConsumerIntegrationTests {
         UUID laterOccurrenceId = deadLetterOccurrenceIds.create(eventId);
         try (
                 Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
-                    if (bean instanceof DeadLetterOccurrenceIds generator) {
-                        DeadLetterOccurrenceIds spy = Mockito.spy(generator);
-                        if (generationAlreadyStored) {
-                            Mockito.doReturn(occurrenceId, laterOccurrenceId, occurrenceId).when(spy).create(eventId);
-                        } else {
-                            Mockito.doReturn(occurrenceId).when(spy).create(eventId);
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
+                        "30d",
+                        Clock.systemUTC(),
+                        bean -> {
+                            if (bean instanceof DeadLetterOccurrenceIds generator) {
+                                DeadLetterOccurrenceIds spy = Mockito.spy(generator);
+                                if (generationAlreadyStored) {
+                                    Mockito.doReturn(occurrenceId, laterOccurrenceId, occurrenceId).when(spy).create(eventId);
+                                } else {
+                                    Mockito.doReturn(occurrenceId).when(spy).create(eventId);
+                                }
+                                return spy;
+                            }
+                            return bean;
                         }
-                        return spy;
-                    }
-                    return bean;
-                })
+                )
         ) {
-            input.start(applicationContext, _ -> {
-            });
+            input.start(
+                    applicationContext,
+                    _ -> {
+                    }
+            );
             RecordMetadata original = input.send(eventId, 0);
             input.awaitCommit(original);
             assertSuccess(input.next(), original);
@@ -497,8 +535,7 @@ class DeadLetterConsumerIntegrationTests {
         }
     }
 
-    private record ExpectedRecord(RecordMetadata recordMetadata, UUID retainedId, UUID skippedId) {
-    }
+    private record ExpectedRecord(RecordMetadata recordMetadata, UUID retainedId, UUID skippedId) {}
 
     private static final class WriteFault implements AutoCloseable {
 
@@ -572,23 +609,28 @@ class DeadLetterConsumerIntegrationTests {
             String originalUri = model.getRouteDefinition(this.routeId).getInput().getEndpointUri();
             Assertions.assertThat(originalUri).startsWith("kafka:" + this.streamKind.topic + "?").contains("kafkaClientFactory=");
             String consumerUri = originalUri.replace(this.streamKind.topic, this.topic);
-            AdviceWith.adviceWith(camelContext, this.routeId, false, advice -> {
-                advice.replaceFromWith(consumerUri);
-                advice.weaveAddFirst().process(exchange -> {
-                    adjustExchange.accept(exchange);
-                    exchange.getUnitOfWork().addSynchronization(new Synchronization() {
-                        @Override
-                        public void onComplete(@NonNull Exchange completedExchange) {
-                            Input.this.observe(completedExchange, null);
-                        }
+            AdviceWith.adviceWith(
+                    camelContext,
+                    this.routeId,
+                    false,
+                    advice -> {
+                        advice.replaceFromWith(consumerUri);
+                        advice.weaveAddFirst().process(exchange -> {
+                            adjustExchange.accept(exchange);
+                            exchange.getUnitOfWork().addSynchronization(new Synchronization() {
+                                @Override
+                                public void onComplete(@NonNull Exchange completedExchange) {
+                                    Input.this.observe(completedExchange, null);
+                                }
 
-                        @Override
-                        public void onFailure(@NonNull Exchange failedExchange) {
-                            Input.this.observe(failedExchange, failedExchange.getException());
-                        }
-                    });
-                });
-            });
+                                @Override
+                                public void onFailure(@NonNull Exchange failedExchange) {
+                                    Input.this.observe(failedExchange, failedExchange.getException());
+                                }
+                            });
+                        });
+                    }
+            );
             camelContext.start();
             camelContext.getRouteController().startRoute(this.routeId);
         }

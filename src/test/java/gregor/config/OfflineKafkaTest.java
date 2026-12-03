@@ -18,5 +18,4 @@ import java.lang.annotation.Target;
         "camel.main.auto-startup=false",
         "camel.component.kafka.lazy-start-producer=true"
 })
-public @interface OfflineKafkaTest {
-}
+public @interface OfflineKafkaTest {}

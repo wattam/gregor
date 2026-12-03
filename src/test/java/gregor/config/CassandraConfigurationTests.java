@@ -70,10 +70,13 @@ class CassandraConfigurationTests {
 
     @Test
     void defersCqlAndRedactsInitializationFailureOnFirstAccess() {
-        CqlSession cqlSession = Mockito.mock(CqlSession.class, invocation -> switch (invocation.getMethod().getName()) {
-            case "execute", "prepare" -> throw new DriverTimeoutException("private bound database detail");
-            default -> Mockito.RETURNS_DEFAULTS.answer(invocation);
-        });
+        CqlSession cqlSession = Mockito.mock(
+                CqlSession.class,
+                invocation -> switch (invocation.getMethod().getName()) {
+                    case "execute", "prepare" -> throw new DriverTimeoutException("private bound database detail");
+                    default -> Mockito.RETURNS_DEFAULTS.answer(invocation);
+                }
+        );
 
         this.applicationContextRunner
                 .withBean(CqlSession.class, () -> cqlSession)

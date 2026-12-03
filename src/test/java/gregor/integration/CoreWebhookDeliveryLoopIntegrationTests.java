@@ -403,11 +403,14 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                 .containsEntry("retry_count", 3)
                 .containsEntry("replay_count", 0)
                 .containsEntry("dead_lettered", true);
-        Assertions.assertThat(attemptColumns.get("details")).isInstanceOfSatisfying(Map.class, details -> {
-            Assertions.assertThat(details.get("type")).isIn(timeout ? List.of("TIMEOUT") : List.of("CONNECTION_FAILURE", "INVALID_RESPONSE"));
-            Assertions.assertThat(details.get("exceptionClass")).isInstanceOf(String.class);
-            Assertions.assertThat(details.get("message")).isIn("Webhook request timed out.", "Webhook connection failed.", "Webhook response was invalid.");
-        });
+        Assertions.assertThat(attemptColumns.get("details")).isInstanceOfSatisfying(
+                Map.class,
+                details -> {
+                    Assertions.assertThat(details.get("type")).isIn(timeout ? List.of("TIMEOUT") : List.of("CONNECTION_FAILURE", "INVALID_RESPONSE"));
+                    Assertions.assertThat(details.get("exceptionClass")).isInstanceOf(String.class);
+                    Assertions.assertThat(details.get("message")).isIn("Webhook request timed out.", "Webhook connection failed.", "Webhook response was invalid.");
+                }
+        );
     }
 
     @Test
@@ -810,11 +813,9 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         return Objects.isNull(configEntry) ? null : configEntry.value();
     }
 
-    private record TerminalInput(int deliveryAttemptCount, int retryCount, Instant nextEligibleAt) {
-    }
+    private record TerminalInput(int deliveryAttemptCount, int retryCount, Instant nextEligibleAt) {}
 
-    private record CapturedRequest(byte[] bodyBytes, String eventType, String webhookId, String timestamp, String signature, String contentType) {
-    }
+    private record CapturedRequest(byte[] bodyBytes, String eventType, String webhookId, String timestamp, String signature, String contentType) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {
@@ -968,7 +969,6 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             this.executorService.shutdownNow();
         }
 
-        private record TransportFailure(String eventId, boolean timeout, CountDownLatch responseCountDownLatch) {
-        }
+        private record TransportFailure(String eventId, boolean timeout, CountDownLatch responseCountDownLatch) {}
     }
 }

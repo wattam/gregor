@@ -52,23 +52,26 @@ final class PersistenceKafkaClientFactory extends DefaultKafkaClientFactory {
 
         @Override
         public void subscribe(Collection<String> topics, ConsumerRebalanceListener consumerRebalanceListener) {
-            super.subscribe(topics, new ConsumerRebalanceListener() {
-                @Override
-                public void onPartitionsRevoked(Collection<TopicPartition> topicPartitions) {
-                    consumerRebalanceListener.onPartitionsRevoked(topicPartitions);
-                }
+            super.subscribe(
+                    topics,
+                    new ConsumerRebalanceListener() {
+                        @Override
+                        public void onPartitionsRevoked(Collection<TopicPartition> topicPartitions) {
+                            consumerRebalanceListener.onPartitionsRevoked(topicPartitions);
+                        }
 
-                @Override
-                public void onPartitionsAssigned(Collection<TopicPartition> topicPartitions) {
-                    consumerRebalanceListener.onPartitionsAssigned(topicPartitions);
-                    RetryingKafkaConsumer.this.seekPendingOffsets(topicPartitions);
-                }
+                        @Override
+                        public void onPartitionsAssigned(Collection<TopicPartition> topicPartitions) {
+                            consumerRebalanceListener.onPartitionsAssigned(topicPartitions);
+                            RetryingKafkaConsumer.this.seekPendingOffsets(topicPartitions);
+                        }
 
-                @Override
-                public void onPartitionsLost(Collection<TopicPartition> topicPartitions) {
-                    consumerRebalanceListener.onPartitionsLost(topicPartitions);
-                }
-            });
+                        @Override
+                        public void onPartitionsLost(Collection<TopicPartition> topicPartitions) {
+                            consumerRebalanceListener.onPartitionsLost(topicPartitions);
+                        }
+                    }
+            );
         }
 
         @Override

@@ -351,11 +351,9 @@ class ConfigurationPropertiesTests {
 
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(KafkaTopicProperties.class)
-    private static class KafkaTopicPropertiesConfiguration {
-    }
+    private static class KafkaTopicPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties({WebhookProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
-    private static class PropertiesConfiguration {
-    }
+    private static class PropertiesConfiguration {}
 }

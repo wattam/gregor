@@ -579,11 +579,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         }
     }
 
-    private record ExpectedAudit(DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {
-    }
+    private record ExpectedAudit(DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {}
 
-    private record TerminalOffsets(Map<TopicPartition, Long> attemptOffsets, Map<TopicPartition, Long> retryOffsets, Map<TopicPartition, Long> deadLetterOffsets) {
-    }
+    private record TerminalOffsets(Map<TopicPartition, Long> attemptOffsets, Map<TopicPartition, Long> retryOffsets, Map<TopicPartition, Long> deadLetterOffsets) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
     private final class TerminalDelivery {
@@ -973,11 +971,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         }
     }
 
-    private record BrokerReply(RecordMetadata recordMetadata, Exception exception) {
-    }
+    private record BrokerReply(RecordMetadata recordMetadata, Exception exception) {}
 
-    private record CapturedRequest(String webhookId, String timestamp, String signature, byte[] bodyBytes) {
-    }
+    private record CapturedRequest(String webhookId, String timestamp, String signature, byte[] bodyBytes) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {

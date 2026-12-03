@@ -55,11 +55,15 @@ class DeadLetterOccurrenceRouteTests {
 
     @Test
     void forwardsOnlyRawValueAndTimestampAndCommitsAfterPersistence() {
-        this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(
-                KafkaConstants.MANUAL_COMMIT, this.kafkaManualCommit,
-                KafkaConstants.TIMESTAMP, TIMESTAMP_MILLIS,
-                KafkaConstants.HEADERS, new RecordHeaders().add("signing-secret", new byte[]{1})
-        ));
+        this.producerTemplate.sendBodyAndHeaders(
+                INPUT,
+                this.valueBytes,
+                Map.of(
+                        KafkaConstants.MANUAL_COMMIT, this.kafkaManualCommit,
+                        KafkaConstants.TIMESTAMP, TIMESTAMP_MILLIS,
+                        KafkaConstants.HEADERS, new RecordHeaders().add("signing-secret", new byte[]{1})
+                )
+        );
 
         InOrder inOrder = Mockito.inOrder(this.deadLetterOccurrenceService, this.kafkaManualCommit);
         inOrder.verify(this.deadLetterOccurrenceService).persistKafkaRecord(Mockito.same(this.valueBytes), Mockito.eq(TIMESTAMP_MILLIS));

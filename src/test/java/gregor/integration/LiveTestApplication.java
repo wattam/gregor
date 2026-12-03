@@ -38,16 +38,19 @@ final class LiveTestApplication {
         arguments.addAll(List.of(overrides));
         return new SpringApplicationBuilder(Application.class)
                 .web(WebApplicationType.NONE)
-                .initializers(new KafkaFixtureBrokerInitializer(), applicationContext -> {
-                    GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
-                    genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));
-                    genericApplicationContext.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
-                        @Override
-                        public Object postProcessAfterInitialization(@NonNull Object bean, @NonNull String name) {
-                            return decorateBean.apply(bean);
+                .initializers(
+                        new KafkaFixtureBrokerInitializer(),
+                        applicationContext -> {
+                            GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
+                            genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));
+                            genericApplicationContext.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
+                                @Override
+                                public Object postProcessAfterInitialization(@NonNull Object bean, @NonNull String name) {
+                                    return decorateBean.apply(bean);
+                                }
+                            });
                         }
-                    });
-                })
+                )
                 .run(arguments.toArray(String[]::new));
     }
 

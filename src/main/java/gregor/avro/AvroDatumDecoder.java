@@ -83,8 +83,7 @@ final class AvroDatumDecoder {
         return Objects.equals(schema.getType(), Schema.Type.UNION) ? schema.getTypes() : List.of(schema);
     }
 
-    private record DatumProjection(Schema writerSchema, byte[] datumBytes) {
-    }
+    private record DatumProjection(Schema writerSchema, byte[] datumBytes) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class BinaryDatumValidator {

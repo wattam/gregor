@@ -156,8 +156,7 @@ class MaximumAttemptsOneIntegrationTests {
         return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
-    private record CapturedRequest(String webhookId) {
-    }
+    private record CapturedRequest(String webhookId) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {

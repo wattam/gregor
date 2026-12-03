@@ -155,8 +155,7 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         Assertions.fail("Retry offset was not committed after recovered delivery");
     }
 
-    private record CapturedRequest(String webhookId) {
-    }
+    private record CapturedRequest(String webhookId) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {

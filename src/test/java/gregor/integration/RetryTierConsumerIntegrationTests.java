@@ -357,11 +357,9 @@ class RetryTierConsumerIntegrationTests {
         }
     }
 
-    private record RetryPartitionSelection(int waitingPartition, int sameConsumerPartition, int otherConsumerPartition) {
-    }
+    private record RetryPartitionSelection(int waitingPartition, int sameConsumerPartition, int otherConsumerPartition) {}
 
-    private record CapturedRequest(String webhookId) {
-    }
+    private record CapturedRequest(String webhookId) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {

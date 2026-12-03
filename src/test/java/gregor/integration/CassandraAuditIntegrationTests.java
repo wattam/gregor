@@ -136,14 +136,18 @@ class CassandraAuditIntegrationTests {
         DeadLetterOccurrenceIds generator = new DeadLetterOccurrenceIds();
         List<UUID> candidateIds = List.of(generator.create(eventId), generator.create(eventId));
         try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
-                    if (bean instanceof DeadLetterOccurrenceIds deadLetterOccurrenceIds) {
-                        DeadLetterOccurrenceIds spy = Mockito.spy(deadLetterOccurrenceIds);
-                        Mockito.doReturn(candidateIds.get(0), candidateIds.get(1)).when(spy).create(eventId);
-                        return spy;
-                    }
-                    return bean;
-                })
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
+                        "30d",
+                        Clock.systemUTC(),
+                        bean -> {
+                            if (bean instanceof DeadLetterOccurrenceIds deadLetterOccurrenceIds) {
+                                DeadLetterOccurrenceIds spy = Mockito.spy(deadLetterOccurrenceIds);
+                                Mockito.doReturn(candidateIds.get(0), candidateIds.get(1)).when(spy).create(eventId);
+                                return spy;
+                            }
+                            return bean;
+                        }
+                )
         ) {
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
@@ -222,16 +226,21 @@ class CassandraAuditIntegrationTests {
     @Test
     void redactsDriverErrorsFromOccurrenceLookups() {
         try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
-                    if (!(bean instanceof CqlSession cqlSession)) {
-                        return bean;
-                    }
-                    CqlSession faultingSession = Mockito.spy(cqlSession);
-                    Mockito.doThrow(new DriverTimeoutException("private lookup detail"))
-                            .when(faultingSession)
-                            .execute(Mockito.<Statement<?>>argThat(statement -> statement instanceof BoundStatement boundStatement && Strings.CI.startsWith(boundStatement.getPreparedStatement().getQuery().stripLeading(), "SELECT")));
-                    return faultingSession;
-                })
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
+                        "30d",
+                        Clock.systemUTC(),
+                        bean -> {
+                            if (!(bean instanceof CqlSession cqlSession)) {
+                                return bean;
+                            }
+                            CqlSession faultingSession = Mockito.spy(cqlSession);
+                            Mockito.doThrow(new DriverTimeoutException("private lookup detail"))
+                                    .when(faultingSession)
+                                    .execute(Mockito.<Statement<?>>argThat(statement -> statement instanceof BoundStatement boundStatement
+                                            && Strings.CI.startsWith(boundStatement.getPreparedStatement().getQuery().stripLeading(), "SELECT")));
+                            return faultingSession;
+                        }
+                )
         ) {
             UUID eventId = UUID.randomUUID();
             UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);

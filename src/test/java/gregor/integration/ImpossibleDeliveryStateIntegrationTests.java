@@ -174,11 +174,9 @@ class ImpossibleDeliveryStateIntegrationTests {
         );
     }
 
-    private record RetryRecord(String topic, WebhookEvent webhookEvent) {
-    }
+    private record RetryRecord(String topic, WebhookEvent webhookEvent) {}
 
-    private record CapturedRequest(String webhookId) {
-    }
+    private record CapturedRequest(String webhookId) {}
 
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class TestReceiver implements AutoCloseable {

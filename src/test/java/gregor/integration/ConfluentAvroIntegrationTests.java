@@ -188,6 +188,5 @@ class ConfluentAvroIntegrationTests {
         }
     }
 
-    private record WireRecord(int writerSchemaId, byte[] datumBytes, byte[] valueBytes) {
-    }
+    private record WireRecord(int writerSchemaId, byte[] datumBytes, byte[] valueBytes) {}
 }
