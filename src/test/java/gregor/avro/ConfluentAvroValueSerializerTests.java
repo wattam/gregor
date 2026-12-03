@@ -21,7 +21,7 @@ class ConfluentAvroValueSerializerTests {
     void bothOverloadsUseConfluentFramingWithoutAHeaderIdentifier() {
         String registryUrl = "mock://" + UUID.randomUUID();
         String topic = "value-serde-test";
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, WebhookEnvelopeFixtures.EVENT_ID);
+        WebhookEvent webhookEvent = WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
         RecordHeaders recordHeaders = new RecordHeaders();
         try (ConfluentAvroValueSerializer confluentAvroValueSerializer = new ConfluentAvroValueSerializer(); KafkaAvroDeserializer kafkaAvroDeserializer = new KafkaAvroDeserializer()) {
             confluentAvroValueSerializer.configure(
@@ -32,16 +32,17 @@ class ConfluentAvroValueSerializerTests {
                     false
             );
             kafkaAvroDeserializer.configure(Map.of("schema.registry.url", registryUrl), false);
-            byte[] valueBytes = confluentAvroValueSerializer.serialize(topic, recordHeaders, genericRecord);
+            byte[] valueBytes = confluentAvroValueSerializer.serialize(topic, recordHeaders, webhookEvent);
             ByteBuffer byteBuffer = ByteBuffer.wrap(valueBytes);
 
             Assertions.assertThat(byteBuffer.get()).isZero();
             Assertions.assertThat(byteBuffer.getInt()).isPositive();
             Assertions.assertThat(recordHeaders).isEmpty();
-            Assertions.assertThat(confluentAvroValueSerializer.serialize(topic, genericRecord)).containsExactly(valueBytes);
+            Assertions.assertThat(confluentAvroValueSerializer.serialize(topic, webhookEvent)).containsExactly(valueBytes);
             GenericRecord decodedGenericRecord = (GenericRecord) kafkaAvroDeserializer.deserialize(topic, valueBytes);
             Assertions.assertThat(decodedGenericRecord.get("eventId").toString()).isEqualTo(WebhookEnvelopeFixtures.EVENT_ID);
-            Assertions.assertThat(decodedGenericRecord.get("retryCount")).isEqualTo(2);
+            Assertions.assertThat(decodedGenericRecord.get("retryCount")).isEqualTo(3);
+            Assertions.assertThat(decodedGenericRecord.get("replayCount")).isEqualTo(1);
         }
     }
 

@@ -1,7 +1,7 @@
 package gregor.integration;
 
 import gregor.avro.WebhookEnvelopeFixtures;
-import org.apache.avro.generic.GenericRecord;
+import gregor.avro.WebhookEvent;
 
 import java.util.Arrays;
 import java.util.List;
@@ -28,7 +28,7 @@ record PinnedSchemaFixture(int writerSchemaId, String referenceSubject) {
                           """;
         DeadLetterTestRecords.register(leafSubject, leafV1, List.of());
         DeadLetterTestRecords.register(parentSubject, parentV1, List.of(reference("fixture.Leaf", leafSubject, 1)));
-        String root = WebhookEnvelopeFixtures.phaseOneSchemaJsonWith("{\"name\":\"writerContext\",\"type\":\"fixture.Parent\"}");
+        String root = WebhookEnvelopeFixtures.currentSchemaJsonWith("{\"name\":\"writerContext\",\"type\":\"fixture.Parent\"}");
         int writerSchemaId = DeadLetterTestRecords.register("gregor-it-root-" + suffix, root, List.of(reference("fixture.Parent", parentSubject, 1)));
         DeadLetterTestRecords.register(leafSubject, leafV2, List.of());
         DeadLetterTestRecords.register(parentSubject, parentV2, List.of(reference("fixture.Leaf", leafSubject, 2)));
@@ -36,8 +36,8 @@ record PinnedSchemaFixture(int writerSchemaId, String referenceSubject) {
     }
 
     byte[] datum(String eventId) throws Exception {
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, eventId);
-        byte[] bareDatumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+        WebhookEvent webhookEvent = WebhookEnvelopeFixtures.currentEvent(eventId, 0, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
+        byte[] bareDatumBytes = WebhookEnvelopeFixtures.writeDatum(webhookEvent);
         byte[] datumBytes = Arrays.copyOf(bareDatumBytes, bareDatumBytes.length + 1);
         // The exact v1 reference graph consumes one boolean and no other bytes.
         datumBytes[datumBytes.length - 1] = 1;

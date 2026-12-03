@@ -218,7 +218,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThat(attemptColumns.get("endpoint_id").toString()).isEqualTo(ENDPOINT_ID);
             Assertions.assertThat(attemptColumns).containsEntry("event_type", "order.created").containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("http_status", 204);
             Assertions.assertThat((Long) attemptColumns.get("latency_ms")).isNotNegative();
-            assertPhaseOneAuditFields(attemptColumns);
+            assertInitialAuditFields(attemptColumns);
             Assertions.assertThat(attemptColumns.get("details")).isEqualTo(Map.of());
             Assertions.assertThat(attemptColumns.get("event_id")).isEqualTo(UUID.fromString(eventId));
             Assertions.assertThat(attemptColumns.get("attempt_id")).isEqualTo(UUID.fromString(deliveryAttempt.getAttemptId()));
@@ -779,7 +779,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         return this.cassandraTestRows.attemptCount(eventId);
     }
 
-    private static void assertPhaseOneAuditFields(Map<String, Object> attemptColumns) {
+    private static void assertInitialAuditFields(Map<String, Object> attemptColumns) {
         Assertions.assertThat(attemptColumns).containsEntry("retry_count", 0).containsEntry("replay_count", 0).containsEntry("dead_lettered", false);
     }
 

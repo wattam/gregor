@@ -3,6 +3,7 @@ package gregor.avro;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import org.apache.avro.Schema;
+import org.apache.avro.SchemaParser;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.util.ClassSecurityValidator;
 import org.assertj.core.api.Assertions;
@@ -21,6 +22,8 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 class WebhookEnvelopeCodecTests {
@@ -87,21 +90,14 @@ class WebhookEnvelopeCodecTests {
     })
     void decodesOpaquePayloadBytesWithoutTextValidation(String payloadHex) throws IOException {
         byte[] payloadBytes = HexFormat.of().parseHex(payloadHex);
-        Schema writerSchema = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA;
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID);
+        WebhookEvent inputWebhookEvent = WebhookEvent
+                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
+                .setPayload(ByteBuffer.wrap(payloadBytes))
+                .build();
 
-        genericRecord.put("payload", ByteBuffer.wrap(payloadBytes));
-
-        WebhookEvent webhookEvent = this.decode(writerSchema, WebhookEnvelopeFixtures.writeDatum(genericRecord));
+        WebhookEvent webhookEvent = this.decode(WebhookEvent.getClassSchema(), WebhookEnvelopeFixtures.writeDatum(inputWebhookEvent));
 
         WebhookEnvelopeFixtures.assertIdentityAndPayload(webhookEvent, WebhookEnvelopeFixtures.EVENT_ID, payloadBytes);
-    }
-
-    @Test
-    void decodesActualPhaseOneDatumWithOnlyTheReaderDefaults() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA;
-        WebhookEvent webhookEvent = this.decode(writerSchema, WebhookEnvelopeFixtures.phaseOneDatumWith());
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(webhookEvent, WebhookEnvelopeFixtures.EVENT_ID);
     }
 
     @ParameterizedTest
@@ -110,59 +106,53 @@ class WebhookEnvelopeCodecTests {
             "[{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"},\"null\"]"
     })
     void resolvesCompatibleEligibilityTypesAgainstTheCurrentReaderUnion(String eligibilityTypeJson) throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith("{\"name\":\"nextEligibleAt\",\"type\":" + eligibilityTypeJson + "}");
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID);
-        genericRecord.put("nextEligibleAt", WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT.toEpochMilli());
-        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+        Schema writerSchema = withReplacedField("nextEligibleAt", "nextEligibleAt", SchemaParser.parseSingle(eligibilityTypeJson));
+        GenericRecord genericRecord = WebhookEnvelopeFixtures.genericEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
 
-        WebhookEvent webhookEvent = this.decode(writerSchema, datumBytes);
-
-        WebhookEnvelopeFixtures.assertIdentityAndPayload(webhookEvent, WebhookEnvelopeFixtures.EVENT_ID, new byte[]{0x7b, 0x20, 0x7d});
-        Assertions.assertThat(webhookEvent.getNextEligibleAt()).isEqualTo(WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
-        Assertions.assertThat(webhookEvent.getRetryCount()).isEqualTo(2);
-        Assertions.assertThat(webhookEvent.getDeliveryAttemptCount()).isZero();
-        Assertions.assertThat(webhookEvent.getReplayCount()).isZero();
+        this.assertDecodesCurrentEvent(writerSchema, WebhookEnvelopeFixtures.writeDatum(genericRecord));
     }
 
     @Test
     void decodesAlternateArrayBlocksAndDoesNotInterpretOpaqueBytesAsText() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerItems","type":{"type":"array","items":"int"}}
                 """
         );
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, WebhookEnvelopeFixtures.EVENT_ID);
         byte[] payloadBytes = HexFormat.of().parseHex("ffc08000");
-        genericRecord.put("payload", ByteBuffer.wrap(payloadBytes));
+        WebhookEvent webhookEvent = WebhookEvent
+                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
+                .setPayload(ByteBuffer.wrap(payloadBytes))
+                .build();
         // A sized block of two ints, an unsized block of one int, then the terminator.
-        byte[] datumBytes = WebhookEnvelopeFixtures.appendBytes(WebhookEnvelopeFixtures.writeDatum(genericRecord), HexFormat.of().parseHex("03040204020600"));
+        byte[] datumBytes = WebhookEnvelopeFixtures.appendBytes(WebhookEnvelopeFixtures.writeDatum(webhookEvent), HexFormat.of().parseHex("03040204020600"));
         WebhookEnvelopeFixtures.assertIdentityAndPayload(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID, payloadBytes);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"808080801000", "ffffffff0f0000"})
     void projectsLargeZeroWidthWriterArrayInEitherBlockLayout(String blockHex) throws IOException {
-        String phaseOneSchemaJson = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA.toString();
-        Schema writerSchema = new Schema.Parser().parse(phaseOneSchemaJson.replace(
-                "{\"name\":\"retryCount\"",
+        String currentSchemaJson = WebhookEvent.getClassSchema().toString();
+        Schema writerSchema = SchemaParser.parseSingle(currentSchemaJson.replace(
+                "{\"name\":\"replayCount\"",
                 """
-                {"name":"writerItems","type":{"type":"array","items":"null"}},{"name":"retryCount"
+                {"name":"writerItems","type":{"type":"array","items":"null"}},{"name":"replayCount"
                 """.stripTrailing()
         ));
-        byte[] phaseOneDatumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith();
-        // Insert one block of 2^31 nulls before the final single-byte retry count.
+        byte[] currentDatumBytes = WebhookEnvelopeFixtures.currentDatumWith();
+        // Insert one block of 2^31 nulls before the final single-byte replay count.
         byte[] blockBytes = HexFormat.of().parseHex(blockHex);
-        byte[] datumBytes = Arrays.copyOf(phaseOneDatumBytes, phaseOneDatumBytes.length + blockBytes.length);
-        int retryCountOffset = phaseOneDatumBytes.length - 1;
-        System.arraycopy(blockBytes, 0, datumBytes, retryCountOffset, blockBytes.length);
-        datumBytes[datumBytes.length - 1] = phaseOneDatumBytes[retryCountOffset];
+        byte[] datumBytes = Arrays.copyOf(currentDatumBytes, currentDatumBytes.length + blockBytes.length);
+        int replayCountOffset = currentDatumBytes.length - 1;
+        System.arraycopy(blockBytes, 0, datumBytes, replayCountOffset, blockBytes.length);
+        datumBytes[datumBytes.length - 1] = currentDatumBytes[replayCountOffset];
 
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID);
+        this.assertDecodesCurrentEvent(writerSchema, datumBytes);
     }
 
     @Test
     void projectsReusedZeroWidthRecordsWithoutSkippingConsumingFields() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerItems","type":{"type":"array","items":{"type":"record","name":"Item","fields":[
                     {"name":"tree","type":%s},{"name":"verified","type":"boolean"}
@@ -170,9 +160,9 @@ class WebhookEnvelopeCodecTests {
                 """.formatted(zeroWidthTreeSchemaJson())
         );
         // The two items' trees are empty on the wire. Only the block count, booleans, and terminator are encoded.
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith(HexFormat.of().parseHex("04010000"));
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("04010000"));
 
-        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5), () -> WebhookEnvelopeFixtures.assertPhaseOneEvent(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID));
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5), () -> this.assertDecodesCurrentEvent(writerSchema, datumBytes));
 
         datumBytes[datumBytes.length - 2] = 2;
         this.assertMalformed(writerSchema, datumBytes);
@@ -180,7 +170,7 @@ class WebhookEnvelopeCodecTests {
 
     @Test
     void projectsDeepRecursiveWriterOnlyDataAndChecksEveryField() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerChain","type":["null",{"type":"record","name":"Link","fields":[
                     {"name":"next","type":["null","Link"]},{"name":"verified","type":"boolean"}
@@ -191,45 +181,45 @@ class WebhookEnvelopeCodecTests {
         byte[] chainBytes = new byte[2 * depth + 1];
         Arrays.fill(chainBytes, 0, depth, (byte) 2); // Select Link until the innermost null.
         Arrays.fill(chainBytes, depth + 1, chainBytes.length, (byte) 1); // One true boolean per Link.
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith(chainBytes);
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(chainBytes);
 
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID);
+        this.assertDecodesCurrentEvent(writerSchema, datumBytes);
 
         chainBytes[depth + 1] = 2; // The innermost Link writes its boolean first, immediately after the null index.
-        this.assertMalformed(writerSchema, WebhookEnvelopeFixtures.phaseOneDatumWith(chainBytes));
+        this.assertMalformed(writerSchema, WebhookEnvelopeFixtures.currentDatumWith(chainBytes));
     }
 
     @Test
     void rejectsNonterminatingRecordWithoutConsumingDatumBytes() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerLoop","type":{"type":"record","name":"Loop","fields":[{"name":"next","type":"Loop"}]}}
                 """
         );
-        this.assertMalformed(writerSchema, WebhookEnvelopeFixtures.phaseOneDatumWith());
+        this.assertMalformed(writerSchema, WebhookEnvelopeFixtures.currentDatumWith());
     }
 
     @Test
     void decodesSizedMapBlockWithUtf8KeyAndOpaqueFixedValue() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerMap","type":{"type":"map","values":{"type":"fixed","name":"OpaquePair","size":2}}}
                 """
         );
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith(HexFormat.of().parseHex("010e08f09f9a80ff8000"));
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID);
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("010e08f09f9a80ff8000"));
+        this.assertDecodesCurrentEvent(writerSchema, datumBytes);
     }
 
     @Test
     void decodesNestedSizedBlocksAndContinuesIntoFollowingBlocks() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith(
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
                 """
                 {"name":"writerMap","type":{"type":"map","values":{"type":"array","items":"int"}}}
                 """
         );
         // A sized map block for a=[1,2] with two array blocks, then an unsized block for b=[].
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith(HexFormat.of().parseHex("011002610102020204000202620000"));
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID);
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("011002610102020204000202620000"));
+        this.assertDecodesCurrentEvent(writerSchema, datumBytes);
     }
 
     @ParameterizedTest
@@ -239,28 +229,34 @@ class WebhookEnvelopeCodecTests {
     }
 
     private static Stream<Schema> incompatibleSchemas() {
-        String phaseOneSchemaJson = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA.toString();
+        String currentSchemaJson = WebhookEvent.getClassSchema().toString();
         return Stream.of(
-                new Schema.Parser().parse("\"string\""),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("gregor.avro", "different.avro")),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("timestamp-millis", "timestamp-micros")),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("\"endpointId\",\"type\":\"string\"", "\"endpointId\",\"type\":\"bytes\"")),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("\"endpointId\",\"type\":\"string\"", "\"endpointId\",\"type\":[\"string\",\"bytes\"]")),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("\"payload\",\"type\":\"bytes\"", "\"payload\",\"type\":\"string\"")),
-                new Schema.Parser().parse(phaseOneSchemaJson.replace("\"name\":\"endpointId\"", "\"name\":\"otherId\"")),
-                WebhookEnvelopeFixtures.phaseOneSchemaWith(
-                        """
-                        {"name":"nextEligibleAt","type":["null","long"],"default":null}
-                        """
-                )
+                Schema.create(Schema.Type.STRING),
+                SchemaParser.parseSingle(currentSchemaJson.replace("gregor.avro", "different.avro")),
+                SchemaParser.parseSingle(currentSchemaJson.replace("timestamp-millis", "timestamp-micros")),
+                withReplacedField("endpointId", "endpointId", Schema.create(Schema.Type.BYTES)),
+                withReplacedField("endpointId", "endpointId", SchemaParser.parseSingle("[\"string\",\"bytes\"]")),
+                withReplacedField("payload", "payload", Schema.create(Schema.Type.STRING)),
+                withReplacedField("endpointId", "otherId", Schema.create(Schema.Type.STRING)),
+                withReplacedField("nextEligibleAt", "nextEligibleAt", SchemaParser.parseSingle("[\"null\",\"long\"]"))
         );
+    }
+
+    private static Schema withReplacedField(String fieldName, String replacementName, Schema fieldSchema) {
+        Schema currentSchema = WebhookEvent.getClassSchema();
+        List<Schema.Field> fields = currentSchema
+                .getFields()
+                .stream()
+                .map(field -> Objects.equals(field.name(), fieldName) ? new Schema.Field(replacementName, fieldSchema) : new Schema.Field(field, field.schema()))
+                .toList();
+        return Schema.createRecord(currentSchema.getName(), null, currentSchema.getNamespace(), false, fields);
     }
 
     @ParameterizedTest(name = "rejects {0}")
     @MethodSource("malformedWriterOnlyFields")
     void rejectsMalformedWriterOnlyFields(String description, String writerTypeJson, String fieldHex) throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.phaseOneSchemaWith("{\"name\":\"privateWriterField\",\"type\":" + writerTypeJson + "}");
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith(HexFormat.of().parseHex(fieldHex));
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("{\"name\":\"privateWriterField\",\"type\":" + writerTypeJson + "}");
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex(fieldHex));
         this.assertMalformed(writerSchema, datumBytes);
     }
 
@@ -282,13 +278,18 @@ class WebhookEnvelopeCodecTests {
 
     @Test
     void rejectsMalformedSharedTextTruncationAndTrailingBytes() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA;
-        byte[] datumBytes = WebhookEnvelopeFixtures.phaseOneDatumWith();
+        Schema writerSchema = WebhookEvent.getClassSchema();
+        byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith();
         this.assertMalformed(writerSchema, Arrays.copyOf(datumBytes, datumBytes.length - 1));
         this.assertMalformed(writerSchema, WebhookEnvelopeFixtures.appendBytes(datumBytes, new byte[]{0}));
         // The datum starts with the single-byte Avro length of a 36-byte UUID string.
         datumBytes[1] = (byte) 0xff;
         this.assertMalformed(writerSchema, datumBytes);
+    }
+
+    private void assertDecodesCurrentEvent(Schema writerSchema, byte[] datumBytes) {
+        WebhookEvent expectedWebhookEvent = WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
+        Assertions.assertThat(this.decode(writerSchema, datumBytes)).isEqualTo(expectedWebhookEvent);
     }
 
     private void assertMalformed(Schema writerSchema, byte[] datumBytes) {

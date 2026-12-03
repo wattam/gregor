@@ -3,11 +3,17 @@ package gregor.avro;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.apache.avro.Schema;
+import org.apache.avro.SchemaParser;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
+import org.apache.avro.generic.IndexedRecord;
 import org.apache.avro.io.BinaryEncoder;
+import org.apache.avro.io.DatumWriter;
 import org.apache.avro.io.EncoderFactory;
+import org.apache.avro.specific.SpecificData;
+import org.apache.avro.specific.SpecificDatumWriter;
+import org.apache.avro.specific.SpecificRecordBase;
 import org.apache.commons.lang3.StringUtils;
 import org.assertj.core.api.Assertions;
 
@@ -26,24 +32,6 @@ public final class WebhookEnvelopeFixtures {
     public static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
     public static final Instant CREATED_AT = Instant.parse("2026-07-10T11:59:13.217Z");
     public static final Instant NEXT_ELIGIBLE_AT = Instant.parse("2026-07-10T12:00:00.456Z");
-    public static final Schema PHASE_ONE_WEBHOOK_EVENT_SCHEMA = new Schema.Parser().parse(
-            """
-            {
-                "type": "record",
-                "name": "WebhookEvent",
-                "namespace": "gregor.avro",
-                "fields": [
-                    {"name": "eventId", "type": "string"},
-                    {"name": "eventType", "type": "string"},
-                    {"name": "tenantId", "type": "string"},
-                    {"name": "endpointId", "type": "string"},
-                    {"name": "createdAt", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-                    {"name": "payload", "type": "bytes"},
-                    {"name": "retryCount", "type": "int", "default": 0}
-                ]
-            }
-            """
-    );
 
     public static WebhookEvent currentEvent(String eventId, int replayCount, Instant nextEligibleAt) {
         return WebhookEvent
@@ -65,42 +53,35 @@ public final class WebhookEnvelopeFixtures {
         return ByteBuffer.allocate(5 + datumBytes.length).put((byte) 0).putInt(writerSchemaId).put(datumBytes).array();
     }
 
-    public static Schema phaseOneSchemaWith(String writerOnlyFieldsJson) {
-        return new Schema.Parser().parse(phaseOneSchemaJsonWith(writerOnlyFieldsJson));
+    static Schema currentSchemaWith(String writerOnlyFieldsJson) {
+        return SchemaParser.parseSingle(currentSchemaJsonWith(writerOnlyFieldsJson));
     }
 
-    public static String phaseOneSchemaJsonWith(String writerOnlyFieldsJson) {
-        String phaseOneSchemaJson = PHASE_ONE_WEBHOOK_EVENT_SCHEMA.toString();
-        int fieldsEnd = StringUtils.lastIndexOf(phaseOneSchemaJson, ']');
-        return phaseOneSchemaJson.substring(0, fieldsEnd) + "," + writerOnlyFieldsJson + phaseOneSchemaJson.substring(fieldsEnd);
+    public static String currentSchemaJsonWith(String writerOnlyFieldsJson) {
+        String currentSchemaJson = WebhookEvent.getClassSchema().toString();
+        int fieldsEnd = StringUtils.lastIndexOf(currentSchemaJson, ']');
+        return currentSchemaJson.substring(0, fieldsEnd) + "," + writerOnlyFieldsJson + currentSchemaJson.substring(fieldsEnd);
     }
 
-    public static GenericRecord phaseOneEvent(Schema writerSchema, String eventId) {
+    public static GenericRecord genericEvent(Schema writerSchema, String eventId, int replayCount, Instant nextEligibleAt) {
+        WebhookEvent webhookEvent = currentEvent(eventId, replayCount, nextEligibleAt);
         GenericRecord genericRecord = new GenericData.Record(writerSchema);
-        genericRecord.put("eventId", eventId);
-        genericRecord.put("eventType", EVENT_TYPE);
-        genericRecord.put("tenantId", TENANT_ID);
-        genericRecord.put("endpointId", ENDPOINT_ID);
-        genericRecord.put("createdAt", CREATED_AT.toEpochMilli());
-        genericRecord.put("payload", ByteBuffer.wrap(new byte[]{0x7b, 0x20, 0x7d}));
-        genericRecord.put("retryCount", 2);
+        for (Schema.Field field : WebhookEvent.getClassSchema().getFields()) {
+            Object value = webhookEvent.get(field.pos());
+            genericRecord.put(field.name(), value instanceof Instant instant ? instant.toEpochMilli() : value);
+        }
         return genericRecord;
     }
 
-    public static byte[] writeDatum(GenericRecord genericRecord) throws IOException {
+    public static byte[] writeDatum(IndexedRecord indexedRecord) throws IOException {
+        DatumWriter<IndexedRecord> datumWriter = indexedRecord instanceof SpecificRecordBase specificRecordBase
+                ? new SpecificDatumWriter<>(specificRecordBase.getSchema(), SpecificData.getForClass(specificRecordBase.getClass()))
+                : new GenericDatumWriter<>(indexedRecord.getSchema());
         ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
         BinaryEncoder binaryEncoder = EncoderFactory.get().binaryEncoder(byteArrayOutputStream, null);
-        new GenericDatumWriter<GenericRecord>(genericRecord.getSchema()).write(genericRecord, binaryEncoder);
+        datumWriter.write(indexedRecord, binaryEncoder);
         binaryEncoder.flush();
         return byteArrayOutputStream.toByteArray();
-    }
-
-    public static void assertPhaseOneEvent(WebhookEvent webhookEvent, String eventId) {
-        assertIdentityAndPayload(webhookEvent, eventId, new byte[]{0x7b, 0x20, 0x7d});
-        Assertions.assertThat(webhookEvent.getRetryCount()).isEqualTo(2);
-        Assertions.assertThat(webhookEvent.getNextEligibleAt()).isNull();
-        Assertions.assertThat(webhookEvent.getDeliveryAttemptCount()).isZero();
-        Assertions.assertThat(webhookEvent.getReplayCount()).isZero();
     }
 
     static void assertIdentityAndPayload(WebhookEvent webhookEvent, String eventId, byte[] payloadBytes) {
@@ -112,9 +93,8 @@ public final class WebhookEnvelopeFixtures {
         Assertions.assertThat(webhookEvent.getPayload()).isEqualTo(ByteBuffer.wrap(payloadBytes));
     }
 
-    public static byte[] phaseOneDatumWith(byte... suffixBytes) throws IOException {
-        byte[] datumBytes = writeDatum(phaseOneEvent(PHASE_ONE_WEBHOOK_EVENT_SCHEMA, EVENT_ID));
-        return suffixBytes.length == 0 ? datumBytes : appendBytes(datumBytes, suffixBytes);
+    static byte[] currentDatumWith(byte... suffixBytes) throws IOException {
+        return appendBytes(writeDatum(currentEvent(EVENT_ID, 1, NEXT_ELIGIBLE_AT)), suffixBytes);
     }
 
     static byte[] appendBytes(byte[] datumBytes, byte[] suffixBytes) {

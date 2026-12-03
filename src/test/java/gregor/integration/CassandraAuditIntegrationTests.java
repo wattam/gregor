@@ -16,6 +16,8 @@ import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.service.DeadLetterOccurrenceService;
 import gregor.service.DeliveryAttemptPersistenceService;
+import org.apache.avro.SchemaParser;
+import org.apache.avro.generic.GenericRecord;
 import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -122,12 +124,15 @@ class CassandraAuditIntegrationTests {
         UUID eventId = UUID.randomUUID();
         Instant firstTime = Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(2);
         Instant secondTime = firstTime.plusMillis(1241);
-        int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        int olderSchemaId = DeadLetterTestRecords.register("gregor-it-older-write", WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA.toString(), List.of());
+        int firstWriterSchemaId = DeadLetterTestRecords.registerCurrent();
+        String secondSchemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith("{\"name\":\"writerMarker\",\"type\":\"boolean\"}");
+        int secondWriterSchemaId = DeadLetterTestRecords.register("gregor-it-overlap-" + eventId, secondSchemaJson, List.of());
+        GenericRecord secondGenericRecord = WebhookEnvelopeFixtures.genericEvent(SchemaParser.parseSingle(secondSchemaJson), eventId.toString(), 0, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
+        secondGenericRecord.put("writerMarker", true);
         byte[] firstDatumBytes = WebhookEnvelopeFixtures.writeDatum(DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null));
-        byte[] secondDatumBytes = WebhookEnvelopeFixtures.writeDatum(WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, eventId.toString()));
-        byte[] firstValueBytes = WebhookEnvelopeFixtures.frame(writerSchemaId, firstDatumBytes);
-        byte[] secondValueBytes = WebhookEnvelopeFixtures.frame(olderSchemaId, secondDatumBytes);
+        byte[] secondDatumBytes = WebhookEnvelopeFixtures.writeDatum(secondGenericRecord);
+        byte[] firstValueBytes = WebhookEnvelopeFixtures.frame(firstWriterSchemaId, firstDatumBytes);
+        byte[] secondValueBytes = WebhookEnvelopeFixtures.frame(secondWriterSchemaId, secondDatumBytes);
         DeadLetterOccurrenceIds generator = new DeadLetterOccurrenceIds();
         List<UUID> candidateIds = List.of(generator.create(eventId), generator.create(eventId));
         try (
@@ -152,11 +157,11 @@ class CassandraAuditIntegrationTests {
             Assertions.assertThat(retained.replayCount()).isZero();
             Assertions.assertThat(retained.replayAccepted()).isFalse();
             if (Objects.equals(retained.deadLetteredAt(), firstTime)) {
-                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(writerSchemaId, firstDatumBytes));
+                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(firstWriterSchemaId, firstDatumBytes));
                 Assertions.assertThat(retained.expiresAt()).isEqualTo(firstTime.plusSeconds(2_592_000));
             } else {
                 Assertions.assertThat(retained.deadLetteredAt()).isEqualTo(secondTime);
-                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(olderSchemaId, secondDatumBytes));
+                Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(secondWriterSchemaId, secondDatumBytes));
                 Assertions.assertThat(retained.expiresAt()).isEqualTo(secondTime.plusSeconds(2_592_000));
             }
             service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli());

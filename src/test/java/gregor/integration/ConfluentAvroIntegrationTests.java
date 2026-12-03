@@ -1,7 +1,6 @@
 package gregor.integration;
 
 import gregor.avro.ConfluentAvroValueReader;
-import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
@@ -11,7 +10,6 @@ import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.service.DeadLetterOccurrenceService;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
-import org.apache.avro.generic.GenericRecord;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -104,26 +102,28 @@ class ConfluentAvroIntegrationTests {
 
         try (var freshContext = LiveTestApplication.start("30d")) {
             WebhookEvent webhookEvent = freshContext.getBean(WebhookEnvelopeCodec.class).decode(occurrence.storedWebhookEnvelope());
-            WebhookEnvelopeFixtures.assertPhaseOneEvent(webhookEvent, eventId.toString());
+            Assertions.assertThat(webhookEvent).isEqualTo(WebhookEnvelopeFixtures.currentEvent(eventId.toString(), 0, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT));
         }
     }
 
     @Test
     void registryRestartKeepsExistingKafkaValuesAndSchemaIdsWithoutRegistration() throws Exception {
         String eventId = UUID.randomUUID().toString();
-        String eventTopic = "gregor-it-old-events-" + UUID.randomUUID();
-        String attemptTopic = "gregor-it-old-attempts-" + UUID.randomUUID();
+        String eventTopic = "gregor-it-restart-events-" + UUID.randomUUID();
+        String attemptTopic = "gregor-it-restart-attempts-" + UUID.randomUUID();
         List<String> topics = List.of(eventTopic, attemptTopic);
+        List<Object> inputRecords = List.of(
+                WebhookEnvelopeFixtures.currentEvent(eventId, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT),
+                DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 2, "{\"type\":\"HTTP_FAILURE\"}")
+        );
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             adminClient.createTopics(topics.stream().map(topic -> new NewTopic(topic, 1, (short) 1)).toList()).all().get(15, TimeUnit.SECONDS);
             try {
                 List<RecordMetadata> records;
                 try (KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()) {
-                    GenericRecord olderEvent = WebhookEnvelopeFixtures.phaseOneEvent(WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA, eventId);
-                    GenericRecord olderAttempt = DeliveryAttemptFixtures.phaseOneAttempt(eventId);
                     records = List.of(
-                            kafkaProducer.send(new ProducerRecord<>(eventTopic, eventId, olderEvent)).get(15, TimeUnit.SECONDS),
-                            kafkaProducer.send(new ProducerRecord<>(attemptTopic, eventId, olderAttempt)).get(15, TimeUnit.SECONDS)
+                            kafkaProducer.send(new ProducerRecord<>(eventTopic, eventId, inputRecords.get(0))).get(15, TimeUnit.SECONDS),
+                            kafkaProducer.send(new ProducerRecord<>(attemptTopic, eventId, inputRecords.get(1))).get(15, TimeUnit.SECONDS)
                     );
                 }
 
@@ -146,14 +146,10 @@ class ConfluentAvroIntegrationTests {
                         Assertions.assertThat(freshRestService.getVersion(recordMetadata.topic() + "-value", 1).getId()).isEqualTo(original.writerSchemaId());
                         TopicPartition topicPartition = new TopicPartition(recordMetadata.topic(), recordMetadata.partition());
                         try (KafkaConsumer<String, Object> freshConsumer = KafkaTestRecords.consumer(Map.of(topicPartition, recordMetadata.offset()))) {
-                            Object decodedValue = KafkaTestRecords.awaitRecord(freshConsumer, eventId).value();
-                            if (index == 0) {
-                                WebhookEnvelopeFixtures.assertPhaseOneEvent((WebhookEvent) decodedValue, eventId);
-                                WebhookEnvelopeFixtures.assertPhaseOneEvent(freshReader.readWebhookEvent(afterRestart.valueBytes()), eventId);
-                            } else {
-                                assertAttemptDefaults((DeliveryAttempt) decodedValue, eventId);
-                                assertAttemptDefaults(freshReader.readDeliveryAttempt(afterRestart.valueBytes()), eventId);
-                            }
+                            Object expectedRecord = inputRecords.get(index);
+                            Object decodedRecord = index == 0 ? freshReader.readWebhookEvent(afterRestart.valueBytes()) : freshReader.readDeliveryAttempt(afterRestart.valueBytes());
+                            Assertions.assertThat(KafkaTestRecords.awaitRecord(freshConsumer, eventId).value()).isEqualTo(expectedRecord);
+                            Assertions.assertThat(decodedRecord).isEqualTo(expectedRecord);
                         }
                     }
                 }
@@ -161,16 +157,6 @@ class ConfluentAvroIntegrationTests {
                 adminClient.deleteTopics(topics).all().get(15, TimeUnit.SECONDS);
             }
         }
-    }
-
-    private static void assertAttemptDefaults(DeliveryAttempt deliveryAttempt, String eventId) {
-        Assertions.assertThat(deliveryAttempt.getEventId()).isEqualTo(eventId);
-        Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(2);
-        Assertions.assertThat(deliveryAttempt.getLatencyMs()).isEqualTo(25L);
-        Assertions.assertThat(deliveryAttempt.getHttpStatus()).isNull();
-        Assertions.assertThat(deliveryAttempt.getRetryCount()).isZero();
-        Assertions.assertThat(deliveryAttempt.getReplayCount()).isZero();
-        Assertions.assertThat(deliveryAttempt.getDeadLettered()).isFalse();
     }
 
     private static WireRecord readWire(RecordMetadata recordMetadata) {

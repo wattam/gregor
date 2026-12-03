@@ -101,7 +101,7 @@ class ConfluentWriterSchemaResolverTests {
 
     @Test
     void resolvesPinnedWriterNamespaceNameBeforeAnInlineEmptyNamespaceHomonym() throws Exception {
-        String schemaJson = WebhookEnvelopeFixtures.phaseOneSchemaJsonWith(
+        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith(
                 """
                 {"name":"inlineContext","type":{"type":"record","name":"ArchivedContext","namespace":"","fields":[{"name":"inlineFlag","type":"boolean"}]}},
                 {"name":"registeredContext","type":"ArchivedContext"}
@@ -117,12 +117,12 @@ class ConfluentWriterSchemaResolverTests {
         Schema writerSchema = this.confluentWriterSchemaResolver.resolve(17);
         assertContext(writerSchema.getField("inlineContext").schema(), "ArchivedContext", "inlineFlag");
         assertContext(writerSchema.getField("registeredContext").schema(), "gregor.avro.ArchivedContext", "archived");
-        this.assertReadsPhaseOneValue(17, (byte) 1, (byte) 0);
+        this.assertReadsCurrentValue(17, (byte) 1, (byte) 0);
     }
 
     @Test
     void retainsPinnedEmptyNamespaceNameWhenAnInlineHomonymUsesTheWriterNamespace() throws Exception {
-        String schemaJson = WebhookEnvelopeFixtures.phaseOneSchemaJsonWith(
+        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith(
                 """
                 {"name":"firstContext","type":"ArchivedContext"},
                 {"name":"inlineContext","type":{"type":"record","name":"ArchivedContext","fields":[{"name":"inlineFlag","type":"boolean"}]}},
@@ -148,7 +148,7 @@ class ConfluentWriterSchemaResolverTests {
         assertContext(writerSchema.getField("firstContext").schema(), "ArchivedContext", "archived");
         assertContext(writerSchema.getField("inlineContext").schema(), "gregor.avro.ArchivedContext", "inlineFlag");
         assertContext(writerSchema.getField("wrapper").schema().getField("context").schema(), "ArchivedContext", "archived");
-        this.assertReadsPhaseOneValue(17, (byte) 1, (byte) 0, (byte) 1);
+        this.assertReadsCurrentValue(17, (byte) 1, (byte) 0, (byte) 1);
     }
 
     @ParameterizedTest
@@ -238,11 +238,12 @@ class ConfluentWriterSchemaResolverTests {
         Mockito.verify(this.schemaRegistryRestService, Mockito.times(2)).getId(2);
     }
 
-    private void assertReadsPhaseOneValue(int writerSchemaId, byte... suffixBytes) throws IOException {
+    private void assertReadsCurrentValue(int writerSchemaId, byte... suffixBytes) throws IOException {
         WebhookEnvelopeCodec webhookEnvelopeCodec = new WebhookEnvelopeCodec(this.confluentWriterSchemaResolver);
         ConfluentAvroValueReader confluentAvroValueReader = new ConfluentAvroValueReader(webhookEnvelopeCodec, this.confluentWriterSchemaResolver);
-        byte[] valueBytes = WebhookEnvelopeFixtures.frame(writerSchemaId, WebhookEnvelopeFixtures.phaseOneDatumWith(suffixBytes));
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(confluentAvroValueReader.readWebhookEvent(valueBytes), WebhookEnvelopeFixtures.EVENT_ID);
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(writerSchemaId, WebhookEnvelopeFixtures.currentDatumWith(suffixBytes));
+        WebhookEvent expectedWebhookEvent = WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
+        Assertions.assertThat(confluentAvroValueReader.readWebhookEvent(valueBytes)).isEqualTo(expectedWebhookEvent);
     }
 
     private static void assertContext(Schema schema, String fullName, String fieldName) {

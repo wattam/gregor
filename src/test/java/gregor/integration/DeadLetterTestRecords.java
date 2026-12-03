@@ -21,7 +21,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
@@ -53,12 +52,7 @@ final class DeadLetterTestRecords {
     }
 
     static GenericRecord terminalDatum(String eventId, int replayCount, Instant nextEligibleAt) {
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(WebhookEvent.getClassSchema(), eventId);
-        genericRecord.put("retryCount", 3);
-        genericRecord.put("nextEligibleAt", Objects.isNull(nextEligibleAt) ? null : nextEligibleAt.toEpochMilli());
-        genericRecord.put("deliveryAttemptCount", 4);
-        genericRecord.put("replayCount", replayCount);
-        return genericRecord;
+        return WebhookEnvelopeFixtures.genericEvent(WebhookEvent.getClassSchema(), eventId, replayCount, nextEligibleAt);
     }
 
     static RecordMetadata send(KafkaProducer<String, byte[]> kafkaProducer, TopicPartition topicPartition, Instant timestamp, String key, byte[] valueBytes, Headers headers) throws Exception {

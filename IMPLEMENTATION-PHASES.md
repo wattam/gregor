@@ -35,7 +35,7 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
   increment.
 - Require Kafka acknowledgement before reporting publication success or committing a source offset. Distinguish durable replay acceptance
   from Kafka publication.
-- Add backward-compatible Avro defaults and regenerate Java from `.avsc` files. Verify compatibility with older Confluent-framed writers.
+- Regenerate Java from `.avsc` files. Verify current Avro records with Confluent framing.
 - Define Cassandra key evolution and compatibility checks before relying on new persisted state.
 - Validate new configuration at startup and document its environment overrides.
 - Update operational documentation and security boundaries together with the behavior they describe.
@@ -91,15 +91,15 @@ Strict FIFO is deferred to Phase 6.
 
 ### Phase 2A: Delivery-state contracts and Kafka topology (IMPLEMENTED)
 
-**Goal:** Add the compatible contracts and infrastructure required by delayed retries without changing Phase 1 delivery behavior yet.
+**Goal:** Add the contracts and infrastructure required by delayed retries without changing delivery behavior yet.
 
 #### Tasks
 
-- [x] Extend `WebhookEvent` with nullable timestamp-millis `nextEligibleAt` defaulting to `null`, integer `deliveryAttemptCount` defaulting
-  to `0`, and integer `replayCount` defaulting to `0`.
-- [x] Extend `DeliveryAttempt` with integer `retryCount` defaulting to `0`, integer `replayCount` defaulting to `0`, and boolean
-  `deadLettered` defaulting to `false`. Keep the existing HTTP outcome values unchanged.
-- [x] Verify older Confluent-framed writers fill the current Avro defaults. Use numeric writer IDs and pinned references, not an explicit schema-version field.
+- [x] Include nullable timestamp-millis `nextEligibleAt` defaulting to `null`, integer `deliveryAttemptCount` defaulting to `0`, and
+  integer `replayCount` defaulting to `0` in `WebhookEvent`.
+- [x] Include integer `retryCount` defaulting to `0`, integer `replayCount` defaulting to `0`, and boolean `deadLettered` defaulting
+  to `false` in `DeliveryAttempt`.
+- [x] Use numeric writer IDs and pinned references, not an explicit schema-version field.
 - [x] Persist the new attempt audit fields without storing customer payloads or signing secrets.
 - [x] Add `gregor.webhook.maximum-attempts`, default it to `4`, accept values from `1` through `4`, and reject other values at startup.
 - [x] Add retry retention through `gregor.kafka.topics.retry-retention` and `KAFKA_RETRY_TOPIC_RETENTION`, default it to 7 days, and require
@@ -111,11 +111,11 @@ Strict FIFO is deferred to Phase 6.
   configured retention.
 - [x] Use the established hand-built Camel topology and existing partition/replication configuration; do not introduce a second listener
   model through Spring Kafka `@RetryableTopic`.
-- [x] Add contract, schema-compatibility, topic-configuration, persistence-mapping, and startup-validation tests.
+- [x] Add wire contract, topic-configuration, persistence-mapping, and startup-validation tests.
 
 #### Completion gate
 
-The compatible contracts, validated settings, Cassandra audit fields, and Kafka topics support Phase 2. Independent Confluent consumers decode published values, and current readers decode compatible older writers.
+The contracts, validated settings, Cassandra audit fields, and Kafka topics support Phase 2. Independent Confluent consumers decode published values.
 
 #### Status notes
 
@@ -246,7 +246,7 @@ A committed terminal result has an acknowledged dead letter and terminal attempt
 - [x] Retain the Kafka timestamp, exact deadline, replay state, numeric writer schema ID, and original unframed binary Avro datum.
 - [x] Resolve the exact writer ID with pinned transitive references. Store no schema JSON, Kafka headers, or signing material.
 - [x] Provide internal retained lookups by occurrence ID, logical key, and highest retained replay generation.
-- [x] Verify decoding of compatible older writers and pinned references after newer reference versions are registered.
+- [x] Verify decoding with pinned references after newer reference versions are registered.
 
 #### Completion gate
 
@@ -293,11 +293,11 @@ No retained lookup returns an expired row. Cassandra TTL expires both rows indep
   `eventId` for grouping and `endpointId` as the Kafka key. Preserve the delivery key through retries, replay, attempts, and dead letters.
 - [ ] Evolve Cassandra keys to deduplicate attempts by delivery key, replay generation, and attempt number. Deduplicate occurrences by delivery key and replay generation. Backfill tenant and endpoint from stored Confluent envelopes without changing `occurrenceId`. Do not import former backend state.
 - [ ] Keep `deliveryAttemptCount` cumulative along the replay chain. Apply `gregor.webhook.maximum-attempts` per generation in both the
-  delivery guard and the retry planner. Use the cumulative count as the generation attempt count for legacy generation-zero envelopes.
+  delivery guard and the retry planner. Use the cumulative count as the generation attempt count for generation-zero envelopes.
 - [ ] Start replay at the next generation with its own attempt budget, reset retry tier and next-eligible time, and preserve the original
   event metadata, payload bytes, cumulative attempt count, and `webhook-id`. Carry the generation and counters through retry envelopes,
   attempt records, and dead letters.
-- [ ] Verify Avro compatibility with older Confluent writers. Verify that Cassandra key evolution preserves occurrence IDs and keeps independent deliveries separate when they share an event ID but have different endpoints.
+- [ ] Verify that Cassandra key evolution preserves occurrence IDs and keeps independent deliveries separate when they share an event ID but have different endpoints.
 
 #### Replay acceptance and publication
 

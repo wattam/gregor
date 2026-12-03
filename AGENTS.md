@@ -1,6 +1,7 @@
 ## Scope
 
 - Document only current behavior in `README.md`. Omit roadmap references and future work.
+- During this development phase, support only the current version of each schema. Update readers, writers, and fixtures together. Do not retain superseded schemas, migration paths, or compatibility code or tests for prior versions.
 - Always treat formatting-only changes as intentional.
 - Never use deprecated APIs, dependencies, commands, or configuration options. Use supported replacements.
 
@@ -47,6 +48,6 @@ gregor
 - Run `docker compose up -d --wait` before live integration tests against Kafka, Confluent Schema Registry, or Cassandra. Use isolated fixture identities and topics. Keep focused offline checks independent of infrastructure.
 - Before verifying a changed persisted schema, stop Gregor and run the destructive reset `docker compose down -v --remove-orphans`, then `docker compose up -d --wait`.
 - Add metadata for every `camel.*` key in `application.yaml` to `src/main/resources/META-INF/additional-spring-configuration-metadata.json`; Camel does not supply it.
-- Cover status and validation matrices in focused tests. Use full-stack tests for representative wiring and recovery cases. Verify Avro compatibility with Confluent-framed older writer fixtures. Verify persistence mappings against real Cassandra, exact deadlines with a controlled clock, and independent TTL expiry with bounded polling.
+- Cover status and validation matrices in focused tests. Use full-stack tests for representative wiring and recovery cases. Verify current Avro records with Confluent-framed fixtures. Verify persistence mappings against real Cassandra, exact deadlines with a controlled clock, and independent TTL expiry with bounded polling.
 - Use qualified AssertJ `Assertions` calls. Assert behavior with explicit expected values or fixed vectors, not implementation details or log output.
 - Do not use fixed sleeps to infer completion or absence. Wait for offsets, rows, or latches with a deadline. Scope shared-infrastructure assertions by event ID or offset delta, not global counts.

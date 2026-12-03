@@ -5,10 +5,12 @@ import gregor.dto.StoredWebhookEnvelope;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import io.confluent.kafka.schemaregistry.client.rest.entities.SchemaString;
+import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.util.ClassSecurityValidator;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.assertj.core.api.Assertions;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -18,7 +20,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import java.time.Instant;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -27,6 +30,9 @@ import java.util.Objects;
 @OfflineKafkaTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class AvroContractsTests {
+
+    private static final int UNKNOWN_WRITER_SCHEMA_ID = 0x01020305;
+    private static final String DATUM_MARKER = "{\"type\":\"HTTP_FAILURE\"}";
 
     @Autowired
     private ConfluentAvroValueReader confluentAvroValueReader;
@@ -49,33 +55,6 @@ class AvroContractsTests {
     }
 
     @Test
-    void phaseOneWebhookFrameDeserializesWithDeliveryStateDefaults() throws Exception {
-        Schema writerSchema = WebhookEnvelopeFixtures.PHASE_ONE_WEBHOOK_EVENT_SCHEMA;
-        this.registeredSchema(17, writerSchema);
-        GenericRecord genericRecord = WebhookEnvelopeFixtures.phaseOneEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID);
-
-        WebhookEvent webhookEvent = this.confluentAvroValueReader.readWebhookEvent(WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(genericRecord)));
-
-        WebhookEnvelopeFixtures.assertPhaseOneEvent(webhookEvent, WebhookEnvelopeFixtures.EVENT_ID);
-    }
-
-    @Test
-    void phaseOneDeliveryAttemptFrameDeserializesWithAuditDefaults() throws Exception {
-        this.registeredSchema(18, DeliveryAttemptFixtures.PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA);
-        GenericRecord genericRecord = DeliveryAttemptFixtures.phaseOneAttempt("00000000-0000-0000-0000-000000000010");
-
-        DeliveryAttempt deliveryAttempt = this.confluentAvroValueReader.readDeliveryAttempt(WebhookEnvelopeFixtures.frame(18, WebhookEnvelopeFixtures.writeDatum(genericRecord)));
-
-        Assertions.assertThat(deliveryAttempt.getAttemptId()).isEqualTo("00000000-0000-0000-0000-000000000020");
-        Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(DeliveryOutcome.RETRYABLE_FAILURE);
-        Assertions.assertThat(deliveryAttempt.getHttpStatus()).isNull();
-        Assertions.assertThat(deliveryAttempt.getAttemptedAt()).isEqualTo(Instant.parse("2026-07-10T12:00:01Z"));
-        Assertions.assertThat(deliveryAttempt.getRetryCount()).isZero();
-        Assertions.assertThat(deliveryAttempt.getReplayCount()).isZero();
-        Assertions.assertThat(deliveryAttempt.getDeadLettered()).isFalse();
-    }
-
-    @Test
     void rejectsAnIncompatibleDeliveryAttemptWriterSchema() throws Exception {
         this.registeredSchema(19, Schema.create(Schema.Type.STRING));
         byte[] valueBytes = HexFormat.of().parseHex("00000000130241");
@@ -84,13 +63,32 @@ class AvroContractsTests {
     }
 
     @Test
-    void rejectsTrailingBytesAfterACompatibleDeliveryAttemptDatum() throws Exception {
-        this.registeredSchema(20, DeliveryAttemptFixtures.PHASE_ONE_DELIVERY_ATTEMPT_SCHEMA);
-        GenericRecord genericRecord = DeliveryAttemptFixtures.phaseOneAttempt(WebhookEnvelopeFixtures.EVENT_ID);
-        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+    void rejectsTrailingBytesAfterADeliveryAttemptDatum() throws Exception {
+        this.registeredSchema(20, DeliveryAttempt.getClassSchema());
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000020", WebhookEnvelopeFixtures.EVENT_ID, 2, "{}");
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(deliveryAttempt);
         byte[] valueBytes = WebhookEnvelopeFixtures.frame(20, Arrays.copyOf(datumBytes, datumBytes.length + 1));
 
         Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Delivery attempt datum is malformed").withNoCause();
+    }
+
+    @Test
+    void rejectsUnknownWebhookSchemaId() throws Exception {
+        WebhookEvent webhookEvent = WebhookEvent
+                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
+                .setPayload(ByteBuffer.wrap(DATUM_MARKER.getBytes(StandardCharsets.UTF_8)))
+                .build();
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(UNKNOWN_WRITER_SCHEMA_ID, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
+
+        this.assertUnknownSchemaId(() -> this.confluentAvroValueReader.readWebhookEvent(valueBytes));
+    }
+
+    @Test
+    void rejectsUnknownDeliveryAttemptSchemaId() throws Exception {
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000021", WebhookEnvelopeFixtures.EVENT_ID, 2, DATUM_MARKER);
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(UNKNOWN_WRITER_SCHEMA_ID, WebhookEnvelopeFixtures.writeDatum(deliveryAttempt));
+
+        this.assertUnknownSchemaId(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes));
     }
 
     @ParameterizedTest
@@ -111,6 +109,19 @@ class AvroContractsTests {
         Assertions.assertThat(storedWebhookEnvelope.writerSchemaId()).isEqualTo(16_909_060);
         Assertions.assertThat(storedWebhookEnvelope.datumBytes()).containsExactly(0x00, 0xff, 0x7b);
         Mockito.verifyNoInteractions(this.schemaRegistryRestService);
+    }
+
+    private void assertUnknownSchemaId(ThrowingCallable throwingCallable) throws Exception {
+        String lookupMarker = "private-registry-detail";
+        Mockito.when(this.schemaRegistryRestService.getId(UNKNOWN_WRITER_SCHEMA_ID)).thenThrow(new RestClientException(lookupMarker, 404, 40403));
+
+        Assertions.assertThatThrownBy(throwingCallable)
+                .isExactlyInstanceOf(InvalidWebhookEnvelopeException.class)
+                .hasMessage("Avro writer schema could not be resolved")
+                .hasNoCause()
+                .satisfies(throwable -> Assertions.assertThat(ExceptionUtils.getStackTrace(throwable)).doesNotContain(DATUM_MARKER, lookupMarker));
+        Mockito.verify(this.schemaRegistryRestService).getId(UNKNOWN_WRITER_SCHEMA_ID);
+        Mockito.verifyNoMoreInteractions(this.schemaRegistryRestService);
     }
 
     private void registeredSchema(int writerSchemaId, Schema writerSchema) throws Exception {
