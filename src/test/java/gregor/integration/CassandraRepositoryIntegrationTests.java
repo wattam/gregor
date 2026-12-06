@@ -432,10 +432,7 @@ class CassandraRepositoryIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void aMissingOrWrongBucketDoesNotConfirmADuplicateOrProveACollision(boolean missingBucket) {
         AtomicBoolean corruptBucket = new AtomicBoolean();
         try (

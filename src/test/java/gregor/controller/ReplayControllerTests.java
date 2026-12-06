@@ -70,12 +70,7 @@ class ReplayControllerTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "1-2-3-4-5",
-            "not-a-uuid",
-            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaZ",
-            " aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    })
+    @ValueSource(strings = {"1-2-3-4-5", "not-a-uuid", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaZ", " aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"})
     void rejectsNoncanonicalOccurrenceIdsWithoutLookup(String occurrenceId) throws Exception {
         MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.post(REPLAY_PATH, occurrenceId)).andReturn().getResponse();
 
@@ -84,12 +79,7 @@ class ReplayControllerTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "application/json, {}",
-            "text/plain, ' '",
-            "application/octet-stream, bytes",
-            ", {}"
-    })
+    @CsvSource({"application/json, {}", "text/plain, ' '", "application/octet-stream, bytes", ", {}"})
     void rejectsAnyBodyWithoutLookup(String contentType, String body) throws Exception {
         MockHttpServletRequestBuilder requestBuilder = MockMvcRequestBuilders.post(REPLAY_PATH, OCCURRENCE_ID).header("Transfer-Encoding", "chunked").content(body);
         if (Objects.nonNull(contentType)) {

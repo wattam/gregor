@@ -238,11 +238,7 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, -1,",
-            "webhook-events-retry-1m, 0,",
-            "webhook-events-retry-1h, 4, 1970-01-01T00:01:00Z"
-    })
+    @CsvSource({"webhook-events, -1,", "webhook-events-retry-1m, 0,", "webhook-events-retry-1h, 4, 1970-01-01T00:01:00Z"})
     void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, int priorAttempts, Instant nextEligibleAt) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
@@ -292,10 +288,7 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void failsFinalCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
         AdviceWith.adviceWith(

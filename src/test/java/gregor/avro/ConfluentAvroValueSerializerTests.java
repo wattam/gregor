@@ -57,10 +57,7 @@ class ConfluentAvroValueSerializerTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void restoresInterruptionWithoutRetainingTheCause(boolean kafkaInterrupt) {
         try (ConfluentAvroValueSerializer confluentAvroValueSerializer = new ConfluentAvroValueSerializer()) {
             confluentAvroValueSerializer.configure(Map.of("schema.registry.url", "mock://" + UUID.randomUUID()), false);

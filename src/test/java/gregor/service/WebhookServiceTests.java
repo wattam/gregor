@@ -155,11 +155,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "0, 1, webhook-events-retry-1m, 2026-07-10T12:01:02.123Z",
-            "1, 2, webhook-events-retry-10m, 2026-07-10T12:10:02.123Z",
-            "2, 3, webhook-events-retry-1h, 2026-07-10T13:00:02.123Z"
-    })
+    @CsvSource({"0, 1, webhook-events-retry-1m, 2026-07-10T12:01:02.123Z", "1, 2, webhook-events-retry-10m, 2026-07-10T12:10:02.123Z", "2, 3, webhook-events-retry-1h, 2026-07-10T13:00:02.123Z"})
     void plansEachTierFromHttpCompletionPreservingTheEnvelope(int retryCount, int successorCount, String topic, Instant eligibility) {
         RestComponent restComponent = Mockito.mock(RestComponent.class);
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
@@ -178,14 +174,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "TIMEOUT, 2, false",
-            "CONNECTION_FAILURE, 2, false",
-            "INVALID_RESPONSE, 2, false",
-            "TIMEOUT, 1, true",
-            "CONNECTION_FAILURE, 1, true",
-            "INVALID_RESPONSE, 1, true"
-    })
+    @CsvSource({"TIMEOUT, 2, false", "CONNECTION_FAILURE, 2, false", "INVALID_RESPONSE, 2, false", "TIMEOUT, 1, true", "CONNECTION_FAILURE, 1, true", "INVALID_RESPONSE, 1, true"})
     void appliesTheAttemptBudgetToTransportFailuresWithoutAnHttpStatus(String failureType, int maximumAttempts, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
         WebhookEvent inputWebhookEvent = event(1);
@@ -234,10 +223,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "4, 0",
-            "2, -1"
-    })
+    @CsvSource({"4, 0", "2, -1"})
     void plansNoRetryWithACountBeyondTheBudgetOrANegativeRetryCount(int attempt, int retries) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(3));
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(event(attempt, retries, 0), retryableResult());
@@ -318,16 +304,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "4, 4, 1, false",
-            "7, 4, 1, false",
-            "8, 4, 1, true",
-            "4, 4, 0, true",
-            "2, -1, 1, true",
-            "2, 3, 1, true",
-            "2147483646, 2147483646, 2, false",
-            "2147483647, 2147483646, 2, true"
-    })
+    @CsvSource({"4, 4, 1, false", "7, 4, 1, false", "8, 4, 1, true", "4, 4, 0, true", "2, -1, 1, true", "2, 3, 1, true", "2147483646, 2147483646, 2, false", "2147483647, 2147483646, 2, true"})
     void appliesTheSameGenerationBudgetToDeliveryAndRetries(int attempts, int generationStart, int generation, boolean exhaustedOrInvalid) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(4));
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(event(attempts, 0, generation)).setGenerationStartAttemptCount(generationStart).build();
@@ -360,12 +337,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "2026-07-10T12:00:30Z, 30",
-            "2026-07-10T12:00:00Z, 0",
-            "2026-07-10T11:59:59.999999999Z, 0",
-            ", 0"
-    })
+    @CsvSource({"2026-07-10T12:00:30Z, 30", "2026-07-10T12:00:00Z, 0", "2026-07-10T11:59:59.999999999Z, 0", ", 0"})
     void calculatesEligibilityWaitBeforeAtAndAfterTheEligibleInstant(Instant nextEligibleAt, long expectedWaitSeconds) {
         Instant now = Instant.parse("2026-07-10T12:00:00Z");
         WebhookService webhookService = webhookService(new ObjectMapper(), WebhookPropertiesFixtures.create(), Mockito.mock(ProducerTemplate.class), Clock.fixed(now, ZoneOffset.UTC));
@@ -408,10 +380,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void restoresInterruptionAndWrapsInterruptedPublication(boolean kafkaInterrupt) {
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
         ObjectMapper objectMapper = new ObjectMapper();

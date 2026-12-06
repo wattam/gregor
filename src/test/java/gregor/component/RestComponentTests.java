@@ -50,7 +50,9 @@ class RestComponentTests {
         ByteBuffer payloadByteBuffer = ByteBuffer.wrap(new byte[]{9, '{', '"', 'x', '"', ':', '1', '}', 9}, 1, 7);
         byte[] expectedPayloadBytes = "{\"x\":1}".getBytes(StandardCharsets.UTF_8);
         Mockito.when(fixture.signatureComponent().sign(Mockito.eq("event-123"), Mockito.eq(attemptedAt.getEpochSecond()), AdditionalMatchers.aryEq(expectedPayloadBytes))).thenReturn("v1,exact-body-signature");
-        fixture.mockRestServiceServer().expect(clientHttpRequest -> {
+        fixture
+                .mockRestServiceServer()
+                .expect(clientHttpRequest -> {
                     Assertions.assertThat(clientHttpRequest.getURI()).isEqualTo(TEST_RECEIVER_URI);
                     Assertions.assertThat(clientHttpRequest.getMethod()).isEqualTo(HttpMethod.POST);
                     Assertions.assertThat(((MockClientHttpRequest) clientHttpRequest).getBodyAsBytes()).isEqualTo(expectedPayloadBytes);
@@ -130,10 +132,7 @@ class RestComponentTests {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {
-            4_095,
-            4_096
-    })
+    @ValueSource(ints = {4_095, 4_096})
     void onlyReadFailuresWithinTheResponseLimitChangeTheHttpOutcome(int bytesBeforeFailure) throws IOException {
         Fixture fixture = fixture();
         byte[] responseBodyBytes = "x".repeat(bytesBeforeFailure).getBytes(StandardCharsets.UTF_8);
@@ -175,10 +174,7 @@ class RestComponentTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "Unknown user: 42",
-            "Rejected: {\"error\":\"\\u0077hsec_test-signing-secret\"}"
-    })
+    @ValueSource(strings = {"Unknown user: 42", "Rejected: {\"error\":\"\\u0077hsec_test-signing-secret\"}"})
     void sendsOpaquePayloadBytesAndOmitsReceiverContentOnHttpFailure(String receiverText) {
         Fixture fixture = fixture();
         byte[] payloadBytes = {'i', 'd', '=', '4', '2', (byte) 0xFF};

@@ -114,10 +114,7 @@ class DeliveryAttemptPersistenceRouteTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void failsPersistenceCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) {
         DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
@@ -135,10 +132,7 @@ class DeliveryAttemptPersistenceRouteTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void restoresInterruptAndSanitizesPersistenceCommitFailure(boolean kafkaInterrupt) {
         DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);

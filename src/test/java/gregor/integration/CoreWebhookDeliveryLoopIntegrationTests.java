@@ -374,10 +374,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void deadLettersTransportFailuresAndAuditsNullHttpStatusWhenNoHigherTierExists(boolean timeout) throws Exception {
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(event("transport.test")).setCreatedAt(Instant.parse("2026-07-25T11:55:00Z")).setRetryCount(3).setDeliveryAttemptCount(2).setNextEligibleAt(Instant.EPOCH).build();
         WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(webhookEvent).setEventId(UUID.randomUUID().toString()).build();

@@ -49,11 +49,7 @@ class WebhookEnvelopeCodecTests {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {
-            Integer.MIN_VALUE,
-            -1,
-            0
-    })
+    @ValueSource(ints = {Integer.MIN_VALUE, -1, 0})
     void rejectsNonpositiveWriterId(int writerSchemaId) {
         assertFailure(() -> new StoredWebhookEnvelope(writerSchemaId, new byte[]{1}), "Webhook envelope writer schema ID must be positive");
     }
@@ -84,10 +80,7 @@ class WebhookEnvelopeCodecTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "",
-            "ffc08000"
-    })
+    @ValueSource(strings = {"", "ffc08000"})
     void decodesOpaquePayloadBytesWithoutTextValidation(String payloadHex) throws IOException {
         byte[] payloadBytes = HexFormat.of().parseHex(payloadHex);
         WebhookEvent inputWebhookEvent = WebhookEvent
@@ -101,10 +94,7 @@ class WebhookEnvelopeCodecTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"}",
-            "[{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"},\"null\"]"
-    })
+    @ValueSource(strings = {"{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"}", "[{\"type\":\"long\",\"logicalType\":\"timestamp-millis\"},\"null\"]"})
     void resolvesCompatibleEligibilityTypesAgainstTheCurrentReaderUnion(String eligibilityTypeJson) throws IOException {
         Schema writerSchema = withReplacedField("nextEligibleAt", "nextEligibleAt", SchemaParser.parseSingle(eligibilityTypeJson));
         GenericRecord genericRecord = WebhookEnvelopeFixtures.genericEvent(writerSchema, WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);

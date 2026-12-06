@@ -50,14 +50,7 @@ class ReplayRelayServiceTests {
     private Clock clock;
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "tenantId",
-            "eventId",
-            "endpointId",
-            "replayCount",
-            "deliveryAttemptCount",
-            "generationStartAttemptCount"
-    })
+    @ValueSource(strings = {"tenantId", "eventId", "endpointId", "replayCount", "deliveryAttemptCount", "generationStartAttemptCount"})
     void leavesInvalidEnvelopePendingAndProcessesTheNextCommand(String mismatchedField) {
         Row invalidRow = Mockito.mock(Row.class);
         Row validRow = Mockito.mock(Row.class);

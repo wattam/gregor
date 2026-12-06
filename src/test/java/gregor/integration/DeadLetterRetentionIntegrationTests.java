@@ -39,10 +39,7 @@ class DeadLetterRetentionIntegrationTests {
     private static final Instant RECORD_TIME = Instant.parse("2026-01-01T12:00:00.123Z");
 
     @ParameterizedTest
-    @CsvSource({
-            "30d, 2026-01-31T12:00:00.122999999Z, 2026-01-31T12:00:00.123Z",
-            "PT0.0015S, 2026-01-01T12:00:00.124499999Z, 2026-01-01T12:00:00.124500Z"
-    })
+    @CsvSource({"30d, 2026-01-31T12:00:00.122999999Z, 2026-01-31T12:00:00.123Z", "PT0.0015S, 2026-01-01T12:00:00.124499999Z, 2026-01-01T12:00:00.124500Z"})
     void filtersEveryLookupAtTheExactStoredDeadline(String retention, Instant beforeExpiry, Instant expiresAt) throws Exception {
         AtomicReference<Instant> now = new AtomicReference<>(RECORD_TIME.minusSeconds(60));
         UUID eventId = UUID.randomUUID();
@@ -161,10 +158,7 @@ class DeadLetterRetentionIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void allowsANewPublicationAfterPhysicalExpiryEvenIfTheOriginalLocatorSurvives(boolean extendLocator) throws Exception {
         UUID eventId = UUID.randomUUID();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
@@ -417,10 +411,7 @@ class DeadLetterRetentionIntegrationTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "2000-01-01T00:00:00Z, 2020-01-01T00:00:00Z",
-            "2037-01-01T00:00:00Z, 2038-01-19T03:14:06Z"
-    })
+    @CsvSource({"2000-01-01T00:00:00Z, 2020-01-01T00:00:00Z", "2037-01-01T00:00:00Z, 2038-01-19T03:14:06Z"})
     void rejectsAnUnrepresentableDeadlineRatherThanWritingEitherRow(Instant now, Instant expiresAt) {
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
         UUID eventId = UUID.randomUUID();

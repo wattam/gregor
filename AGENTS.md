@@ -34,7 +34,7 @@ gregor
 - Limit lines to 240 columns. Keep arguments and parameters on one line or put exactly one per line. Put `)` on its own line when wrapping the list, not when only a lambda body wraps.
 - Keep a method chain on one line or put each chained call on its own line, breaking before the leading dot. Keep the receiver or initial call on the first line (`Assertions.assertThat(...)`). Camel EIPs follow the rule below.
 - In wrapped map factory calls, keep each key and value together. Put exactly one pair per line.
-- Keep array initializers on one line or put exactly one element per line with `}` on its own line. For a wrapped `@ValueSource` array, keep `{` on the annotation line and close with `})`.
+- Keep array initializers on one line or put exactly one element per line with `}` on its own line.
 - Qualify instance members with `this.` or `super.`. Qualify external statics with their declaring class; leave own statics unqualified. Never use static imports.
 - For string and character checks other than equality, use non-deprecated `org.apache.commons.lang3.StringUtils` methods such as `isBlank` and `isEmpty`. For checks moved to `org.apache.commons.lang3.Strings`, use `Strings.CS` for case-sensitive checks (`startsWith`, `contains`) and `Strings.CI` for case-insensitive variants.
 - Use `Objects.equals` for non-primitive equality; negate it for inequality.

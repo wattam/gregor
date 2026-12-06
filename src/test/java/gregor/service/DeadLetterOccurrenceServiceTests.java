@@ -59,11 +59,7 @@ class DeadLetterOccurrenceServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "4, true, 452",
-            "60, true, 453",
-            "-1, false, 452"
-    })
+    @CsvSource({"4, true, 452", "60, true, 453", "-1, false, 452"})
     void keepsTheOriginalEnvelopeAndRecordsCounterValidityAndReplaySize(int deliveryAttemptCount, boolean replayCountersValid, int replayDatumSize) {
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent("00112233-4455-6677-8899-AABBCCDDEEFF", 2, Instant.EPOCH)).setDeliveryAttemptCount(deliveryAttemptCount).build();
         Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(webhookEvent);
@@ -95,11 +91,7 @@ class DeadLetterOccurrenceServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "private-payload-marker, 0, Webhook envelope event ID must be a UUID",
-            "1-2-3-4-5, 0, Webhook envelope event ID must be a UUID",
-            "00112233-4455-6677-8899-aabbccddeeff, -1, Dead-letter replay count must be nonnegative"
-    })
+    @CsvSource({"private-payload-marker, 0, Webhook envelope event ID must be a UUID", "1-2-3-4-5, 0, Webhook envelope event ID must be a UUID", "00112233-4455-6677-8899-aabbccddeeff, -1, Dead-letter replay count must be nonnegative"})
     void rejectsInvalidEnvelopeIdentityEvenWhenExpired(String eventId, int replayCount, String message) {
         Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(WebhookEnvelopeFixtures.currentEvent(eventId, replayCount, null));
 

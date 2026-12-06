@@ -153,12 +153,7 @@ class ReplayAdmissionIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "pending_state = null",
-            "datum_bytes = null",
-            "writer_schema_id = 0",
-            "delivery_attempt_count = 3"
-    })
+    @ValueSource(strings = {"pending_state = null", "datum_bytes = null", "writer_schema_id = 0", "delivery_attempt_count = 3"})
     void cannotConfirmConflictFromAnIncompleteAcceptanceMarker(String invalidAssignment) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {
@@ -186,10 +181,7 @@ class ReplayAdmissionIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {
-            false,
-            true
-    })
+    @ValueSource(booleans = {false, true})
     void rechecksTheDeadlineBetweenLookupAndConditionalAdmission(boolean previouslyAccepted) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {

@@ -367,14 +367,7 @@ class CassandraAuditIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "writer_schema_id = 0",
-            "expires_epoch_second = null",
-            "expires_nano = null",
-            "expires_nano = -1",
-            "expires_nano = 1000000000",
-            "expires_epoch_second = 9223372036854775807"
-    })
+    @ValueSource(strings = {"writer_schema_id = 0", "expires_epoch_second = null", "expires_nano = null", "expires_nano = -1", "expires_nano = 1000000000", "expires_epoch_second = 9223372036854775807"})
     void reportsCorruptCanonicalDataEvenWhenTheLocatorUuidDiffers(String mutation) throws Exception {
         UUID eventId = UUID.randomUUID();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();

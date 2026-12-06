@@ -123,12 +123,7 @@ class ReplayRelayIntegrationTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "1048440, 202",
-            "1048577, 202",
-            "1049424, 202",
-            "1049425, 503"
-    })
+    @CsvSource({"1048440, 202", "1048577, 202", "1049424, 202", "1049425, 503"})
     void publishesLargeReplaysWithinTheReservedKafkaBudgetOrRejectsWithoutWriting(int datumSize, int expectedStatus) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         WebhookEvent initialEvent = WebhookEvent.newBuilder(sourceEvent()).setNextEligibleAt(null).setPayload(ByteBuffer.allocate(datumSize - 256)).build();

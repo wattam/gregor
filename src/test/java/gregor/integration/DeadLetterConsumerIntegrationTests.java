@@ -84,14 +84,7 @@ class DeadLetterConsumerIntegrationTests {
     private static final Instant EXPIRED_TIMESTAMP = Instant.EPOCH;
 
     @ParameterizedTest
-    @CsvSource({
-            "ATTEMPT, false, RESUME",
-            "ATTEMPT, true, RESUME",
-            "ATTEMPT, false, RECONNECT",
-            "OCCURRENCE, false, RESUME",
-            "OCCURRENCE, true, RESUME",
-            "OCCURRENCE, false, RECONNECT"
-    })
+    @CsvSource({"ATTEMPT, false, RESUME", "ATTEMPT, true, RESUME", "ATTEMPT, false, RECONNECT", "OCCURRENCE, false, RESUME", "OCCURRENCE, true, RESUME", "OCCURRENCE, false, RECONNECT"})
     void recoversThePendingRowBeforeAReadableBeyondEndCommit(StreamKind streamKind, boolean appliesBeforeFailure, SameProcessRecovery sameProcessRecovery) throws Exception {
         try (
                 Input input = new Input(streamKind, TimestampType.CREATE_TIME);
@@ -279,10 +272,7 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(longs = {
-            0,
-            1
-    })
+    @ValueSource(longs = {0, 1})
     void commitsValidDeadLettersAtOrAfterTheirDeadlineWithoutWriting(long millisPastDeadline) throws Exception {
         Instant now = Instant.parse("2026-02-15T12:00:00.123Z");
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
@@ -425,11 +415,7 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "SELECT key FROM system.local WHERE key = 'no-such-node'",
-            "SELECT key FROM system.local",
-            "SELECT key AS \"[applied]\" FROM system.local"
-    })
+    @ValueSource(strings = {"SELECT key FROM system.local WHERE key = 'no-such-node'", "SELECT key FROM system.local", "SELECT key AS \"[applied]\" FROM system.local"})
     void doesNotCommitWithoutAnExplicitOccurrenceWriteResult(String query) throws Exception {
         AtomicInteger returnedResults = new AtomicInteger();
         try (

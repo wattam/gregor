@@ -157,21 +157,13 @@ class ConfigurationPropertiesTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "",
-            "0",
-            "-1"
-    })
+    @ValueSource(strings = {"", "0", "-1"})
     void rejectsEmptyAndNonPositiveKafkaConsumerCounts(String count) {
         this.withInvalidEnvironmentOverride("KAFKA_RETRY_CONCURRENCY", count).run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "",
-            "0",
-            "-1"
-    })
+    @ValueSource(strings = {"", "0", "-1"})
     void rejectsTheInvalidSharedCountEvenWhenAllRoleCountsOverrideIt(String count) {
         this.withInvalidEnvironmentOverride("KAFKA_LISTENER_CONCURRENCY", count)
                 .withPropertyValues("gregor.kafka.source-concurrency=2", "gregor.kafka.retry-concurrency=3", "gregor.kafka.delivery-attempt-concurrency=4", "gregor.kafka.dead-letter-concurrency=5")
@@ -179,13 +171,7 @@ class ConfigurationPropertiesTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "listener-concurrency",
-            "source-concurrency",
-            "retry-concurrency",
-            "delivery-attempt-concurrency",
-            "dead-letter-concurrency"
-    })
+    @ValueSource(strings = {"listener-concurrency", "source-concurrency", "retry-concurrency", "delivery-attempt-concurrency", "dead-letter-concurrency"})
     void rejectsFractionalKafkaConsumerCountsFromYaml(String countProperty) throws IOException {
         String propertyName = "gregor.kafka." + countProperty;
         ByteArrayResource yamlResource = new ByteArrayResource((propertyName + ": 1.5").getBytes(StandardCharsets.UTF_8));
@@ -266,10 +252,7 @@ class ConfigurationPropertiesTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "1ms, 1000000",
-            "PT0.0015S, 1500000"
-    })
+    @CsvSource({"1ms, 1000000", "PT0.0015S, 1500000"})
     void acceptsDeadLetterRetentionAtAndAboveOneMillisecond(String retention, long expectedNanoseconds) {
         this.applicationContextRunner
                 .withPropertyValues("gregor.kafka.topics.retry-retention=3600001ms", "gregor.kafka.topics.dead-letter-retention=" + retention)
