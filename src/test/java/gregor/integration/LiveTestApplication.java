@@ -1,6 +1,7 @@
 package gregor.integration;
 
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
 import gregor.Application;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.repository.CassandraStore;
@@ -24,6 +25,8 @@ import java.util.function.UnaryOperator;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class LiveTestApplication {
 
+    private static final String CASSANDRA_DRIVER_CONFIG = "cassandra-integration";
+
     static ConfigurableApplicationContext start(String retention) {
         return start(retention, Clock.systemUTC(), UnaryOperator.identity());
     }
@@ -33,7 +36,8 @@ final class LiveTestApplication {
                 "--camel.main.auto-startup=false",
                 "--camel.component.kafka.shutdown-timeout=1000",
                 "--gregor.kafka.listener-concurrency=1",
-                "--gregor.kafka.topics.dead-letter-retention=" + retention
+                "--gregor.kafka.topics.dead-letter-retention=" + retention,
+                "--spring.cassandra.config=classpath:" + CASSANDRA_DRIVER_CONFIG + ".conf"
         ));
         List<String> overrideArguments = List.of(overrides);
         if (overrideArguments.stream().noneMatch(argument -> Strings.CS.startsWith(argument, "--spring.kafka.admin.auto-create="))) {
@@ -71,6 +75,6 @@ final class LiveTestApplication {
             int contactPort = address.getPort() < 0 ? 9042 : address.getPort();
             contactAddresses.add(new InetSocketAddress(address.getHost(), contactPort));
         }
-        return CqlSession.builder().addContactPoints(contactAddresses).withLocalDatacenter("datacenter1").build();
+        return CqlSession.builder().addContactPoints(contactAddresses).withLocalDatacenter("datacenter1").withConfigLoader(DriverConfigLoader.fromClasspath(CASSANDRA_DRIVER_CONFIG)).build();
     }
 }

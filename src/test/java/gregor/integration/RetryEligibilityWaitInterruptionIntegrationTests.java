@@ -8,14 +8,15 @@ import gregor.route.WebhookRoute;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import org.apache.camel.CamelContext;
-import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.AdviceWith;
-import org.apache.camel.component.kafka.KafkaConstants;
+import org.apache.camel.spi.RouteController;
 import org.apache.camel.test.spring.junit5.CamelSpringBootTest;
 import org.apache.camel.test.spring.junit5.UseAdviceWith;
 import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.OffsetSpec;
-import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterAll;
@@ -36,7 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -50,19 +51,27 @@ import java.util.concurrent.atomic.AtomicReference;
 @CamelSpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"camel.main.auto-startup=false", "camel.component.kafka.max-poll-interval-ms=4500000"})
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = {
+                "camel.main.auto-startup=false",
+                "camel.component.kafka.max-poll-interval-ms=4500000",
+                // End idle polls promptly and bound forced shutdown while a record is waiting.
+                "camel.component.kafka.poll-timeout-ms=100",
+                "camel.component.kafka.shutdown-timeout=1000",
+                "spring.kafka.admin.auto-create=false"
+        }
+)
 class RetryEligibilityWaitInterruptionIntegrationTests {
 
     private static final Instant INITIAL_INSTANT = Instant.parse("2026-07-25T12:00:00Z");
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
-    private static final String RETRY_CONSUMER_URI = "kafka:" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC + "?groupId=" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC;
+    private static final String RETRY_ROUTE_ID = KafkaTestRecords.consumerRoute(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC);
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
 
     @Autowired
     private CamelContext camelContext;
-    @Autowired
-    private ProducerTemplate producerTemplate;
     @MockitoSpyBean
     private Clock clock;
 
@@ -79,6 +88,25 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
 
     @Test
     void interruptsAWaitThenRedeliversAndCommitsOnlyAfterRecoveredDelivery() throws Exception {
+        String topicPrefix = "gregor-it-retry-interruption-" + UUID.randomUUID();
+        String retryTopic = topicPrefix + "-retry";
+        String auditTopic = topicPrefix + "-audit";
+        List<String> topics = List.of(retryTopic, auditTopic);
+        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
+            adminClient.createTopics(topics.stream().map(topic -> new NewTopic(topic, 1, (short) 1)).toList()).all().get(15, TimeUnit.SECONDS);
+            try {
+                this.verifyRedelivery(adminClient, retryTopic, auditTopic);
+            } finally {
+                try {
+                    KafkaTestRecords.stopRetryConsumer(this.camelContext.getRouteController(), RETRY_ROUTE_ID);
+                } finally {
+                    adminClient.deleteTopics(topics).all().get(15, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
+    private void verifyRedelivery(AdminClient adminClient, String retryTopic, String auditTopic) throws Exception {
         AtomicReference<Instant> currentInstantReference = new AtomicReference<>(INITIAL_INSTANT);
         Mockito.when(this.clock.instant()).thenAnswer(_ -> currentInstantReference.get());
         Mockito.when(this.clock.getZone()).thenReturn(ZoneOffset.UTC);
@@ -94,66 +122,46 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
                     }
                 })
         );
+        AdviceWith.adviceWith(this.camelContext, RETRY_ROUTE_ID, routeBuilder -> routeBuilder.replaceFromWith(KafkaTestRecords.consumerRoute(retryTopic)));
+        AdviceWith.adviceWith(
+                this.camelContext,
+                WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT,
+                routeBuilder -> routeBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to("kafka:" + auditTopic)
+        );
         this.camelContext.start();
-        this.camelContext.getRouteController().startRoute(WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT);
-        this.camelContext.getRouteController().startRoute(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT);
-        this.camelContext.getRouteController().startRoute(WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT);
-        this.camelContext.getRouteController().startRoute(RETRY_CONSUMER_URI);
+        RouteController routeController = this.camelContext.getRouteController();
+        routeController.startRoute(WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT);
+        routeController.startRoute(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT);
+        routeController.startRoute(WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT);
+        routeController.startRoute(RETRY_ROUTE_ID);
         TEST_RECEIVER.blockResponse(eventId);
 
         Instant nextEligibleAt = INITIAL_INSTANT.plusSeconds(4_200);
         ByteBuffer payload = ByteBuffer.wrap("{\"interrupted\":true}".getBytes(StandardCharsets.UTF_8));
         WebhookEvent webhookEvent = new WebhookEvent(eventId, "interrupted-eligibility.test", TENANT_ID, ENDPOINT_ID, INITIAL_INSTANT, payload, 1, nextEligibleAt, 1, 2, 0, null);
-        this.producerTemplate.sendBodyAndHeaders("kafka:" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, webhookEvent, Map.of(KafkaConstants.KEY, ENDPOINT_ID, KafkaConstants.PARTITION_KEY, 0));
-        TopicPartition topicPartition = new TopicPartition(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, 0);
-        long expectedOffset = this.endOffset(topicPartition);
+        RecordMetadata recordMetadata;
+        try (KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()) {
+            recordMetadata = kafkaProducer.send(new ProducerRecord<>(retryTopic, ENDPOINT_ID, webhookEvent)).get(15, TimeUnit.SECONDS);
+        }
+        TopicPartition topicPartition = new TopicPartition(retryTopic, recordMetadata.partition());
+        long recordOffset = recordMetadata.offset();
 
         Assertions.assertThat(eligibilityStartedCountDownLatch.await(15, TimeUnit.SECONDS)).isTrue();
         Assertions.assertThat(TEST_RECEIVER.count(eventId)).isZero();
-        this.assertOffsetUncommitted(topicPartition, expectedOffset);
-        boolean stopped = this.camelContext.getRouteController().stopRoute(RETRY_CONSUMER_URI, 1, TimeUnit.SECONDS, false);
-        Assertions.assertThat(stopped).isTrue();
-        Assertions.assertThat(this.camelContext.getRouteController().getRouteStatus(RETRY_CONSUMER_URI).isStopped()).isTrue();
+        Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, retryTopic, topicPartition)).isLessThanOrEqualTo(recordOffset);
+        KafkaTestRecords.stopRetryConsumer(routeController, RETRY_ROUTE_ID);
+        Assertions.assertThat(routeController.getRouteStatus(RETRY_ROUTE_ID).isStopped()).isTrue();
 
         currentInstantReference.set(nextEligibleAt);
-        this.camelContext.getRouteController().startRoute(RETRY_CONSUMER_URI);
+        routeController.startRoute(RETRY_ROUTE_ID);
         try {
             TEST_RECEIVER.awaitBlockedResponse();
-            this.assertOffsetUncommitted(topicPartition, expectedOffset);
+            Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, retryTopic, topicPartition)).isLessThanOrEqualTo(recordOffset);
         } finally {
             TEST_RECEIVER.releaseResponses();
         }
-        this.awaitCommittedOffset(topicPartition, expectedOffset);
+        KafkaTestRecords.awaitCommit(adminClient, topicPartition, recordOffset);
         Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
-    }
-
-    private long endOffset(TopicPartition topicPartition) throws Exception {
-        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
-            return adminClient.listOffsets(Map.of(topicPartition, OffsetSpec.latest())).partitionResult(topicPartition).get(5, TimeUnit.SECONDS).offset();
-        }
-    }
-
-    private void assertOffsetUncommitted(TopicPartition topicPartition, long expectedOffset) throws Exception {
-        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
-            Map<TopicPartition, OffsetAndMetadata> offsets = adminClient.listConsumerGroupOffsets(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
-            OffsetAndMetadata committedOffsetAndMetadata = offsets.get(topicPartition);
-            Assertions.assertThat(Objects.isNull(committedOffsetAndMetadata) || committedOffsetAndMetadata.offset() < expectedOffset).isTrue();
-        }
-    }
-
-    private void awaitCommittedOffset(TopicPartition topicPartition, long expectedOffset) throws Exception {
-        try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
-            Instant deadline = Instant.now().plusSeconds(15);
-            while (Instant.now().isBefore(deadline)) {
-                Map<TopicPartition, OffsetAndMetadata> offsets = adminClient.listConsumerGroupOffsets(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
-                OffsetAndMetadata committedOffsetAndMetadata = offsets.get(topicPartition);
-                if (Objects.nonNull(committedOffsetAndMetadata) && committedOffsetAndMetadata.offset() >= expectedOffset) {
-                    return;
-                }
-                Thread.sleep(50L);
-            }
-        }
-        Assertions.fail("Retry offset was not committed after recovered delivery");
     }
 
     private record CapturedRequest(String webhookId) {}
