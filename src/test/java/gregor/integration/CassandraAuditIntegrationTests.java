@@ -9,8 +9,10 @@ import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeFixtures;
+import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.properties.CassandraStoreProperties;
+import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
@@ -47,15 +49,14 @@ class CassandraAuditIntegrationTests {
         UUID eventId = UUID.randomUUID();
         UUID attemptId = UUID.randomUUID();
         UUID otherAttemptId = UUID.randomUUID();
-        UUID otherTenantId = UUID.randomUUID();
-        UUID otherEndpointId = UUID.randomUUID();
+
         DeliveryAttempt first = DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, "{\"type\":\"TIMEOUT\"}");
         DeliveryAttempt second = DeliveryAttempt
                 .newBuilder()
                 .setAttemptId(otherAttemptId.toString())
                 .setEventId(eventId.toString())
-                .setTenantId(otherTenantId.toString())
-                .setEndpointId(otherEndpointId.toString())
+                .setTenantId(WebhookEnvelopeFixtures.TENANT_ID)
+                .setEndpointId(WebhookEnvelopeFixtures.ENDPOINT_ID)
                 .setEventType("other.event")
                 .setAttemptNumber(3)
                 .setOutcome(DeliveryOutcome.PERMANENT_FAILURE)
@@ -64,7 +65,7 @@ class CassandraAuditIntegrationTests {
                 .setAttemptedAt(Instant.parse("2026-01-01T12:00:01.234Z"))
                 .setDetails(ByteBuffer.wrap(new byte[]{0x7b, 0x7d}))
                 .setRetryCount(3)
-                .setReplayCount(0)
+                .setReplayCount(1)
                 .setDeadLettered(false)
                 .build();
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
@@ -87,12 +88,13 @@ class CassandraAuditIntegrationTests {
                         .containsEntry("details", Map.of("type", "TIMEOUT"))
                         .containsEntry("retry_count", 2)
                         .containsEntry("replay_count", 1)
+                        .containsEntry("generation_start_attempt_count", 2)
                         .containsEntry("dead_lettered", true);
             } else {
                 Assertions.assertThat(retained)
                         .containsEntry("attempt_id", otherAttemptId)
-                        .containsEntry("tenant_id", otherTenantId)
-                        .containsEntry("endpoint_id", otherEndpointId)
+                        .containsEntry("tenant_id", CassandraTestRows.TENANT_ID)
+                        .containsEntry("endpoint_id", CassandraTestRows.ENDPOINT_ID)
                         .containsEntry("event_type", "other.event")
                         .containsEntry("outcome", "PERMANENT_FAILURE")
                         .containsEntry("http_status", 400)
@@ -100,23 +102,95 @@ class CassandraAuditIntegrationTests {
                         .containsEntry("attempted_at", Instant.parse("2026-01-01T12:00:01.234Z"))
                         .containsEntry("details", Map.of())
                         .containsEntry("retry_count", 3)
-                        .containsEntry("replay_count", 0)
+                        .containsEntry("replay_count", 1)
+                        .containsEntry("generation_start_attempt_count", 0)
                         .containsEntry("dead_lettered", false);
             }
             for (DeliveryAttempt redelivery : List.of(first, second)) {
                 service.persist(redelivery);
                 Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "*")).containsExactly(retained);
             }
-            Row row = cassandraTestRows.query("SELECT TTL(attempt_id) AS ttl FROM " + cassandraTestRows.table("delivery_attempt") + " WHERE event_id = ? AND attempt_number = 3", eventId).getFirst();
+            Row row = cassandraTestRows.query(
+                    "SELECT TTL(attempt_id) AS ttl FROM " + cassandraTestRows.table("delivery_attempt") + " WHERE event_id = ? AND replay_count = 1 AND attempt_number = 3" + CassandraTestRows.FIXTURE_ATTEMPT_KEYS,
+                    eventId
+            ).getFirst();
             Assertions.assertThat(row.isNull("ttl")).isTrue();
 
             service.persist(DeliveryAttempt.newBuilder(first).setAttemptNumber(4).build());
             Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "attempt_number")).containsExactly(Map.of("attempt_number", 3), Map.of("attempt_number", 4));
             Assertions.assertThat(columnTypes(applicationContext, "delivery_attempt"))
-                    .containsOnlyKeys("attempt_id", "event_id", "tenant_id", "endpoint_id", "event_type", "attempt_number", "outcome", "http_status", "latency_ms", "attempted_at", "details", "retry_count", "replay_count", "dead_lettered")
+                    .containsOnlyKeys(
+                            "attempt_id",
+                            "event_id",
+                            "tenant_id",
+                            "endpoint_id",
+                            "event_type",
+                            "attempt_number",
+                            "outcome",
+                            "http_status",
+                            "latency_ms",
+                            "attempted_at",
+                            "details",
+                            "retry_count",
+                            "replay_count",
+                            "dead_lettered",
+                            "generation_start_attempt_count"
+                    )
                     .containsEntry("attempt_id", "uuid")
                     .containsEntry("attempted_at", "timestamp")
                     .containsEntry("details", "frozen<map<text, text>>");
+        }
+    }
+
+    @Test
+    void isolatesAttemptsAndOccurrencesByTenantEndpointAndGeneration() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        UUID otherTenantId = UUID.randomUUID();
+        UUID otherEndpointId = UUID.randomUUID();
+        DeliveryKey firstKey = CassandraTestRows.deliveryKey(eventId);
+        DeliveryKey otherTenantKey = new DeliveryKey(otherTenantId, eventId, firstKey.endpointId());
+        DeliveryKey otherEndpointKey = new DeliveryKey(firstKey.tenantId(), eventId, otherEndpointId);
+        List<DeliveryKey> keys = List.of(firstKey, otherTenantKey, otherEndpointKey, firstKey);
+        ReplayTestStore replayTestStore = new ReplayTestStore();
+        try (replayTestStore; LiveReplayApplication application = new LiveReplayApplication("30d", Clock.systemUTC(), bean -> bean, replayTestStore.option())) {
+            int writerSchemaId = DeadLetterTestRecords.registerCurrent();
+            Instant recordTime = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+            List<UUID> occurrenceIds = new java.util.ArrayList<>();
+            for (int fixture = 0; fixture < keys.size(); fixture++) {
+                DeliveryKey deliveryKey = keys.get(fixture);
+                int generation = fixture == 3 ? 2 : 1;
+                UUID attemptId = UUID.randomUUID();
+                DeliveryAttempt candidate = DeliveryAttempt
+                        .newBuilder(DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, "{}"))
+                        .setTenantId(deliveryKey.tenantId().toString())
+                        .setEndpointId(deliveryKey.endpointId().toString())
+                        .setReplayCount(generation)
+                        .build();
+                DeliveryAttemptPersistenceService persistenceService = application.get(DeliveryAttemptPersistenceService.class);
+                persistenceService.persist(candidate);
+                persistenceService.persist(DeliveryAttempt.newBuilder(candidate).setAttemptId(UUID.randomUUID().toString()).setHttpStatus(502).build());
+                Assertions.assertThat(application.rows().attempts(deliveryKey, "attempt_id, replay_count, attempt_number"))
+                        .filteredOn(row -> Objects.equals(row.get("replay_count"), generation))
+                        .containsExactly(Map.of("attempt_id", attemptId, "replay_count", generation, "attempt_number", 3));
+
+                WebhookEvent webhookEvent = WebhookEvent
+                        .newBuilder(WebhookEnvelopeFixtures.currentEvent(eventId.toString(), generation, null))
+                        .setTenantId(deliveryKey.tenantId().toString())
+                        .setEndpointId(deliveryKey.endpointId().toString())
+                        .build();
+                DeadLetterOccurrence occurrence = ReplayTestStore.persist(application, webhookEvent, recordTime, writerSchemaId);
+                occurrenceIds.add(occurrence.occurrenceId());
+                Assertions.assertThat(occurrence.deliveryKey()).isEqualTo(deliveryKey);
+                Assertions.assertThat(occurrence.replayCount()).isEqualTo(generation);
+                DeadLetterOccurrenceRepository repository = application.get(DeadLetterOccurrenceRepository.class);
+                Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
+                Assertions.assertThat(repository.findLatestByDeliveryKey(deliveryKey)).contains(occurrence);
+            }
+            Assertions.assertThat(occurrenceIds).doesNotHaveDuplicates();
+            DeadLetterOccurrenceRepository repository = application.get(DeadLetterOccurrenceRepository.class);
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(firstKey, 1)).contains(repository.findById(occurrenceIds.getFirst()).orElseThrow());
+            Assertions.assertThat(repository.findLatestByDeliveryKey(otherTenantKey)).contains(repository.findById(occurrenceIds.get(1)).orElseThrow());
+            Assertions.assertThat(repository.findLatestByDeliveryKey(otherEndpointKey)).contains(repository.findById(occurrenceIds.get(2)).orElseThrow());
         }
     }
 
@@ -156,11 +230,11 @@ class CassandraAuditIntegrationTests {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             overlap(() -> service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli()), () -> service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli()));
 
-            DeadLetterOccurrence retained = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            DeadLetterOccurrence retained = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
             Assertions.assertThat(retained.occurrenceId()).isNotEqualTo(eventId);
-            Assertions.assertThat(retained.eventId()).isEqualTo(eventId);
+            Assertions.assertThat(retained.deliveryKey().eventId()).isEqualTo(eventId);
             Assertions.assertThat(retained.replayCount()).isZero();
-            Assertions.assertThat(retained.replayAccepted()).isFalse();
+            Assertions.assertThat(retained.replayCountersValid()).isTrue();
             if (Objects.equals(retained.deadLetteredAt(), firstTime)) {
                 Assertions.assertThat(retained.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(firstWriterSchemaId, firstDatumBytes));
                 Assertions.assertThat(retained.expiresAt()).isEqualTo(firstTime.plusSeconds(2_592_000));
@@ -170,16 +244,16 @@ class CassandraAuditIntegrationTests {
                 Assertions.assertThat(retained.expiresAt()).isEqualTo(secondTime.plusSeconds(2_592_000));
             }
             service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli());
-            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).contains(retained);
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).contains(retained);
             service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli());
-            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).contains(retained);
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).contains(retained);
             Assertions.assertThat(repository.findById(retained.occurrenceId())).contains(retained);
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).hasSize(1);
             Assertions.assertThat(candidateIds).contains(retained.occurrenceId());
             UUID losingId = candidateIds.stream().filter(candidateId -> !Objects.equals(candidateId, retained.occurrenceId())).findFirst().orElseThrow();
             Assertions.assertThat(cassandraTestRows.locatorRows(losingId)).isEmpty();
             Assertions.assertThat(cassandraTestRows.locatorRows(retained.occurrenceId())).singleElement().satisfies(row -> {
-                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getUuid("target_event_id")).isEqualTo(eventId);
                 Assertions.assertThat(row.getInt("target_replay_count")).isZero();
             });
             Assertions.assertThat(columnTypes(applicationContext, "dead_letter_occurrence")).containsOnlyKeys(
@@ -188,14 +262,24 @@ class CassandraAuditIntegrationTests {
                     "row_id",
                     "replay_count",
                     "occurrence_id",
-                    "event_id",
+                    "key_tenant_id",
+                    "key_endpoint_id",
+                    "target_tenant_id",
+                    "target_event_id",
+                    "target_endpoint_id",
                     "target_replay_count",
                     "writer_schema_id",
                     "datum_bytes",
                     "dead_lettered_at",
                     "expires_epoch_second",
                     "expires_nano",
-                    "replay_accepted"
+                    "delivery_attempt_count",
+                    "replay_datum_size",
+                    "replay_counters_valid",
+                    "replay_command_id",
+                    "command_replay_count",
+                    "pending_state",
+                    "published_at"
             );
         }
     }
@@ -208,19 +292,14 @@ class CassandraAuditIntegrationTests {
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
             applicationContext.getBean(DeadLetterOccurrenceService.class).persistKafkaRecord(valueBytes, Instant.now().toEpochMilli());
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            DeadLetterOccurrence occurrence = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
             UUID staleId = new DeadLetterOccurrenceIds().create(eventId);
             Assertions.assertThat(staleId).isNotEqualTo(occurrence.occurrenceId());
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            cassandraTestRows.query(
-                    "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, 0) USING TTL 60",
-                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                    staleId,
-                    eventId
-            );
+            cassandraTestRows.insertLocator(staleId, eventId, 0, 60);
 
             Assertions.assertThat(cassandraTestRows.locatorRows(staleId)).singleElement().satisfies(row -> {
-                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getUuid("target_event_id")).isEqualTo(eventId);
                 Assertions.assertThat(row.getInt("target_replay_count")).isZero();
             });
             Assertions.assertThat(repository.findById(staleId)).isEmpty();
@@ -237,26 +316,25 @@ class CassandraAuditIntegrationTests {
             Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
-            String insert = "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, ?) USING TTL 60";
-            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, 0);
+            cassandraTestRows.insertLocator(occurrenceId, eventId, 0, 60);
 
             Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
-            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).isEmpty();
-            Assertions.assertThat(repository.findFirstByEventIdOrderByReplayCountDesc(eventId)).isEmpty();
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).isEmpty();
+            Assertions.assertThat(repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId))).isEmpty();
 
             UUID foreignEventId = UUID.randomUUID();
             while (DeadLetterOccurrenceIds.bucketForEvent(foreignEventId) == bucket) {
                 foreignEventId = UUID.randomUUID();
             }
-            cassandraTestRows.query(insert, bucket, occurrenceId, foreignEventId, 0);
+            cassandraTestRows.insertLocator(occurrenceId, foreignEventId, 0, 60);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
-            cassandraTestRows.query(insert, bucket, occurrenceId, occurrenceId, 0);
+            cassandraTestRows.insertLocator(occurrenceId, occurrenceId, 0, 60);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
-            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, -1);
+            cassandraTestRows.insertLocator(occurrenceId, eventId, -1, 60);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
-            cassandraTestRows.query(insert, bucket, occurrenceId, eventId, null);
+            cassandraTestRows.insertLocator(occurrenceId, eventId, null, 60);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
-            cassandraTestRows.query(insert, bucket, occurrenceId, null, 0);
+            cassandraTestRows.insertLocator(occurrenceId, null, 0, 60);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
         }
     }
@@ -283,8 +361,8 @@ class CassandraAuditIntegrationTests {
             UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             assertSafeLookupFailure(() -> repository.findById(occurrenceId));
-            assertSafeLookupFailure(() -> repository.findByEventIdAndReplayCount(eventId, 0));
-            assertSafeLookupFailure(() -> repository.findFirstByEventIdOrderByReplayCountDesc(eventId));
+            assertSafeLookupFailure(() -> repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0));
+            assertSafeLookupFailure(() -> repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId)));
         }
     }
 
@@ -304,27 +382,22 @@ class CassandraAuditIntegrationTests {
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
             applicationContext.getBean(DeadLetterOccurrenceService.class).persistKafkaRecord(WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), Instant.now().toEpochMilli());
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+            DeadLetterOccurrence occurrence = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             UUID staleId = new DeadLetterOccurrenceIds().create(eventId);
             int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
-            cassandraTestRows.query(
-                    "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, replay_count, event_id, target_replay_count) VALUES (?, 1, ?, -1, ?, 0) USING TTL 60",
-                    bucket,
-                    staleId,
-                    eventId
-            );
+            cassandraTestRows.insertLocator(staleId, eventId, 0, 60);
             Assertions.assertThat(repository.findById(staleId)).isEmpty();
             cassandraTestRows.query(
-                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 60 SET " + mutation + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0",
+                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 60 SET " + mutation + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
                     bucket,
                     eventId
             );
 
             assertSafeLookupFailure(() -> repository.findById(staleId));
             assertSafeLookupFailure(() -> repository.findById(occurrence.occurrenceId()));
-            assertSafeLookupFailure(() -> repository.findByEventIdAndReplayCount(eventId, 0));
-            assertSafeLookupFailure(() -> repository.findFirstByEventIdOrderByReplayCountDesc(eventId));
+            assertSafeLookupFailure(() -> repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0));
+            assertSafeLookupFailure(() -> repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId)));
         }
     }
 

@@ -1,5 +1,6 @@
 package gregor.repository;
 
+import gregor.dto.DeliveryKey;
 import gregor.entity.DeadLetterOccurrence;
 
 import java.util.Optional;
@@ -9,7 +10,7 @@ public interface DeadLetterOccurrenceOperations extends FirstWriteMethods<DeadLe
 
     Optional<DeadLetterOccurrence> findById(UUID occurrenceId);
 
-    Optional<DeadLetterOccurrence> findByEventIdAndReplayCount(UUID eventId, int replayCount);
+    Optional<DeadLetterOccurrence> findByDeliveryKeyAndReplayCount(DeliveryKey deliveryKey, int replayCount);
 
-    Optional<DeadLetterOccurrence> findFirstByEventIdOrderByReplayCountDesc(UUID eventId);
+    Optional<DeadLetterOccurrence> findLatestByDeliveryKey(DeliveryKey deliveryKey);
 }

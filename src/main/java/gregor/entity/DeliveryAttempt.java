@@ -17,8 +17,6 @@ import java.util.UUID;
 public record DeliveryAttempt(
         @PrimaryKey DeliveryAttemptKey deliveryAttemptKey,
         @Column("attempt_id") UUID attemptId,
-        @Column("tenant_id") UUID tenantId,
-        @Column("endpoint_id") UUID endpointId,
         @Column("event_type") String eventType,
         @Column("outcome") DeliveryOutcome outcome,
         @Column("http_status") @Nullable Integer httpStatus,
@@ -26,7 +24,7 @@ public record DeliveryAttempt(
         @Column("attempted_at") Instant attemptedAt,
         @Column("details") @Frozen @Nullable Map<String, String> details,
         @Column("retry_count") int retryCount,
-        @Column("replay_count") int replayCount,
+        @Column("generation_start_attempt_count") int generationStartAttemptCount,
         @Column("dead_lettered") boolean deadLettered
 ) {
 
@@ -37,27 +35,20 @@ public record DeliveryAttempt(
         }
     }
 
-    public DeliveryAttempt(
-            UUID attemptId,
-            UUID eventId,
-            UUID tenantId,
-            UUID endpointId,
-            String eventType,
-            int attemptNumber,
-            DeliveryOutcome outcome,
-            @Nullable Integer httpStatus,
-            long latencyMs,
-            Instant attemptedAt,
-            @Nullable Map<String, String> details,
-            int retryCount,
-            int replayCount,
-            boolean deadLettered
-    ) {
-        this(new DeliveryAttemptKey(eventId, attemptNumber), attemptId, tenantId, endpointId, eventType, outcome, httpStatus, latencyMs, attemptedAt, details, retryCount, replayCount, deadLettered);
+    public UUID tenantId() {
+        return this.deliveryAttemptKey.tenantId();
     }
 
     public UUID eventId() {
         return this.deliveryAttemptKey.eventId();
+    }
+
+    public UUID endpointId() {
+        return this.deliveryAttemptKey.endpointId();
+    }
+
+    public int replayCount() {
+        return this.deliveryAttemptKey.replayCount();
     }
 
     public int attemptNumber() {

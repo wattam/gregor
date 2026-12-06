@@ -3,6 +3,7 @@ package gregor.service;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
+import gregor.component.WebhookEventPublisher;
 import gregor.config.WebhookPropertiesFixtures;
 import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.WebhookProperties;
@@ -15,10 +16,12 @@ import gregor.exception.EligibilityWaitInterruptedException;
 import gregor.exception.EventPublicationException;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
+import org.apache.kafka.common.errors.InterruptException;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -49,7 +52,7 @@ class WebhookServiceTests {
                 new ObjectMapper(),
                 WebhookPropertiesFixtures.create(),
                 KAFKA_CONSUMER_PROPERTIES,
-                Mockito.mock(ProducerTemplate.class),
+                new WebhookEventPublisher(Mockito.mock(ProducerTemplate.class)),
                 Clock.systemUTC()
         );
         WebhookEvent webhookEvent = event(2, 1, 3);
@@ -99,6 +102,25 @@ class WebhookServiceTests {
     }
 
     @Test
+    void writesValidAuditJsonWhenTransportDetailsExceedTheByteBudget() {
+        WebhookService webhookService = service(new ObjectMapper());
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
+                DeliveryOutcome.RETRYABLE_FAILURE,
+                null,
+                1L,
+                Instant.EPOCH,
+                Instant.EPOCH,
+                Map.of("type", "CONNECTION_FAILURE", "exceptionClass", "X".repeat(256), "message", RestComponent.CONNECTION_FAILURE_MESSAGE)
+        );
+
+        DeliveryAttempt deliveryAttempt = webhookService.createAttempt(new WebhookRouteMessage(event(1), deliveryAttemptResult));
+
+        Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(gregor.avro.DeliveryOutcome.RETRYABLE_FAILURE);
+        Assertions.assertThat(deliveryAttempt.getHttpStatus()).isNull();
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(ByteBuffer.wrap(new byte[]{'{', '}'}));
+    }
+
+    @Test
     void mapsEveryOutcomeWithUniqueAttemptIdsAndNullableHttpStatus() {
         WebhookService webhookService = service(new ObjectMapper());
         WebhookEvent webhookEvent = event();
@@ -143,7 +165,7 @@ class WebhookServiceTests {
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenReturn(Instant.parse("2026-07-10T12:00:10Z"));
-        WebhookService webhookService = new WebhookService(restComponent, new ObjectMapper(), WebhookPropertiesFixtures.create(4), KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
+        WebhookService webhookService = new WebhookService(restComponent, new ObjectMapper(), WebhookPropertiesFixtures.create(4), KAFKA_CONSUMER_PROPERTIES, new WebhookEventPublisher(producerTemplate), clock);
         Instant previousEligibility = Instant.parse("2026-07-10T11:55:00Z");
         byte[] payloadBytes = {0, -1, 10, 32};
         WebhookEvent inputWebhookEvent = WebhookEvent.newBuilder(webhookEvent(2, retryCount, 5, previousEligibility)).setPayload(ByteBuffer.wrap(payloadBytes)).build();
@@ -235,7 +257,7 @@ class WebhookServiceTests {
         Mockito.when(restComponent.sendWebhook(Mockito.any())).thenReturn(retryableResult());
         ObjectMapper objectMapper = new ObjectMapper();
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
-        WebhookService webhookService = new WebhookService(restComponent, objectMapper, WebhookPropertiesFixtures.create(maximum), KAFKA_CONSUMER_PROPERTIES, producerTemplate, Clock.systemUTC());
+        WebhookService webhookService = new WebhookService(restComponent, objectMapper, WebhookPropertiesFixtures.create(maximum), KAFKA_CONSUMER_PROPERTIES, new WebhookEventPublisher(producerTemplate), Clock.systemUTC());
         webhookService.ingestEvent(new EventIngestRequest("order.created", objectMapper.createObjectNode()));
         ArgumentCaptor<WebhookEvent> ingestedWebhookEventCaptor = ArgumentCaptor.forClass(WebhookEvent.class);
         Mockito.verify(producerTemplate).sendBodyAndHeader(Mockito.anyString(), ingestedWebhookEventCaptor.capture(), Mockito.anyString(), Mockito.any());
@@ -293,6 +315,26 @@ class WebhookServiceTests {
 
             Assertions.assertThat(webhookService.hasImpossibleDeliveryState(webhookRouteMessage)).isEqualTo(testCase.getValue());
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "4, 4, 1, false",
+            "7, 4, 1, false",
+            "8, 4, 1, true",
+            "4, 4, 0, true",
+            "2, -1, 1, true",
+            "2, 3, 1, true",
+            "2147483646, 2147483646, 2, false",
+            "2147483647, 2147483646, 2, true"
+    })
+    void appliesTheSameGenerationBudgetToDeliveryAndRetries(int attempts, int generationStart, int generation, boolean exhaustedOrInvalid) {
+        WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(4));
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(event(attempts, 0, generation)).setGenerationStartAttemptCount(generationStart).build();
+        WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(webhookEvent, retryableResult());
+
+        Assertions.assertThat(webhookService.hasImpossibleDeliveryState(webhookRouteMessage)).isEqualTo(exhaustedOrInvalid);
+        Assertions.assertThat(webhookService.planRetry(webhookRouteMessage).isEmpty()).isEqualTo(exhaustedOrInvalid);
     }
 
     @Test
@@ -361,15 +403,23 @@ class WebhookServiceTests {
         ArgumentCaptor<WebhookEvent> webhookEventCaptor = ArgumentCaptor.forClass(WebhookEvent.class);
         Mockito.verify(producerTemplate).sendBodyAndHeader(Mockito.anyString(), webhookEventCaptor.capture(), Mockito.anyString(), Mockito.any());
         Assertions.assertThat(webhookEventCaptor.getValue().getCreatedAt()).isEqualTo(createdAt);
+        Assertions.assertThat(webhookEventCaptor.getValue().getGenerationStartAttemptCount()).isZero();
+        Assertions.assertThat(webhookEventCaptor.getValue().getReplayCommandId()).isNull();
     }
 
-    @Test
-    void restoresInterruptionAndWrapsInterruptedPublication() {
+    @ParameterizedTest
+    @ValueSource(booleans = {
+            false,
+            true
+    })
+    void restoresInterruptionAndWrapsInterruptedPublication(boolean kafkaInterrupt) {
         ProducerTemplate producerTemplate = Mockito.mock(ProducerTemplate.class);
         ObjectMapper objectMapper = new ObjectMapper();
         WebhookService webhookService = webhookService(objectMapper, WebhookPropertiesFixtures.create(), producerTemplate, Clock.systemUTC());
         EventIngestRequest eventIngestRequest = new EventIngestRequest("order.created", objectMapper.createObjectNode());
-        Mockito.doThrow(new RuntimeException(new InterruptedException())).when(producerTemplate).sendBodyAndHeader(Mockito.anyString(), Mockito.any(), Mockito.anyString(), Mockito.any());
+        Throwable interruption = kafkaInterrupt ? new InterruptException("Kafka send interrupted") : new InterruptedException("Kafka send interrupted");
+        Thread.interrupted();
+        Mockito.doThrow(new RuntimeException(interruption)).when(producerTemplate).sendBodyAndHeader(Mockito.anyString(), Mockito.any(), Mockito.anyString(), Mockito.any());
 
         try {
             Assertions.assertThatThrownBy(() -> webhookService.ingestEvent(eventIngestRequest)).isInstanceOf(EventPublicationException.class);
@@ -408,7 +458,7 @@ class WebhookServiceTests {
     }
 
     private static WebhookService webhookService(ObjectMapper objectMapper, WebhookProperties webhookProperties, ProducerTemplate producerTemplate, Clock clock) {
-        return new WebhookService(Mockito.mock(RestComponent.class), objectMapper, webhookProperties, KAFKA_CONSUMER_PROPERTIES, producerTemplate, clock);
+        return new WebhookService(Mockito.mock(RestComponent.class), objectMapper, webhookProperties, KAFKA_CONSUMER_PROPERTIES, new WebhookEventPublisher(producerTemplate), clock);
     }
 
     private static WebhookEvent event() {
@@ -434,7 +484,9 @@ class WebhookServiceTests {
                 retryCount,
                 nextEligibleAt,
                 deliveryAttemptCount,
-                replayCount
+                replayCount,
+                0,
+                null
         );
     }
 

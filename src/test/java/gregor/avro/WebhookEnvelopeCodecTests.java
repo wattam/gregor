@@ -134,18 +134,18 @@ class WebhookEnvelopeCodecTests {
     void projectsLargeZeroWidthWriterArrayInEitherBlockLayout(String blockHex) throws IOException {
         String currentSchemaJson = WebhookEvent.getClassSchema().toString();
         Schema writerSchema = SchemaParser.parseSingle(currentSchemaJson.replace(
-                "{\"name\":\"replayCount\"",
+                "{\"name\":\"replayCommandId\"",
                 """
-                {"name":"writerItems","type":{"type":"array","items":"null"}},{"name":"replayCount"
+                {"name":"writerItems","type":{"type":"array","items":"null"}},{"name":"replayCommandId"
                 """.stripTrailing()
         ));
         byte[] currentDatumBytes = WebhookEnvelopeFixtures.currentDatumWith();
-        // Insert one block of 2^31 nulls before the final single-byte replay count.
+        // Insert one block of 2^31 nulls before the final single-byte null command ID.
         byte[] blockBytes = HexFormat.of().parseHex(blockHex);
         byte[] datumBytes = Arrays.copyOf(currentDatumBytes, currentDatumBytes.length + blockBytes.length);
-        int replayCountOffset = currentDatumBytes.length - 1;
-        System.arraycopy(blockBytes, 0, datumBytes, replayCountOffset, blockBytes.length);
-        datumBytes[datumBytes.length - 1] = currentDatumBytes[replayCountOffset];
+        int replayCommandIdOffset = currentDatumBytes.length - 1;
+        System.arraycopy(blockBytes, 0, datumBytes, replayCommandIdOffset, blockBytes.length);
+        datumBytes[datumBytes.length - 1] = currentDatumBytes[replayCommandIdOffset];
 
         this.assertDecodesCurrentEvent(writerSchema, datumBytes);
     }

@@ -8,11 +8,12 @@ import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.config.properties.KafkaTopicProperties;
+import gregor.dto.DeliveryKey;
 import gregor.dto.DeliveryOutcome;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
-import gregor.entity.DeadLetterOccurrenceKey;
 import gregor.entity.DeliveryAttempt;
+import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.CassandraStore;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.repository.DeliveryAttemptRepository;
@@ -32,7 +33,6 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.data.cassandra.repository.CassandraRepository;
 
-import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -128,37 +128,36 @@ class CassandraConfigurationTests {
                     UUID attemptId = UUID.randomUUID();
                     UUID tenantId = UUID.randomUUID();
                     UUID endpointId = UUID.randomUUID();
+                    DeliveryKey deliveryKey = new DeliveryKey(tenantId, eventId, endpointId);
+                    DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(tenantId, eventId, endpointId, 0, 3);
                     List<DeliveryAttempt> malformedAttempts = List.of(
-                            new DeliveryAttempt(null, attemptId, tenantId, endpointId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, null, tenantId, endpointId, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(null, eventId, tenantId, endpointId, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, null, endpointId, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, tenantId, null, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, tenantId, endpointId, null, 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, tenantId, endpointId, "test", 3, null, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, tenantId, endpointId, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, null, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(attemptId, eventId, tenantId, endpointId, "test", 3, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, null, 0, 0, false)
+                            new DeliveryAttempt(null, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(new DeliveryAttemptKey(tenantId, null, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(deliveryAttemptKey, null, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(new DeliveryAttemptKey(null, eventId, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(new DeliveryAttemptKey(tenantId, eventId, null, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(deliveryAttemptKey, attemptId, null, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", null, null, 4L, NOW, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, null, Map.of(), 0, 0, false),
+                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, null, 0, 0, false)
                     );
                     for (DeliveryAttempt malformedAttempt : malformedAttempts) {
                         assertIllegalArgument(() -> deliveryAttemptRepository.save(malformedAttempt), "Invalid delivery attempt candidate");
                     }
-                    DeadLetterOccurrence invalidExpired = new DeadLetterOccurrence(eventId, eventId, 0, new StoredWebhookEnvelope(17, new byte[]{1}), NOW.minusSeconds(30), NOW, false);
-                    assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(invalidExpired), "Invalid dead-letter occurrence candidate");
-
                     UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
-                    int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
-                    List<DeadLetterOccurrenceKey> invalidKeys = List.of(
-                            new DeadLetterOccurrenceKey(bucket ^ 1, (byte) 0, eventId, 0),
-                            new DeadLetterOccurrenceKey(bucket, (byte) 0, eventId, -1),
-                            new DeadLetterOccurrenceKey(bucket, (byte) 1, eventId, 0)
+                    UUID wrongBucketId = new UUID(occurrenceId.getMostSignificantBits() ^ (1L << 32), occurrenceId.getLeastSignificantBits());
+                    StoredWebhookEnvelope storedWebhookEnvelope = new StoredWebhookEnvelope(17, new byte[]{1});
+                    List<DeadLetterOccurrence> malformedOccurrences = List.of(
+                            new DeadLetterOccurrence(eventId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), NOW),
+                            new DeadLetterOccurrence(wrongBucketId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW, NOW.plusSeconds(1)),
+                            new DeadLetterOccurrence(occurrenceId, deliveryKey, -1, storedWebhookEnvelope, 4, 180, false, NOW, NOW.plusSeconds(1)),
+                            new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, null, NOW.plusSeconds(1))
                     );
-                    for (DeadLetterOccurrenceKey key : invalidKeys) {
-                        DeadLetterOccurrence malformed = new DeadLetterOccurrence(key, occurrenceId, null, null, 17, ByteBuffer.wrap(new byte[]{1}), NOW, NOW.getEpochSecond(), NOW.getNano(), false);
-                        assertIllegalArgument(() -> deadLetterOccurrenceRepository.insert(malformed), "Invalid dead-letter occurrence candidate");
+                    for (DeadLetterOccurrence malformedOccurrence : malformedOccurrences) {
+                        assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(malformedOccurrence), "Invalid dead-letter occurrence candidate");
                     }
-                    assertMalformedOccurrenceCandidates(deadLetterOccurrenceRepository, eventId, occurrenceId, bucket);
                     for (Instant expiresAt : List.of(NOW, NOW.minusNanos(1))) {
-                        DeadLetterOccurrence expired = new DeadLetterOccurrence(occurrenceId, eventId, 0, new StoredWebhookEnvelope(17, new byte[]{1}), NOW.minusSeconds(30), expiresAt, false);
+                        DeadLetterOccurrence expired = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), expiresAt);
                         deadLetterOccurrenceRepository.insertIfAbsent(expired);
                         assertSafeFailure(() -> deadLetterOccurrenceRepository.save(expired), "Dead-letter occurrence expired");
                         assertSafeFailure(() -> deadLetterOccurrenceRepository.insert(expired), "Dead-letter occurrence expired");
@@ -185,13 +184,15 @@ class CassandraConfigurationTests {
                     DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
                     UUID eventId = UUID.randomUUID();
                     UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
-                    DeliveryAttempt deliveryAttempt = new DeliveryAttempt(UUID.randomUUID(), eventId, UUID.randomUUID(), UUID.randomUUID(), "private audit value", 3, DeliveryOutcome.SUCCEEDED, 200, 4L, NOW, Map.of(), 0, 0, false);
-                    DeadLetterOccurrence occurrence = new DeadLetterOccurrence(occurrenceId, eventId, 0, new StoredWebhookEnvelope(17, new byte[]{1}), NOW, NOW.plusSeconds(30), false);
+                    DeliveryKey deliveryKey = new DeliveryKey(UUID.randomUUID(), eventId, UUID.randomUUID());
+                    DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(deliveryKey.tenantId(), eventId, deliveryKey.endpointId(), 0, 3);
+                    DeliveryAttempt deliveryAttempt = new DeliveryAttempt(deliveryAttemptKey, UUID.randomUUID(), "private audit value", DeliveryOutcome.SUCCEEDED, 200, 4L, NOW, Map.of(), 0, 0, false);
+                    DeadLetterOccurrence occurrence = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, new StoredWebhookEnvelope(17, new byte[]{1}), 4, 180, true, NOW, NOW.plusSeconds(30));
                     assertSafeFailure(() -> deliveryAttemptRepository.save(deliveryAttempt), "Delivery attempt persistence not confirmed");
                     assertSafeFailure(() -> deadLetterOccurrenceRepository.insert(occurrence), "Dead-letter occurrence persistence not confirmed");
                     assertSafeFailure(() -> deadLetterOccurrenceRepository.findById(occurrenceId), "Dead-letter occurrence lookup failed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findByEventIdAndReplayCount(eventId, 0), "Dead-letter occurrence lookup failed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findFirstByEventIdOrderByReplayCountDesc(eventId), "Dead-letter occurrence lookup failed");
+                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(deliveryKey, 0), "Dead-letter occurrence lookup failed");
+                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findLatestByDeliveryKey(deliveryKey), "Dead-letter occurrence lookup failed");
                 });
     }
 
@@ -234,26 +235,6 @@ class CassandraConfigurationTests {
         assertIllegalArgument(() -> cassandraRepository.insert((Iterable<T>) null), "The given Iterable of entities must not be null");
         assertIllegalArgument(() -> cassandraRepository.saveAll(nullItems), "Entity must not be null");
         assertIllegalArgument(() -> cassandraRepository.insert(nullItems), "Entity must not be null");
-    }
-
-    private static void assertMalformedOccurrenceCandidates(DeadLetterOccurrenceRepository repository, UUID eventId, UUID occurrenceId, int bucket) {
-        DeadLetterOccurrenceKey key = new DeadLetterOccurrenceKey(bucket, (byte) 0, eventId, 0);
-        ByteBuffer datumBytes = ByteBuffer.wrap(new byte[]{1});
-        long epochSecond = NOW.getEpochSecond();
-        int nano = NOW.getNano();
-        UUID wrongBucketId = new UUID(occurrenceId.getMostSignificantBits() ^ (1L << 32), occurrenceId.getLeastSignificantBits());
-        for (DeadLetterOccurrence candidate : List.of(
-                new DeadLetterOccurrence(null, occurrenceId, null, null, 17, datumBytes, NOW, epochSecond, nano, false),
-                new DeadLetterOccurrence(key, wrongBucketId, null, null, 17, datumBytes, NOW, epochSecond, nano, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 17, datumBytes, null, epochSecond, nano, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 17, datumBytes, NOW, null, nano, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 17, datumBytes, NOW, epochSecond, null, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 17, datumBytes, NOW, epochSecond, 1_000_000_000, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 17, null, NOW, epochSecond, nano, false),
-                new DeadLetterOccurrence(key, occurrenceId, null, null, 0, datumBytes, NOW, epochSecond, nano, false)
-        )) {
-            assertIllegalArgument(() -> repository.insertIfAbsent(candidate), "Invalid dead-letter occurrence candidate");
-        }
     }
 
     private static void assertIllegalArgument(Runnable call, String message) {

@@ -1,8 +1,10 @@
 package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryAttemptRecord;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
+import gregor.component.WebhookEventPublisher;
 import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.DeliveryAttemptResult;
@@ -18,7 +20,6 @@ import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.camel.Body;
 import org.apache.camel.Header;
-import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -48,7 +49,7 @@ public class WebhookService {
     private final ObjectMapper objectMapper;
     private final WebhookProperties webhookProperties;
     private final KafkaConsumerProperties kafkaConsumerProperties;
-    private final ProducerTemplate producerTemplate;
+    private final WebhookEventPublisher webhookEventPublisher;
     private final Clock clock;
 
     public UUID ingestEvent(EventIngestRequest eventIngestRequest) {
@@ -65,12 +66,13 @@ public class WebhookService {
                     0,
                     null,
                     0,
-                    0
+                    0,
+                    0,
+                    null
             );
-            this.producerTemplate.sendBodyAndHeader("kafka:" + WebhookRoute.WEBHOOK_EVENT_TOPIC, webhookEvent, KafkaConstants.KEY, this.webhookProperties.endpointId());
+            this.webhookEventPublisher.publish(WebhookRoute.WEBHOOK_EVENT_TOPIC, webhookEvent);
             return eventId;
         } catch (Exception exception) {
-            restoreInterruptIfNeeded(exception);
             throw new EventPublicationException(exception);
         }
     }
@@ -80,8 +82,7 @@ public class WebhookService {
     }
 
     public boolean hasImpossibleDeliveryState(@Body WebhookRouteMessage webhookRouteMessage) {
-        WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
-        return webhookEvent.getDeliveryAttemptCount() < 0 || webhookEvent.getRetryCount() < 0 || webhookEvent.getReplayCount() < 0 || webhookEvent.getDeliveryAttemptCount() >= this.webhookProperties.maximumAttempts();
+        return this.cannotAttemptDelivery(webhookRouteMessage.webhookEvent());
     }
 
     public boolean hasMalformedRetryEnvelope(@Body WebhookRouteMessage webhookRouteMessage) {
@@ -96,12 +97,14 @@ public class WebhookService {
     public void logDiscardedRetryEnvelope(@Body WebhookRouteMessage webhookRouteMessage, @Header(KafkaConstants.TOPIC) String topicName) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         log.error(
-                "Discarding malformed retry envelope [topic={}] [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [retryCount={}] [replayCount={}] [nextEligibleAt={}] [maximumAttempts={}] [maximumPermittedWait={}]",
+                "Discarding malformed retry envelope [topic={}] [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [generationStartAttemptCount={}]"
+                        + " [retryCount={}] [replayCount={}] [nextEligibleAt={}] [maximumAttempts={}] [maximumPermittedWait={}]",
                 topicName,
                 webhookEvent.getEventId(),
                 webhookEvent.getTenantId(),
                 webhookEvent.getEndpointId(),
                 webhookEvent.getDeliveryAttemptCount(),
+                webhookEvent.getGenerationStartAttemptCount(),
                 webhookEvent.getRetryCount(),
                 webhookEvent.getReplayCount(),
                 webhookEvent.getNextEligibleAt(),
@@ -135,11 +138,12 @@ public class WebhookService {
     public void logDiscardedEnvelope(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         log.error(
-                "Discarding webhook event with impossible delivery state [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]",
+                "Discarding webhook event with impossible delivery state [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [generationStartAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]",
                 webhookEvent.getEventId(),
                 webhookEvent.getTenantId(),
                 webhookEvent.getEndpointId(),
                 webhookEvent.getDeliveryAttemptCount(),
+                webhookEvent.getGenerationStartAttemptCount(),
                 webhookEvent.getRetryCount(),
                 webhookEvent.getReplayCount(),
                 this.webhookProperties.maximumAttempts()
@@ -156,23 +160,15 @@ public class WebhookService {
     public DeliveryAttempt createAttempt(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         DeliveryAttemptResult deliveryAttemptResult = webhookRouteMessage.deliveryAttemptResult();
-        byte[] detailsBytes = this.objectMapper.writeValueAsBytes(deliveryAttemptResult.details());
-        return new DeliveryAttempt(
-                UUID.randomUUID().toString(),
-                webhookEvent.getEventId(),
-                webhookEvent.getTenantId(),
-                webhookEvent.getEndpointId(),
-                webhookEvent.getEventType(),
-                webhookEvent.getDeliveryAttemptCount(),
-                mapOutcome(deliveryAttemptResult.outcome()),
-                deliveryAttemptResult.httpStatus(),
-                deliveryAttemptResult.latencyMs(),
-                deliveryAttemptResult.attemptedAt(),
-                ByteBuffer.wrap(detailsBytes),
-                webhookEvent.getRetryCount(),
-                webhookEvent.getReplayCount(),
-                this.requiresDeadLetter(webhookRouteMessage)
-        );
+        return DeliveryAttemptRecord
+                .builder(webhookEvent, UUID.randomUUID())
+                .setOutcome(mapOutcome(deliveryAttemptResult.outcome()))
+                .setHttpStatus(deliveryAttemptResult.httpStatus())
+                .setLatencyMs(deliveryAttemptResult.latencyMs())
+                .setAttemptedAt(deliveryAttemptResult.attemptedAt())
+                .setDetails(DeliveryAttemptRecord.encodeDetails(this.objectMapper, deliveryAttemptResult.details()))
+                .setDeadLettered(this.requiresDeadLetter(webhookRouteMessage))
+                .build();
     }
 
     public boolean requiresDeadLetter(@Body WebhookRouteMessage webhookRouteMessage) {
@@ -200,28 +196,25 @@ public class WebhookService {
     public void publishDeadLetter(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         try {
-            this.producerTemplate.sendBodyAndHeader("kafka:" + WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC, webhookEvent, KafkaConstants.KEY, webhookEvent.getEndpointId());
-        } catch (Exception exception) {
-            restoreInterruptIfNeeded(exception);
+            this.webhookEventPublisher.publish(WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC, webhookEvent);
+        } catch (RuntimeException exception) {
             throw new IllegalStateException("Dead-letter publication failed [topic=webhook-events-dead-letter]");
         }
     }
 
     private Optional<RetryTier> findNextRetryTier(WebhookEvent attemptedWebhookEvent) {
         int retryCount = attemptedWebhookEvent.getRetryCount();
-        if (attemptedWebhookEvent.getDeliveryAttemptCount() >= this.webhookProperties.maximumAttempts() || retryCount < 0 || retryCount >= RETRY_TIERS.size()) {
+        if (this.cannotAttemptDelivery(attemptedWebhookEvent) || retryCount >= RETRY_TIERS.size()) {
             return Optional.empty();
         }
         return Optional.of(RETRY_TIERS.get(retryCount));
     }
 
-    private static void restoreInterruptIfNeeded(Throwable throwable) {
-        for (Throwable currentThrowable = throwable; Objects.nonNull(currentThrowable); currentThrowable = currentThrowable.getCause()) {
-            if (currentThrowable instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
+    private boolean cannotAttemptDelivery(WebhookEvent webhookEvent) {
+        int deliveryAttemptCount = webhookEvent.getDeliveryAttemptCount();
+        return !WebhookAttemptState.hasValidCounters(webhookEvent)
+                || deliveryAttemptCount == Integer.MAX_VALUE
+                || deliveryAttemptCount - webhookEvent.getGenerationStartAttemptCount() >= this.webhookProperties.maximumAttempts();
     }
 
     private static gregor.avro.DeliveryOutcome mapOutcome(DeliveryOutcome deliveryOutcome) {

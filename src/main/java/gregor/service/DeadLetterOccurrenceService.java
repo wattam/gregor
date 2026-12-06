@@ -1,14 +1,17 @@
 package gregor.service;
 
 import gregor.avro.ConfluentAvroValueReader;
+import gregor.avro.ReplayEventRecord;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
+import gregor.component.UuidParser;
+import gregor.config.properties.WebhookProperties;
+import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import lombok.RequiredArgsConstructor;
-import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
@@ -29,14 +32,27 @@ public class DeadLetterOccurrenceService {
     public void persistKafkaRecord(byte[] valueBytes, @Nullable Object timestamp) {
         StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframeWebhookEvent(valueBytes);
         WebhookEvent webhookEvent = this.webhookEnvelopeCodec.decode(storedWebhookEnvelope);
-        UUID eventId = parseEventId(webhookEvent.getEventId());
+        UUID eventId = UuidParser.parse(webhookEvent.getEventId(), "Webhook envelope event ID must be a UUID");
+        UUID tenantId = UuidParser.parse(webhookEvent.getTenantId(), "Webhook envelope tenant ID must be a UUID");
+        UUID endpointId = UuidParser.parse(webhookEvent.getEndpointId(), "Webhook envelope endpoint ID must be a UUID");
+        DeliveryKey deliveryKey = new DeliveryKey(tenantId, eventId, endpointId);
         int replayCount = requireReplayCount(webhookEvent);
         Instant deadLetteredAt = requireKafkaTimestamp(timestamp);
         UUID occurrenceId = this.deadLetterOccurrenceIds.create(eventId);
         requireOccurrenceId(occurrenceId, eventId);
 
         Instant expiresAt = this.deadLetterRetention.deadline(deadLetteredAt);
-        this.deadLetterOccurrenceRepository.insertIfAbsent(new DeadLetterOccurrence(occurrenceId, eventId, replayCount, storedWebhookEnvelope, deadLetteredAt, expiresAt, false));
+        this.deadLetterOccurrenceRepository.insertIfAbsent(new DeadLetterOccurrence(
+                occurrenceId,
+                deliveryKey,
+                replayCount,
+                storedWebhookEnvelope,
+                webhookEvent.getDeliveryAttemptCount(),
+                ReplayEventRecord.maximumDatumSize(webhookEvent, WebhookProperties.MAXIMUM_ATTEMPTS),
+                WebhookAttemptState.hasValidCounters(webhookEvent),
+                deadLetteredAt,
+                expiresAt
+        ));
     }
 
     private static Instant requireKafkaTimestamp(@Nullable Object timestamp) {
@@ -52,18 +68,6 @@ public class DeadLetterOccurrenceService {
             throw new IllegalArgumentException("Dead-letter replay count must be nonnegative");
         }
         return replayCount;
-    }
-
-    private static UUID parseEventId(String eventIdText) {
-        try {
-            UUID eventId = UUID.fromString(eventIdText);
-            if (Objects.equals(eventId.toString(), StringUtils.toRootLowerCase(eventIdText))) {
-                return eventId;
-            }
-        } catch (IllegalArgumentException | NullPointerException exception) {
-            throw new IllegalArgumentException("Webhook envelope event ID must be a UUID");
-        }
-        throw new IllegalArgumentException("Webhook envelope event ID must be a UUID");
     }
 
     private static void requireOccurrenceId(UUID occurrenceId, UUID eventId) {

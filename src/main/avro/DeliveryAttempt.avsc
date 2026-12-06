@@ -76,6 +76,11 @@
             "name": "deadLettered",
             "type": "boolean",
             "default": false
+        },
+        {
+            "name": "generationStartAttemptCount",
+            "type": "int",
+            "default": 0
         }
     ]
 }

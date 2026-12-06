@@ -123,7 +123,7 @@ class WebhookRouteTests {
         int replayCount = Objects.equals(topic, "webhook-events") ? 0 : 2;
         Instant createdAt = Instant.EPOCH;
         ByteBuffer payloadByteBuffer = ByteBuffer.wrap(new byte[]{9, 0, -1, 10, 32, 9}, 1, 4);
-        WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", createdAt, payloadByteBuffer, retryCount, nextEligibleAt, priorAttempts, replayCount);
+        WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", createdAt, payloadByteBuffer, retryCount, nextEligibleAt, priorAttempts, replayCount, 0, null);
         Map<String, String> details = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? Map.of() : Map.of("type", "HTTP_FAILURE");
         IllegalStateException publicationException = new IllegalStateException("publication failed at " + failedPublication);
         if (Objects.equals(failedPublication, FailedPublication.ATTEMPT_DETAILS)) {
@@ -198,7 +198,9 @@ class WebhookRouteTests {
                     retryCount,
                     nextEligibleAt,
                     priorAttempts + 1,
-                    replayCount
+                    replayCount,
+                    0,
+                    null
             );
             Assertions.assertThat(deadLetterMockEndpoint.getExchanges()).singleElement().satisfies(exchange -> {
                 Assertions.assertThat(exchange.getMessage().getBody()).isEqualTo(expectedWebhookEvent);
@@ -218,7 +220,7 @@ class WebhookRouteTests {
                 Assertions.assertThat(deliveryAttempt.getRetryCount()).isEqualTo(retryCount);
                 Assertions.assertThat(deliveryAttempt.getReplayCount()).isEqualTo(replayCount);
                 Assertions.assertThat(deliveryAttempt.getDeadLettered()).isEqualTo(terminal);
-                Assertions.assertThat(exchange.getMessage().getHeaders()).containsExactlyEntriesOf(Map.of(KafkaConstants.KEY, "event-1"));
+                Assertions.assertThat(exchange.getMessage().getHeaders()).containsExactlyEntriesOf(Map.of(KafkaConstants.KEY, "endpoint-1"));
             });
         }
         if (Objects.nonNull(expectedRetryTopic)) {
@@ -244,7 +246,7 @@ class WebhookRouteTests {
     void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, int priorAttempts, Instant nextEligibleAt) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
-        WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0);
+        WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0, 0, null);
         this.startDeliveryRoutes(consumerRoute);
 
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
@@ -386,7 +388,9 @@ class WebhookRouteTests {
                 priorAttempts,
                 nextEligibleAt,
                 priorAttempts,
-                0
+                0,
+                0,
+                null
         );
         byte[] framedValueBytes = WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(framedValueBytes)).thenReturn(webhookEvent);

@@ -7,6 +7,7 @@ import com.datastax.oss.driver.api.core.cql.DefaultBatchType;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Row;
 import gregor.component.DeadLetterOccurrenceIds;
+import gregor.dto.DeliveryKey;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.entity.DeadLetterOccurrenceKey;
 import gregor.service.DeadLetterRetention;
@@ -27,10 +28,8 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 @RequiredArgsConstructor
+@SuppressWarnings("unused")
 public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethods<DeadLetterOccurrence> implements DeadLetterOccurrenceOperations {
-
-    private static final int OCCURRENCE_TTL_INDEX = 9;
-    private static final int LOCATOR_TTL_INDEX = 4;
 
     private final CassandraTemplate cassandraTemplate;
     private final ObjectProvider<CassandraStore> cassandraStores;
@@ -45,29 +44,29 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
             if (Objects.isNull(locator)) {
                 return Optional.empty();
             }
-            UUID eventId = Objects.requireNonNull(locator.locatorEventId());
+            DeliveryKey deliveryKey = new DeliveryKey(Objects.requireNonNull(locator.targetTenantId()), Objects.requireNonNull(locator.targetEventId()), Objects.requireNonNull(locator.targetEndpointId()));
             int replayCount = Objects.requireNonNull(locator.targetReplayCount());
-            if (replayCount < 0 || Objects.equals(eventId, occurrenceId) || DeadLetterOccurrenceIds.bucketForEvent(eventId) != locatorKey.bucket()) {
+            if (replayCount < 0 || Objects.equals(deliveryKey.eventId(), occurrenceId) || DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId()) != locatorKey.bucket()) {
                 throw lookupFailed();
             }
-            return this.findRetainedCanonical(eventId, replayCount).filter(deadLetterOccurrence -> Objects.equals(occurrenceId, deadLetterOccurrence.occurrenceId()));
+            return this.findRetainedCanonical(deliveryKey, replayCount).filter(deadLetterOccurrence -> Objects.equals(occurrenceId, deadLetterOccurrence.occurrenceId()));
         } catch (RuntimeException exception) {
             throw lookupFailed();
         }
     }
 
     @Override
-    public Optional<DeadLetterOccurrence> findByEventIdAndReplayCount(UUID eventId, int replayCount) {
+    public Optional<DeadLetterOccurrence> findByDeliveryKeyAndReplayCount(DeliveryKey deliveryKey, int replayCount) {
         try {
-            return this.findRetainedCanonical(eventId, replayCount);
+            return this.findRetainedCanonical(deliveryKey, replayCount);
         } catch (RuntimeException exception) {
             throw lookupFailed();
         }
     }
 
     @Override
-    public Optional<DeadLetterOccurrence> findFirstByEventIdOrderByReplayCountDesc(UUID eventId) {
-        try (Stream<DeadLetterOccurrence> deadLetterOccurrences = this.cassandraTemplate.stream(latestQuery(eventId), DeadLetterOccurrence.class)) {
+    public Optional<DeadLetterOccurrence> findLatestByDeliveryKey(DeliveryKey deliveryKey) {
+        try (Stream<DeadLetterOccurrence> deadLetterOccurrences = this.cassandraTemplate.stream(latestQuery(deliveryKey), DeadLetterOccurrence.class)) {
             Iterator<DeadLetterOccurrence> iterator = deadLetterOccurrences.iterator();
             while (iterator.hasNext()) {
                 Optional<DeadLetterOccurrence> retainedOccurrence = this.retained(iterator.next());
@@ -81,20 +80,22 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
         }
     }
 
-    private static Query latestQuery(UUID eventId) {
+    private static Query latestQuery(DeliveryKey deliveryKey) {
         return Query.query(
-                Criteria.where("deadLetterOccurrenceKey.bucket").is(DeadLetterOccurrenceIds.bucketForEvent(eventId)),
+                Criteria.where("deadLetterOccurrenceKey.bucket").is(DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId())),
                 Criteria.where("deadLetterOccurrenceKey.rowKind").is((byte) 0),
-                Criteria.where("deadLetterOccurrenceKey.rowId").is(eventId)
+                Criteria.where("deadLetterOccurrenceKey.rowId").is(deliveryKey.eventId()),
+                Criteria.where("deadLetterOccurrenceKey.keyTenantId").is(deliveryKey.tenantId()),
+                Criteria.where("deadLetterOccurrenceKey.keyEndpointId").is(deliveryKey.endpointId())
         );
     }
 
-    private @Nullable DeadLetterOccurrence readCanonical(UUID eventId, int replayCount) {
-        return this.cassandraTemplate.selectOneById(DeadLetterOccurrenceKey.canonical(eventId, replayCount), DeadLetterOccurrence.class);
+    private @Nullable DeadLetterOccurrence readCanonical(DeadLetterOccurrenceKey deadLetterOccurrenceKey) {
+        return this.cassandraTemplate.selectOneById(deadLetterOccurrenceKey, DeadLetterOccurrence.class);
     }
 
-    private Optional<DeadLetterOccurrence> findRetainedCanonical(UUID eventId, int replayCount) {
-        DeadLetterOccurrence deadLetterOccurrence = this.readCanonical(eventId, replayCount);
+    private Optional<DeadLetterOccurrence> findRetainedCanonical(DeliveryKey deliveryKey, int replayCount) {
+        DeadLetterOccurrence deadLetterOccurrence = this.readCanonical(DeadLetterOccurrenceKey.canonical(deliveryKey, replayCount));
         return Objects.isNull(deadLetterOccurrence) ? Optional.empty() : this.retained(deadLetterOccurrence);
     }
 
@@ -109,7 +110,9 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
     private static void validateCanonicalPayload(DeadLetterOccurrence deadLetterOccurrence) {
         Objects.requireNonNull(deadLetterOccurrence.occurrenceId());
         Objects.requireNonNull(deadLetterOccurrence.deadLetteredAt());
-        Objects.requireNonNull(deadLetterOccurrence.replayAccepted());
+        Objects.requireNonNull(deadLetterOccurrence.deliveryAttemptCount());
+        Objects.requireNonNull(deadLetterOccurrence.replayDatumSize());
+        Objects.requireNonNull(deadLetterOccurrence.replayCountersValid());
         deadLetterOccurrence.storedWebhookEnvelope();
     }
 
@@ -145,24 +148,23 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
         BoundStatementBuilder locatorInsert;
         try {
             cassandraStore = this.cassandraStores.getObject();
-            occurrenceInsert = cassandraStore
-                    .insertOccurrence()
-                    .boundStatementBuilder()
-                    .setInt("bucket", canonicalKey.bucket())
-                    .setUuid("row_id", canonicalKey.rowId())
-                    .setInt("replay_count", canonicalKey.replayCount())
+            occurrenceInsert = DeadLetterOccurrenceRows
+                    .bindKey(cassandraStore.insertOccurrence().boundStatementBuilder(), canonicalKey)
                     .setUuid("occurrence_id", deadLetterOccurrence.occurrenceId())
                     .setInt("writer_schema_id", Objects.requireNonNull(deadLetterOccurrence.writerSchemaId()))
                     .setByteBuffer("datum_bytes", deadLetterOccurrence.datumBytes())
+                    .setInt("delivery_attempt_count", Objects.requireNonNull(deadLetterOccurrence.deliveryAttemptCount()))
+                    .setInt("replay_datum_size", Objects.requireNonNull(deadLetterOccurrence.replayDatumSize()))
+                    .setBoolean("replay_counters_valid", Objects.requireNonNull(deadLetterOccurrence.replayCountersValid()))
                     .setInstant("dead_lettered_at", deadLetterOccurrence.deadLetteredAt())
                     .setLong("expires_epoch_second", expiresAt.getEpochSecond())
                     .setInt("expires_nano", expiresAt.getNano());
-            locatorInsert = cassandraStore
-                    .insertLocator()
-                    .boundStatementBuilder()
-                    .setInt("bucket", canonicalKey.bucket())
-                    .setUuid("row_id", deadLetterOccurrence.occurrenceId())
-                    .setUuid("event_id", canonicalKey.rowId())
+            DeadLetterOccurrenceKey locatorKey = DeadLetterOccurrenceKey.locator(Objects.requireNonNull(deadLetterOccurrence.occurrenceId()));
+            locatorInsert = DeadLetterOccurrenceRows
+                    .bindKey(cassandraStore.insertLocator().boundStatementBuilder(), locatorKey)
+                    .setUuid("target_tenant_id", canonicalKey.keyTenantId())
+                    .setUuid("target_event_id", canonicalKey.rowId())
+                    .setUuid("target_endpoint_id", canonicalKey.keyEndpointId())
                     .setInt("target_replay_count", canonicalKey.replayCount());
         } catch (RuntimeException exception) {
             throw notConfirmed();
@@ -175,8 +177,8 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
         try {
             BatchStatement batchStatement = BatchStatement
                     .builder(DefaultBatchType.LOGGED)
-                    .addStatement(occurrenceInsert.setInt(OCCURRENCE_TTL_INDEX, ttlSeconds.getAsInt()).build())
-                    .addStatement(locatorInsert.setInt(LOCATOR_TTL_INDEX, ttlSeconds.getAsInt()).build())
+                    .addStatement(occurrenceInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
+                    .addStatement(locatorInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
                     .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
                     .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
                     .setTracing(false)
@@ -191,16 +193,14 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
     private static Instant validateCandidate(DeadLetterOccurrence deadLetterOccurrence) {
         try {
             DeadLetterOccurrenceKey canonicalKey = Objects.requireNonNull(deadLetterOccurrence.deadLetterOccurrenceKey());
-            UUID eventId = Objects.requireNonNull(canonicalKey.rowId());
+            UUID eventId = deadLetterOccurrence.deliveryKey().eventId();
             UUID occurrenceId = Objects.requireNonNull(deadLetterOccurrence.occurrenceId());
             int eventBucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
             if (canonicalKey.rowKind() != 0 || canonicalKey.replayCount() < 0 || canonicalKey.bucket() != eventBucket || Objects.equals(occurrenceId, eventId) || DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId) != eventBucket) {
                 throw new IllegalArgumentException();
             }
-            Objects.requireNonNull(deadLetterOccurrence.deadLetteredAt());
-            Instant expiresAt = deadLetterOccurrence.expiresAt();
-            deadLetterOccurrence.storedWebhookEnvelope();
-            return expiresAt;
+            validateCanonicalPayload(deadLetterOccurrence);
+            return deadLetterOccurrence.expiresAt();
         } catch (RuntimeException exception) {
             throw new IllegalArgumentException("Invalid dead-letter occurrence candidate");
         }
@@ -212,32 +212,32 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
             return new WriteResult(WriteOutcome.APPLIED, deadLetterOccurrence.occurrenceId());
         }
 
-        int bucket = deadLetterOccurrence.deadLetterOccurrenceKey().bucket();
+        DeadLetterOccurrenceKey canonicalKey = deadLetterOccurrence.deadLetterOccurrenceKey();
+        DeadLetterOccurrenceKey locatorKey = DeadLetterOccurrenceKey.locator(Objects.requireNonNull(deadLetterOccurrence.occurrenceId()));
         UUID storedOccurrenceId = null;
         boolean malformed = false;
         int appliedIndex = conditionalWriteResult.appliedIndex();
         for (Row row = conditionalWriteResult.firstRow(); Objects.nonNull(row); row = resultSet.one()) {
             try {
-                if (row.isNull("bucket") || row.getInt("bucket") != bucket || row.isNull("row_kind") || row.isNull("replay_count")) {
+                if (row.isNull(appliedIndex) || row.getBoolean(appliedIndex)) {
                     malformed = true;
                     continue;
                 }
-                int rowKind = row.getByte("row_kind");
-                int replayCount = row.getInt("replay_count");
-                UUID rowId = Objects.requireNonNull(row.getUuid("row_id"));
-                if (row.isNull(appliedIndex) || row.getBoolean(appliedIndex)) {
-                    malformed = true;
-                } else if (rowKind == 1 && replayCount == -1 && Objects.equals(rowId, deadLetterOccurrence.occurrenceId())) {
-                    UUID targetEventId = Objects.requireNonNull(row.getUuid("event_id"));
-                    if (row.isNull("target_replay_count") || row.getInt("target_replay_count") < 0) {
+                DeadLetterOccurrenceKey rowKey = DeadLetterOccurrenceRows.readKey(row);
+                if (Objects.equals(rowKey, locatorKey)) {
+                    DeliveryKey targetDeliveryKey = DeadLetterOccurrenceRows.readTarget(row);
+                    int targetReplayCount = DeadLetterOccurrenceRows.readInt(row, "target_replay_count");
+                    if (targetReplayCount < 0) {
                         malformed = true;
-                    } else if (!Objects.equals(targetEventId, deadLetterOccurrence.eventId()) || row.getInt("target_replay_count") != deadLetterOccurrence.replayCount()) {
+                    } else if (!Objects.equals(targetDeliveryKey, deadLetterOccurrence.deliveryKey()) || targetReplayCount != canonicalKey.replayCount()) {
                         return new WriteResult(WriteOutcome.COLLISION, null);
                     }
-                } else if (rowKind == 0 && replayCount == deadLetterOccurrence.replayCount() && Objects.equals(rowId, deadLetterOccurrence.eventId())) {
+                } else if (Objects.equals(rowKey, canonicalKey)) {
                     UUID occurrenceId = Objects.requireNonNull(row.getUuid("occurrence_id"));
                     malformed |= Objects.nonNull(storedOccurrenceId) && !Objects.equals(storedOccurrenceId, occurrenceId);
                     storedOccurrenceId = occurrenceId;
+                } else {
+                    malformed = true;
                 }
             } catch (RuntimeException exception) {
                 // A malformed row cannot prevent a later foreign locator from proving a collision.
@@ -249,7 +249,7 @@ public class DeadLetterOccurrenceOperationsImpl extends AbstractFirstWriteMethod
 
     private Optional<DeadLetterOccurrence> confirmWrite(DeadLetterOccurrence deadLetterOccurrence, WriteResult writeResult) {
         try {
-            DeadLetterOccurrence storedOccurrence = this.readCanonical(deadLetterOccurrence.eventId(), deadLetterOccurrence.replayCount());
+            DeadLetterOccurrence storedOccurrence = this.readCanonical(deadLetterOccurrence.deadLetterOccurrenceKey());
             if (Objects.isNull(storedOccurrence) || !Objects.equals(writeResult.expectedOccurrenceId(), storedOccurrence.occurrenceId())) {
                 throw notConfirmed();
             }

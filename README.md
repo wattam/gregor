@@ -1,6 +1,6 @@
 # Gregor
 
-Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts and dead-letter occurrences.
+Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, dead-letter occurrences, and replay commands.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ docker compose up -d --wait
 bash ./gradlew bootRun
 ```
 
-Gregor creates the Cassandra keyspace and tables on first persistence access, not at application startup. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
+Gregor creates the Cassandra keyspace, tables, and replay index on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
 
 | Environment variable | Default |
 |---|---|
@@ -64,15 +64,44 @@ Kafka acknowledgement occurs before the API returns a `202 Accepted` response:
 ```
 
 Invalid JSON or request fields return `400`. Unconfirmed publication returns `503`. Each accepted request creates a new event ID. Webhook delivery is at least once: failures before a source or retry offset commits can deliver the same event again with the same `webhook-id`.
-Receivers must handle duplicate deliveries idempotently. Attempt persistence ignores a duplicate `(event_id, attempt_number)` row.
+Receivers must handle duplicate deliveries idempotently. Attempt persistence keeps the first row for each `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)` key.
+
+## Replay a retained dead-letter occurrence
+
+Send a canonical occurrence UUID (uppercase or lowercase) and an empty body. Any body bytes, including whitespace or `{}`, are invalid regardless of content type.
+
+```bash
+curl --include --request POST http://localhost:8080/api/dead-letter-occurrences/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/replay
+```
+
+Confirmed Cassandra acceptance returns `202 Accepted` with exactly the original event UUID and the new command UUID:
+
+```json
+{"eventId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","replayCommandId":"cccccccc-cccc-cccc-cccc-cccccccccccc"}
+```
+
+| Status | Title | Detail |
+|---|---|---|
+| `400 Bad Request` | Invalid request | An occurrence UUID and an empty request body are required. |
+| `404 Not Found` | Occurrence not found | The dead-letter occurrence is unknown or expired. |
+| `409 Conflict` | Replay already accepted | A replay was already accepted for this occurrence. |
+| `503 Service Unavailable` | Replay admission unavailable | Replay admission could not be confirmed. |
+
+Gregor accepts at most one command per exact retained occurrence. It never substitutes a newer occurrence. Expiry takes precedence over conflict. If a command was accepted, a repeated request returns `409` while its source is retained and `404` at or after expiry. A `503` can leave a durable command if Cassandra applied the write but Gregor could not confirm it. Gregor returns `503` without a write if a retained occurrence has invalid counters, cannot represent the next generation and its full four-attempt budget, or cannot fit the replay, retry, dead-letter, and attempt records in the bundled Kafka budget.
+
+Accepted, acknowledged, and delivered are different states. Admission uses only Cassandra. It makes no HTTP delivery attempt and does not wait for Kafka. A relay scans pending commands one second after startup and then one second after each scan completes, and publishes them to `webhook-events` keyed by `endpointId`. It removes the pending flag and payload only after Kafka acknowledgement and keeps an acceptance marker without payload. An acknowledged Kafka record still has to go through normal delivery. A resend after a missing acknowledgement can be the first Kafka copy or a duplicate. A resend after unconfirmed Cassandra publication can duplicate an acknowledged copy. Copies carry the same command ID and generation and can repeat physical HTTP with the original `webhook-id`.
+
+A pending command retains the original writer schema ID and unframed Avro datum bytes without source TTL. It can publish after the source and locator expire or Gregor restarts. Keep the original writer ID and its pinned Schema Registry references available until the command is no longer pending. Replay state contains no signing credentials or signing headers. The API is unauthenticated and for trusted local use only.
 
 ## Delivery state and attempt numbering
 
-Each consumption of a valid source or retry record performs at most one HTTP request. The attempt number is the incoming `deliveryAttemptCount + 1`. The attempt audits the incoming `retryCount` and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
+Each consumption of a valid source or retry record performs at most one HTTP request. The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
+
+Attempts used in a generation equal `deliveryAttemptCount - generationStartAttemptCount`. Ingest starts generation zero with both counts zero. Replay starts the next generation with its start set to the existing cumulative count and resets `retryCount` to zero and `nextEligibleAt` to null. For example, replaying an occurrence with four completed attempts starts with a fresh budget. With four configured attempts, the replay audits attempts 5 through 8.
 
 HTTP `2xx` succeeds. Connection failures, timeouts, invalid responses, returned `1xx` statuses, `408`, `429`, and `5xx` are retryable. Redirects and other `4xx` responses are permanent failures.
 
-The delivery result route schedules a successor only after a retryable failure below the attempt limit and with a higher tier available. The maximum defaults to 4 and accepts 1–4. The successor increments `retryCount`, carries the completed `deliveryAttemptCount`, and is keyed by `endpointId`. The envelope count selects the tier regardless of the incoming Kafka topic.
+The delivery result route schedules a successor only after a retryable failure below the per-generation attempt limit and with a higher tier available. The maximum defaults to 4 and accepts 1–4. The successor increments `retryCount`, carries the completed `deliveryAttemptCount`, and is keyed by `endpointId`. The envelope count selects the tier regardless of the incoming Kafka topic.
 
 | Successor `retryCount` | Topic | Delay |
 |---:|---|---|
@@ -80,7 +109,7 @@ The delivery result route schedules a successor only after a retryable failure b
 | 2 | `webhook-events-retry-10m` | 10 minutes |
 | 3 | `webhook-events-retry-1h` | 1 hour |
 
-For a retry successor, `nextEligibleAt` is the HTTP completion time plus the tier delay, truncated to millisecond precision. Success produces no successor. Permanent failures and retryable failures with no attempt budget or higher tier are terminal and do not schedule another retry. The dead-letter topic receives the completed Avro `WebhookEvent` keyed by `endpointId`. It preserves the original identity, creation time, payload bytes, retry and replay counts, and nullable `nextEligibleAt`. Only `deliveryAttemptCount` increases. The record contains no signing secret, signature, or added failure metadata.
+For a retry successor, `nextEligibleAt` is the HTTP completion time plus the tier delay, truncated to millisecond precision. Success produces no successor. Permanent failures and retryable failures with no attempt budget or higher tier are terminal and do not schedule another retry. The dead-letter topic receives the completed Avro `WebhookEvent` keyed by `endpointId`. It preserves the original identity, creation time, payload bytes, generation start, retry and replay counts, nullable `nextEligibleAt`, and nullable replay command ID. Only `deliveryAttemptCount` increases during the attempt. The record contains no signing secret, signature, or added failure metadata.
 
 The `webhook-events`, `webhook-events-retry-1m`, `webhook-events-retry-10m`, and `webhook-events-retry-1h` consumers require a `KafkaManualCommit` in `KafkaConstants.MANUAL_COMMIT` before decoding. Missing or wrong-type metadata fails processing without waiting, calling the receiver, publishing downstream records, or committing the offset. The final commit step also fails if the handle is missing or invalid.
 
@@ -88,12 +117,12 @@ The source consumer routes directly to the shared delivery path. It ignores `nex
 
 Before every HTTP request, the shared delivery path rejects these impossible states:
 
-- `deliveryAttemptCount < 0`
-- `retryCount < 0`
-- `replayCount < 0`
-- `deliveryAttemptCount >= WEBHOOK_MAXIMUM_ATTEMPTS`
+- A negative cumulative count, generation start, retry count, or replay count.
+- A generation start greater than the cumulative count, or a nonzero start in generation zero.
+- A cumulative count of `Integer.MAX_VALUE`.
+- A count of attempts used in the generation at or above `WEBHOOK_MAXIMUM_ATTEMPTS`.
 
-For a source record, rejection writes one sanitized ERROR log line with the event, tenant, endpoint, all three counters, and the configured maximum. The source offset then commits without an HTTP request or any downstream publication.
+For a source record, rejection writes one sanitized ERROR log line with the event, tenant, endpoint, counters, and configured maximum. The source offset then commits without an HTTP request or any downstream publication.
 
 Each retry consumer first checks the same impossible states. It also rejects a retry envelope when `nextEligibleAt` is null or later than the current time plus the maximum permitted wait. A topic and `retryCount` mismatch is valid. Rejection writes one sanitized ERROR log line. It does not include the payload or signing secret. The retry consumer then commits and discards the record. It produces no HTTP request or downstream record.
 
@@ -113,27 +142,32 @@ For source and retry records, publication and commit order depend on the HTTP re
 
 Two separate consumers persist attempts and dead-letter occurrences in Cassandra. Delivery offset commits do not wait for either database write.
 
-A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same `(eventId, replayCount)`.
+A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same tenant, event, endpoint, and replay generation.
 
 A failure before the attempt becomes durable can leave the first physical request without an audit row. An attempt acknowledgement lost after storage or a subsequent offset-commit failure can also duplicate audit publications. A failed attempt publication does not schedule a retry. A failure after Kafka acknowledges the attempt but before the retry becomes durable can repeat HTTP despite the durable attempt record.
 
 If Kafka stores a retry but its acknowledgement is lost, or if Kafka acknowledges the retry but the consumed offset does not commit, redelivery can publish another copy of the same logical successor. Copies have the same event ID and counters but can have different eligibility times. They can produce duplicate delayed HTTP requests and further duplicate successors. A later success does not cancel a published retry.
 
-Redelivery, including after a consumer restart, can repeat HTTP with the same `webhook-id` and logical attempt number. The route uses the new HTTP result. A success on redelivery publishes no new dead letter and does not cancel one already stored. Cassandra keeps the first inserted audit for each `(event_id, attempt_number)` even when a repeated attempt has a different outcome or flag. It does not prevent HTTP requests or deduplicate Kafka records. Receivers must handle repeated IDs idempotently.
+Redelivery, including after a consumer restart, can repeat HTTP with the same `webhook-id` and logical attempt number. The route uses the new HTTP result. A success on redelivery publishes no new dead letter and does not cancel one already stored. Cassandra keeps the first inserted audit for each `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)` even when a repeated attempt has a different outcome or flag. It does not prevent HTTP requests or deduplicate Kafka records. Receivers must handle repeated IDs idempotently.
 
 ## Inspect attempts
 
-Replace the keyspace and event ID with the values to inspect. Optionally add `AND attempt_number = 1` to select one attempt.
+Replace the keyspace, tenant UUID, event UUID, endpoint UUID, and replay generation with the values to inspect. Optionally add `AND attempt_number = 1` to select one cumulative attempt number.
 
 ```bash
-docker compose exec -T cassandra cqlsh -e 'SELECT event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, http_status, latency_ms, attempted_at, retry_count, replay_count, dead_lettered, details FROM gregor.delivery_attempt WHERE event_id = 00000000-0000-0000-0000-000000000010;'
+docker compose exec -T cassandra cqlsh -e 'SELECT * FROM gregor.delivery_attempt
+WHERE tenant_id = 00000000-0000-0000-0000-000000000001
+  AND event_id = 00000000-0000-0000-0000-000000000010
+  AND endpoint_id = 00000000-0000-0000-0000-000000000002 AND replay_count = 0;'
 ```
 
-Cassandra stores typed audit fields and a frozen map of text values in `details`. HTTP failures have `{"type":"HTTP_FAILURE"}` with the status and outcome in separate columns. Transport failures use a null status and record a failure category, exception class, and fixed message. Gregor stores neither the request payload nor the receiver body in the audit. Attempt rows have no TTL.
+Cassandra stores typed audit fields and a frozen map of text values in `details`. HTTP failures have `{"type":"HTTP_FAILURE"}` with the status and outcome in separate columns. Transport failures use a null status and record a failure category, exception class, and fixed message. If the audit details exceed 256 bytes when encoded as JSON, Gregor records an empty details object and keeps the outcome and status. Gregor stores neither the request payload nor the receiver body in the audit. Attempt rows have no TTL.
 
 ## Kafka and schema registry
 
-The registry stores its schemas in the one-partition, compacted `_schemas` topic on the Kafka volume. Gregor publishes Confluent Avro values with magic byte `0`, a numeric writer schema ID, and binary datum bytes, using `<topic>-value` subjects. Decoding uses the exact writer ID and any pinned reference versions, not the latest schema. Keep those schema IDs and versions available for as long as records or stored occurrences need decoding. Gregor adds only its generated `WebhookEvent`, `DeliveryAttempt`, and `DeliveryOutcome` classes to Avro's default trust policy.
+The bundled Kafka budget is 1,049,600 bytes, including the endpoint key and Confluent and Kafka framing. Gregor rejects a producer request limit below this budget at startup. `CAMEL_COMPONENT_KAFKA_MAX_REQUEST_SIZE` can raise the producer limit but does not raise the replay budget. Keep broker `message.max.bytes` and any webhook topic `max.message.bytes` override at or above the bundled budget. The producer defaults to `acks=all`. Gregor rejects an effective `acks=0` setting, including through Kafka additional properties.
+
+The registry stores its schemas in the one-partition, compacted `_schemas` topic on the Kafka volume. Gregor publishes Confluent Avro values with magic byte `0`, a numeric writer schema ID, and binary datum bytes, using `<topic>-value` subjects. Decoding uses the exact writer ID and any pinned reference versions, not the latest schema. Keep those schema IDs and versions available for as long as records, stored occurrences, or pending replay commands need decoding. Gregor adds only its generated `WebhookEvent`, `DeliveryAttempt`, and `DeliveryOutcome` classes to Avro's default trust policy.
 
 ```bash
 curl -fsS http://localhost:${SCHEMA_REGISTRY_PORT:-8081}/subjects
@@ -145,30 +179,39 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 
 | Topic | Retention at creation | Producer | Consumer group |
 |---|---|---|---|
-| `webhook-events` | 7 days | `POST /api/events` | Source delivery (`webhook-events`) |
+| `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
 | `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence (`persist-delivery-attempt`) |
 | `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
 | `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
 | `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
 | `webhook-events-dead-letter` | Configured dead-letter retention (`30d` by default) | Delivery result route | Cassandra persistence (`webhook-events-dead-letter`) |
 
-Application topics use 12 default partitions and replication factor 1.
+All six application topics use `endpointId` keys, 12 default partitions, and replication factor 1. All values preserve the tenant, event, and endpoint identities.
 
 ## Dead-letter occurrence storage
 
-Cassandra keeps one canonical occurrence per `(event_id, replay_count)` and a locator for its distinct occurrence ID. One conditional write creates both rows with the same TTL. The occurrence stores the consumed Kafka record's metadata timestamp at millisecond precision, the numeric writer schema ID, the original datum bytes without the Confluent prefix, and the exact deadline. The deadline is the Kafka timestamp plus the dead-letter retention configured at first storage. Replay acceptance starts as false. Gregor stores no schema JSON, Kafka headers, or signing material in the occurrence and does not call the receiver when consuming a dead letter.
+The table's primary key is `((bucket), row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count)`. A canonical row (kind `0`) uses the event-derived bucket, event UUID, tenant UUID, endpoint UUID, and generation. Its locator (kind `1`) uses the same bucket, the distinct occurrence UUID, two zero UUIDs, and generation `-1`. It targets the full delivery key and generation. One conditional write creates the pair with the same TTL.
+
+The canonical occurrence stores the Kafka record's metadata timestamp at millisecond precision, writer schema ID, original datum bytes without the Confluent prefix, cumulative attempt count, counter-validity flag, maximum datum size across the next generation's event envelopes and attempt records, and exact deadline. The deadline is the Kafka timestamp plus the retention configured at first storage. Gregor stores no schema JSON, Kafka headers, or signing material in the occurrence and makes no HTTP call when consuming a dead letter.
+
+A replay command (kind `2`) uses the locator's address apart from the row kind. Its existence records acceptance. Admission atomically checks the exact canonical row and locator and inserts a TTL-free command without rewriting or extending those source cells. The pending payload lives independently of the source. After acknowledgement and Cassandra confirmation, the command retains metadata and publication time, but not the schema ID or datum bytes.
 
 Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
 
 On reconnect or resume, each persistence consumer retries the pending record before later records on the partition. A process restart uses broker commits or the earliest retained offset if the commit is missing or out of range. A persistently invalid record blocks its partition while retained. Gregor does not skip or quarantine failed records.
 
-The application excludes occurrences at and after the exact deadline. The latest retained lookup selects the highest retained replay count regardless of timestamps or replay acceptance. Cassandra TTL expires the canonical and locator rows independently of Gregor. Raw CQL visibility can outlast the exact application deadline, and compaction can lag. Kafka retention independently expires log segments. Keep Gregor, the Kafka broker, and Cassandra clocks synchronized within one second. For append-time topics, the broker clock sets the timestamp used to calculate the occurrence deadline.
+The application excludes occurrences at and after the exact deadline. The latest retained lookup selects the highest retained generation for the full tenant, event, and endpoint key, regardless of timestamps or replay acceptance. Cassandra TTL expires the canonical and locator rows independently of Gregor. Raw CQL visibility can outlast the exact application deadline, and compaction can lag. Kafka retention independently expires log segments. Keep Gregor, the Kafka broker, and Cassandra clocks synchronized within one second. For append-time topics, the broker clock sets the timestamp used to calculate the occurrence deadline.
+
+Use raw CQL to find the bucket and inspect the occurrence ID and exact deadline. Replace the sample bucket, delivery key, and replay generation to inspect one canonical row.
 
 ```bash
-docker compose exec -T cassandra cqlsh -e 'SELECT bucket, row_id, replay_count, occurrence_id, writer_schema_id, dead_lettered_at, expires_epoch_second, expires_nano, TTL(writer_schema_id) FROM gregor.dead_letter_occurrence LIMIT 10;'
+docker compose exec -T cassandra cqlsh -e 'SELECT bucket, row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count, occurrence_id FROM gregor.dead_letter_occurrence LIMIT 10;'
+docker compose exec -T cassandra cqlsh -e 'SELECT occurrence_id, delivery_attempt_count, dead_lettered_at, expires_epoch_second, expires_nano, TTL(writer_schema_id)
+FROM gregor.dead_letter_occurrence WHERE bucket = 0 AND row_kind = 0
+  AND row_id = 00000000-0000-0000-0000-000000000010
+  AND key_tenant_id = 00000000-0000-0000-0000-000000000001
+  AND key_endpoint_id = 00000000-0000-0000-0000-000000000002 AND replay_count = 0;'
 ```
-
-Gregor exposes no public dead-letter or replay endpoint.
 
 ## Reset local data
 
@@ -207,6 +250,6 @@ empty `401 Unauthorized` response. The default timestamp tolerance is five minut
 
 ## Safety boundaries
 
-The application listens on port `8080` by default. Both application HTTP endpoints are reachable without application authentication or authorization. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
+The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
 
 Restrict access to the Kafka and Cassandra payload stores to trusted local operators. Keep exchange body and message history body logging off. Do not trace payloads, raw registry responses, bound CQL values, or database and Kafka protocol traffic.

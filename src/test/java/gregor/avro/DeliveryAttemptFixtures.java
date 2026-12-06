@@ -25,7 +25,8 @@ public final class DeliveryAttemptFixtures {
                 ByteBuffer.wrap(details.getBytes(StandardCharsets.UTF_8)),
                 2,
                 1,
-                true
+                true,
+                2
         );
     }
 }

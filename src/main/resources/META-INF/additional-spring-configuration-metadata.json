@@ -88,7 +88,13 @@
             "name": "camel.component.kafka.request-required-acks",
             "type": "java.lang.String",
             "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
-            "description": "The number of acknowledgments the producer requires the leader to have received before considering a request complete."
+            "description": "Broker acknowledgements required before the producer considers a send complete. Gregor requires an acknowledgement for replay; acks=0 is not supported."
+        },
+        {
+            "name": "camel.component.kafka.max-request-size",
+            "type": "java.lang.Integer",
+            "sourceType": "org.apache.camel.component.kafka.springboot.KafkaComponentConfiguration",
+            "description": "Maximum producer request size in bytes. Gregor requires at least 1049600 bytes for replay."
         },
         {
             "name": "camel.component.kafka.additional-properties",

@@ -102,7 +102,8 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         TEST_RECEIVER.blockResponse(eventId);
 
         Instant nextEligibleAt = INITIAL_INSTANT.plusSeconds(4_200);
-        WebhookEvent webhookEvent = new WebhookEvent(eventId, "interrupted-eligibility.test", TENANT_ID, ENDPOINT_ID, INITIAL_INSTANT, ByteBuffer.wrap("{\"interrupted\":true}".getBytes(StandardCharsets.UTF_8)), 1, nextEligibleAt, 1, 2);
+        ByteBuffer payload = ByteBuffer.wrap("{\"interrupted\":true}".getBytes(StandardCharsets.UTF_8));
+        WebhookEvent webhookEvent = new WebhookEvent(eventId, "interrupted-eligibility.test", TENANT_ID, ENDPOINT_ID, INITIAL_INSTANT, payload, 1, nextEligibleAt, 1, 2, 0, null);
         this.producerTemplate.sendBodyAndHeaders("kafka:" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, webhookEvent, Map.of(KafkaConstants.KEY, ENDPOINT_ID, KafkaConstants.PARTITION_KEY, 0));
         TopicPartition topicPartition = new TopicPartition(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, 0);
         long expectedOffset = this.endOffset(topicPartition);

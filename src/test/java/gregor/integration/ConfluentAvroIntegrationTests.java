@@ -63,7 +63,7 @@ class ConfluentAvroIntegrationTests {
                 Object inputRecord = attemptTopic ? DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 1, "{}") : WebhookEnvelopeFixtures.currentEvent(eventId, 0, null);
                 Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, topic);
                 try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(offsets); KafkaConsumer<String, byte[]> rawKafkaConsumer = KafkaTestRecords.rawConsumer(offsets)) {
-                    String expectedKey = attemptTopic ? eventId : WebhookEnvelopeFixtures.ENDPOINT_ID;
+                    String expectedKey = WebhookEnvelopeFixtures.ENDPOINT_ID;
                     this.producerTemplate.sendBodyAndHeader("kafka:" + topic, inputRecord, KafkaConstants.KEY, expectedKey);
                     ConsumerRecord<String, Object> record = KafkaTestRecords.awaitRecord(kafkaConsumer, eventId);
                     byte[] valueBytes = KafkaTestRecords.awaitRawRecord(rawKafkaConsumer, new TopicPartition(topic, record.partition()), record.offset()).value();
@@ -96,10 +96,10 @@ class ConfluentAvroIntegrationTests {
         Instant recordTime = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         this.deadLetterOccurrenceService.persistKafkaRecord(WebhookEnvelopeFixtures.frame(pinnedSchemaFixture.writerSchemaId(), datumBytes), recordTime.toEpochMilli());
 
-        DeadLetterOccurrence occurrence = this.deadLetterOccurrenceRepository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+        DeadLetterOccurrence occurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
         Assertions.assertThat(occurrence.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(pinnedSchemaFixture.writerSchemaId(), datumBytes));
         Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(recordTime);
-        Assertions.assertThat(occurrence.replayAccepted()).isFalse();
+        Assertions.assertThat(occurrence.replayCountersValid()).isTrue();
 
         try (ConfigurableApplicationContext freshContext = LiveTestApplication.start("30d")) {
             WebhookEvent webhookEvent = freshContext.getBean(WebhookEnvelopeCodec.class).decode(occurrence.storedWebhookEnvelope());
@@ -123,8 +123,8 @@ class ConfluentAvroIntegrationTests {
                 List<RecordMetadata> records;
                 try (KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()) {
                     records = List.of(
-                            kafkaProducer.send(new ProducerRecord<>(eventTopic, eventId, inputRecords.get(0))).get(15, TimeUnit.SECONDS),
-                            kafkaProducer.send(new ProducerRecord<>(attemptTopic, eventId, inputRecords.get(1))).get(15, TimeUnit.SECONDS)
+                            kafkaProducer.send(new ProducerRecord<>(eventTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(0))).get(15, TimeUnit.SECONDS),
+                            kafkaProducer.send(new ProducerRecord<>(attemptTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(1))).get(15, TimeUnit.SECONDS)
                     );
                 }
 

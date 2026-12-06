@@ -6,6 +6,7 @@ import gregor.config.properties.CassandraStoreProperties;
 import gregor.repository.CassandraStore;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
+import org.apache.commons.lang3.Strings;
 import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.WebApplicationType;
@@ -29,13 +30,16 @@ final class LiveTestApplication {
 
     static ConfigurableApplicationContext start(String retention, Clock clock, UnaryOperator<Object> decorateBean, String... overrides) {
         List<String> arguments = new ArrayList<>(List.of(
-                "--spring.kafka.admin.auto-create=false",
                 "--camel.main.auto-startup=false",
                 "--camel.component.kafka.shutdown-timeout=1000",
                 "--gregor.kafka.listener-concurrency=1",
                 "--gregor.kafka.topics.dead-letter-retention=" + retention
         ));
-        arguments.addAll(List.of(overrides));
+        List<String> overrideArguments = List.of(overrides);
+        if (overrideArguments.stream().noneMatch(argument -> Strings.CS.startsWith(argument, "--spring.kafka.admin.auto-create="))) {
+            arguments.add("--spring.kafka.admin.auto-create=false");
+        }
+        arguments.addAll(overrideArguments);
         return new SpringApplicationBuilder(Application.class)
                 .web(WebApplicationType.NONE)
                 .initializers(

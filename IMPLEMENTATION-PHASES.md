@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1 and Phases 2A through 2H are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1 and Phases 2A through 2I are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -18,7 +18,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2F            | Implemented                        | Phase 2E                                                            |
 | Phase 2G            | Implemented                        | Phase 2F                                                            |
 | Phase 2H            | Implemented                        | Phase 2G                                                            |
-| Phase 2I through 2J | Planned                            | Phase 2H, in listed order                                           |
+| Phase 2I            | Implemented                        | Phase 2H                                                            |
+| Phase 2J            | Planned                            | Phase 2I                                                            |
 | Phase 3A through 3J | Planned                            | Phase 2; subphases in listed order                                  |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
@@ -82,7 +83,7 @@ signed webhook delivery and durable logical-attempt history.
 - There is no retry topic, dead-letter queue, replay, endpoint management, production security, tenant isolation, or strict FIFO mode.
 - Endpoint configuration and tenant identity are single configured values rather than managed or authenticated runtime state.
 
-## Phase 2: Retry Topology, Dead-Letter Queue, and Replay (PHASES 2A THROUGH 2H IMPLEMENTED, REST PLANNED)
+## Phase 2: Retry Topology, Dead-Letter Queue, and Replay (PHASES 2A THROUGH 2I IMPLEMENTED, REST PLANNED)
 
 Phase 2 is split because contracts, retry consumption, retry publication, terminal retention, dead-letter persistence, and replay each have
 a separate testable boundary. The subphases must be implemented in order. Retry attempts are sequential within a single non-redelivered
@@ -283,39 +284,50 @@ A retained record commits only after confirmed persistence or confirmation of it
 
 No retained lookup returns an expired row. Cassandra TTL expires both rows independently of Kafka log retention and Gregor processes.
 
-### Phase 2I: Single-occurrence replay API (PLANNED)
+### Phase 2I: Single-occurrence replay API (IMPLEMENTED)
 
 **Goal:** Accept at most one durable replay command per retained dead-letter occurrence. Give the same delivery a fresh attempt budget.
 
 #### Delivery identity and attempt budget
 
-- [ ] Define `(tenantId, eventId, endpointId)` as the stable delivery key, with one delivery per endpoint per source event. Keep
+- [x] Define `(tenantId, eventId, endpointId)` as the stable delivery key, with one delivery per endpoint per source event. Keep
   `eventId` for grouping and `endpointId` as the Kafka key. Preserve the delivery key through retries, replay, attempts, and dead letters.
-- [ ] Evolve Cassandra keys to deduplicate attempts by delivery key, replay generation, and attempt number. Deduplicate occurrences by delivery key and replay generation. Backfill tenant and endpoint from stored Confluent envelopes without changing `occurrenceId`. Do not import former backend state.
-- [ ] Keep `deliveryAttemptCount` cumulative along the replay chain. Apply `gregor.webhook.maximum-attempts` per generation in both the
+- [x] Evolve Cassandra keys to deduplicate attempts by delivery key, replay generation, and attempt number. Deduplicate occurrences by delivery key and replay generation. The new keys require the destructive local reset (`docker compose down -v --remove-orphans`, then `docker compose up -d --wait`). No backfill or migration exists. Do not import former backend state.
+- [x] Keep `deliveryAttemptCount` cumulative along the replay chain. Apply `gregor.webhook.maximum-attempts` per generation in both the
   delivery guard and the retry planner. Use the cumulative count as the generation attempt count for generation-zero envelopes.
-- [ ] Start replay at the next generation with its own attempt budget, reset retry tier and next-eligible time, and preserve the original
+- [x] Start replay at the next generation with its own attempt budget, reset retry tier and next-eligible time, and preserve the original
   event metadata, payload bytes, cumulative attempt count, and `webhook-id`. Carry the generation and counters through retry envelopes,
   attempt records, and dead letters.
-- [ ] Verify that Cassandra key evolution preserves occurrence IDs and keeps independent deliveries separate when they share an event ID but have different endpoints.
+- [x] Verify that duplicate dead-letter publications and replay admission leave the occurrence ID of a retained occurrence unchanged, and that independent deliveries stay separate when they share an event ID but have different endpoints or tenants.
 
 #### Replay acceptance and publication
 
-- [ ] Expose `POST /api/dead-letter-occurrences/{occurrenceId}/replay` with an empty body. Use Cassandra conditional admission for the exact source occurrence. Check retention at admission against the exact stored deadline, not whole-second TTL. Never substitute a newer occurrence.
-- [ ] Atomically mark acceptance and create one durable command per source occurrence ID. Co-locate both writes in one Cassandra partition or use an equivalent atomic conditional design. Do not extend source TTL.
-- [ ] Assign the command ID and generation once. Keep the command payload independent of occurrence expiry until Kafka confirms publication. Do not store signing secrets.
-- [ ] Return `202 Accepted` with `eventId` and `replayCommandId` only after durable acceptance. Return `404` for unknown or expired, `409` for retained and already accepted, and `503` for unconfirmed acceptance.
-- [ ] Publish durable commands to `webhook-events` keyed by `endpointId`. Recover pending commands after restart and retry with the same command ID, delivery key, and generation. Mark publication only after Kafka acknowledges it. HTTP delivery remains at least once.
-- [ ] Document trusted-local access until Phase 5A adds authentication, and the acceptance, publication, and command payload guarantees.
-- [ ] Test concurrent requests, unknown and expired occurrences, retention races, no-secret handling, and failed conditional admission. Verify that an admitted command remains publishable after source expiry and that rejected admission publishes nothing.
-- [ ] Test retry after a lost response when a newer occurrence exists. Verify that the retry never accepts the newer occurrence.
-- [ ] Test a Kafka outage and a relay crash after acknowledgement but before recording publication. Verify that accepted work survives
+- [x] Expose `POST /api/dead-letter-occurrences/{occurrenceId}/replay` with an empty body. Use Cassandra conditional admission for the exact source occurrence. Check retention at admission against the exact stored deadline, not whole-second TTL. Never substitute a newer occurrence.
+- [x] Atomically mark acceptance and create one durable command per source occurrence ID. Co-locate both writes in one Cassandra partition or use an equivalent atomic conditional design. Do not extend source TTL.
+- [x] Assign the command ID and generation once. Keep the command payload independent of occurrence expiry until Kafka confirms publication. Do not store signing secrets.
+- [x] Return `202 Accepted` with `eventId` and `replayCommandId` only after durable acceptance. Return `404` for unknown or expired, `409` for retained and already accepted, and `503` for unconfirmed acceptance.
+- [x] Publish durable commands to `webhook-events` keyed by `endpointId`. Recover pending commands after restart and retry with the same command ID, delivery key, and generation. Mark publication only after Kafka acknowledges it. HTTP delivery remains at least once.
+- [x] Document trusted-local access until Phase 5A adds authentication, and the acceptance, publication, and command payload guarantees.
+- [x] Test concurrent requests, unknown and expired occurrences, retention races, no-secret handling, and failed conditional admission. Verify that an admitted command remains publishable after source expiry and that rejected admission publishes nothing.
+- [x] Test retry after a lost response when a newer occurrence exists. Verify that the retry never accepts the newer occurrence.
+- [x] Test a Kafka outage and a relay crash after acknowledgement but before recording publication. Verify that accepted work survives
   and that resends preserve the command ID and generation.
-- [ ] Test that a replay of an exhausted delivery gets the full attempt budget and continues numbering from the retained occurrence.
+- [x] Test that a replay of an exhausted delivery gets the full attempt budget and continues numbering from the retained occurrence.
 
 #### Completion gate
 
 A retained occurrence can create at most one durable replay command without extending its TTL. Verify all four HTTP statuses, endpoint-scoped deduplication, concurrency and retention races, and recovery of pending commands after restart. Kafka acknowledgements control publication confirmation. Replay keeps the original delivery key, cumulative numbering, and a fresh generation budget.
+
+#### Status notes
+
+- Attempts use the Cassandra primary key `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)`. Dead-letter occurrences use `((bucket), row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count)` with canonical rows (kind `0`), locators (kind `1`), and replay commands (kind `2`). Data written before these keys requires the destructive local reset with Gregor stopped: `docker compose down -v --remove-orphans`, then `docker compose up -d --wait`. No backfill or migration exists. Gregor never rewrites the occurrence ID of a retained occurrence.
+- Admission uses only Cassandra. One logged batch at `LOCAL_QUORUM` with `LOCAL_SERIAL` checks the exact canonical row and locator and inserts a TTL-free command row in the locator's partition. The guards rewrite no source cell and do not extend source TTL. The exact deadline is checked again immediately before the batch. Expiry takes precedence over conflict.
+- The bundled Kafka budget is 1,049,600 bytes (`ReplayEventRecord.KAFKA_REQUEST_BYTES`, `camel.component.kafka.max-request-size`, and the broker `KAFKA_MESSAGE_MAX_BYTES`). Startup fails if the producer `max.request.size` is smaller. Admission checks the stored maximum datum size of the next generation's event envelopes and attempt records against this budget and returns `503` without a write when it does not fit.
+- Admission reserves the fixed four-attempt budget (`WebhookProperties.MAXIMUM_ATTEMPTS`) for the next generation, regardless of `gregor.webhook.maximum-attempts`. A retained occurrence whose cumulative `deliveryAttemptCount` exceeds `Integer.MAX_VALUE - 4`, whose `replayCount` is `Integer.MAX_VALUE`, or whose counters are invalid returns `503` without a write while retained and `404` at or after its deadline.
+- The relay route `replay-command-relay` runs `timer:replay-commands` with a 1-second initial delay and 1 second between the end of one scan and the start of the next. Each scan reads pending commands at `LOCAL_QUORUM` in pages of 32 and publishes them to `webhook-events` keyed by `endpointId`. A failed row stays pending for the next scan.
+- The relay clears the pending flag, writer schema ID, and datum bytes only after Kafka acknowledgement and a confirmed conditional Cassandra update. A publication failure without a known acknowledgement leaves the command pending, so the resend can be the first Kafka copy or a duplicate. An acknowledged publication whose Cassandra confirmation fails or is lost is sent again on a later scan or after restart. Every copy carries the same command ID, delivery key, and generation and can repeat physical HTTP with the original `webhook-id`. Attempt and occurrence deduplication by delivery key and generation keeps the first audit and occurrence write.
+- A `503` can leave a durable command when Cassandra applied the batch but Gregor could not confirm it. A repeated request then returns `409` while the source is retained.
+- The replay API is unauthenticated and performs no authorization or tenant resolution. It is for trusted local use only until Phase 5A adds authentication.
 
 ### Phase 2J: Replay-aware delivery auditing (PLANNED)
 

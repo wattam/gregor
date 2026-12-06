@@ -21,6 +21,7 @@ camel:
     component:
         kafka:
             lazy-start-producer: true
+            max-request-size: 1049600
             max-poll-interval-ms: 4500000
             additional-properties:
                 "[schema.registry.url]": http://localhost:1

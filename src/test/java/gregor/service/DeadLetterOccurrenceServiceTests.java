@@ -3,14 +3,15 @@ package gregor.service;
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
+import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.OfflineKafkaTest;
+import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -57,13 +58,40 @@ class DeadLetterOccurrenceServiceTests {
         Mockito.when(this.deadLetterOccurrenceIds.create(EVENT_ID)).thenReturn(OCCURRENCE_ID);
     }
 
-    @Test
-    void mapsOnlyValidatedEnvelopeAndMetadataToTheWriteCandidate() {
-        Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(WebhookEnvelopeFixtures.currentEvent("00112233-4455-6677-8899-AABBCCDDEEFF", 2, Instant.EPOCH));
+    @ParameterizedTest
+    @CsvSource({
+            "4, true, 452",
+            "60, true, 453",
+            "-1, false, 452"
+    })
+    void keepsTheOriginalEnvelopeAndRecordsCounterValidityAndReplaySize(int deliveryAttemptCount, boolean replayCountersValid, int replayDatumSize) {
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent("00112233-4455-6677-8899-AABBCCDDEEFF", 2, Instant.EPOCH)).setDeliveryAttemptCount(deliveryAttemptCount).build();
+        Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(webhookEvent);
 
         this.deadLetterOccurrenceService.persistKafkaRecord(this.valueBytes, DEAD_LETTERED_AT.toEpochMilli());
 
-        Mockito.verify(this.deadLetterOccurrenceRepository).insertIfAbsent(new DeadLetterOccurrence(OCCURRENCE_ID, EVENT_ID, 2, this.storedWebhookEnvelope, DEAD_LETTERED_AT, Instant.parse("2026-01-31T12:00:00.123Z"), false));
+        DeliveryKey deliveryKey = new DeliveryKey(UUID.fromString(WebhookEnvelopeFixtures.TENANT_ID), EVENT_ID, UUID.fromString(WebhookEnvelopeFixtures.ENDPOINT_ID));
+        Mockito.verify(this.deadLetterOccurrenceRepository).insertIfAbsent(new DeadLetterOccurrence(
+                OCCURRENCE_ID,
+                deliveryKey,
+                2,
+                this.storedWebhookEnvelope,
+                deliveryAttemptCount,
+                replayDatumSize,
+                replayCountersValid,
+                DEAD_LETTERED_AT,
+                Instant.parse("2026-01-31T12:00:00.123Z")
+        ));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tenantId, Webhook envelope tenant ID must be a UUID", "endpointId, Webhook envelope endpoint ID must be a UUID"})
+    void rejectsInvalidDeliveryIdentityWithoutWritingTheEnvelope(String fieldName, String expectedMessage) {
+        WebhookEvent webhookEvent = WebhookEnvelopeFixtures.currentEvent(EVENT_ID.toString(), 1, null);
+        webhookEvent.put(WebhookEvent.getClassSchema().getField(fieldName).pos(), "1-2-3-4-5");
+        Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(webhookEvent);
+
+        this.assertRejected(DEAD_LETTERED_AT.toEpochMilli(), expectedMessage);
     }
 
     @ParameterizedTest

@@ -115,17 +115,17 @@ class MaximumAttemptsOneIntegrationTests {
                 Assertions.assertThat(KafkaTestRecords.retryEndOffsets(adminClient)).isEqualTo(retryOffsets);
                 KafkaTestRecords.awaitCommit(adminClient, deadLetterConsumerRecord);
                 UUID eventUuid = UUID.fromString(eventId);
-                DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByEventIdAndReplayCount(eventUuid, 0).orElseThrow();
+                DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventUuid), 0).orElseThrow();
                 Assertions.assertThat(deadLetterOccurrence.occurrenceId()).isNotNull().isNotEqualTo(eventUuid);
                 Assertions.assertThat(deadLetterOccurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(deadLetterConsumerRecord.timestamp()));
-                Assertions.assertThat(deadLetterOccurrence.replayAccepted()).isFalse();
+                Assertions.assertThat(deadLetterOccurrence.replayCountersValid()).isTrue();
                 Assertions.assertThat(this.webhookEnvelopeCodec.decode(deadLetterOccurrence.storedWebhookEnvelope())).isEqualTo(deadLetterConsumerRecord.value());
             }
         }
     }
 
     @Test
-    void exposesOnlyTheTwoExistingApplicationHttpEndpoints() {
+    void exposesOnlyTheIngestReplayAndMockReceiverHttpEndpoints() {
         List<RequestMappingInfo> requestMappingInfos = this.requestMappingHandlerMapping
                 .getHandlerMethods()
                 .entrySet()
@@ -135,7 +135,11 @@ class MaximumAttemptsOneIntegrationTests {
                 .toList();
         Assertions.assertThat(requestMappingInfos)
                 .extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods()))
-                .containsExactlyInAnyOrder(Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST)));
+                .containsExactlyInAnyOrder(
+                        Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)),
+                        Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)),
+                        Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST))
+                );
     }
 
     private String postEvent() throws Exception {

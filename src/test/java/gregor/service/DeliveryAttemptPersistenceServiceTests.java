@@ -4,6 +4,7 @@ import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.config.OfflineKafkaTest;
 import gregor.dto.DeliveryOutcome;
+import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.DeliveryAttemptRepository;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -68,19 +69,16 @@ class DeliveryAttemptPersistenceServiceTests {
 
     private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt) {
         Assertions.assertThat(mappedDeliveryAttempt).isEqualTo(new gregor.entity.DeliveryAttempt(
+                new DeliveryAttemptKey(UUID.fromString("00000000-0000-0000-0000-000000000001"), EVENT_ID, UUID.fromString("00000000-0000-0000-0000-000000000002"), 1, 3),
                 ATTEMPT_ID,
-                EVENT_ID,
-                UUID.fromString("00000000-0000-0000-0000-000000000001"),
-                UUID.fromString("00000000-0000-0000-0000-000000000002"),
                 "delivery.test",
-                3,
                 DeliveryOutcome.RETRYABLE_FAILURE,
                 null,
                 25L,
                 Instant.parse("2026-01-01T12:00:00.123Z"),
                 Map.of("type", "TIMEOUT", "exceptionClass", "HttpTimeoutException", "message", "Webhook request timed out."),
                 2,
-                1,
+                2,
                 true
         ));
         Assertions.assertThatThrownBy(() -> mappedDeliveryAttempt.details().put("type", "CONNECTION_FAILURE")).isInstanceOf(UnsupportedOperationException.class);

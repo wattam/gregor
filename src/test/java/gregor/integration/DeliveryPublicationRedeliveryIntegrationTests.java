@@ -80,6 +80,7 @@ import java.util.function.BiFunction;
 
 @UseAdviceWith
 @CamelSpringBootTest
+@Import(CassandraTestRows.class)
 @ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @SpringBootTest(
@@ -92,7 +93,6 @@ import java.util.function.BiFunction;
                 "gregor.kafka.retry-concurrency=1"
         }
 )
-@Import(CassandraTestRows.class)
 class DeliveryPublicationRedeliveryIntegrationTests {
 
     private static final Instant NOW = Instant.parse("2026-07-25T12:00:00.123456789Z");
@@ -153,7 +153,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                 auditRetry,
                 Instant.parse("2026-07-25T11:55:00Z"),
                 fromSourceTopic ? 0 : 1,
-                replay
+                replay,
+                0,
+                null
         );
         PublicationAcknowledgements publicationAcknowledgements = new PublicationAcknowledgements(eventId, auditNumber, failedPublication, inputTopic, false, false, false);
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
@@ -518,8 +520,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     }
 
     private static void assertAudit(ConsumerRecord<String, Object> consumerRecord, String eventId, int number, int retries, int replay, DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {
-        Assertions.assertThat(consumerRecord.key()).isEqualTo(eventId);
+        Assertions.assertThat(consumerRecord.key()).isEqualTo("00000000-0000-0000-0000-000000000002");
         DeliveryAttempt deliveryAttempt = (DeliveryAttempt) consumerRecord.value();
+        Assertions.assertThat(deliveryAttempt.getEventId()).isEqualTo(eventId);
         Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(number);
         Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(deliveryOutcome);
         Assertions.assertThat(deliveryAttempt.getHttpStatus()).isEqualTo(httpStatus);
@@ -574,7 +577,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                     this.retryCount,
                     this.nextEligibleAt,
                     this.previousAttempts,
-                    this.replayCount
+                    this.replayCount,
+                    0,
+                    null
             );
         }
     }

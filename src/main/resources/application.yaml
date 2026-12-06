@@ -46,7 +46,10 @@ camel:
             value-serializer: gregor.avro.ConfluentAvroValueSerializer
             key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
             value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+            # Replay requires a broker acknowledgement before clearing pending commands.
             request-required-acks: all
+            # Keep this at or above the bundled Kafka budget used by replay admission.
+            max-request-size: 1049600
             additional-properties:
                 "[schema.registry.url]": ${SCHEMA_REGISTRY_URL:http://localhost:${SCHEMA_REGISTRY_PORT:8081}}
                 "[auto.register.schemas]": true
@@ -71,6 +74,9 @@ spring:
     cassandra:
         contact-points: ${CASSANDRA_CONTACT_POINTS:localhost:${CASSANDRA_PORT:9042}}
         local-datacenter: datacenter1
+    servlet:
+        multipart:
+            enabled: false
     threads:
         virtual:
             enabled: true

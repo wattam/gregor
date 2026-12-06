@@ -1,5 +1,6 @@
 package gregor.config;
 
+import gregor.avro.ReplayEventRecord;
 import gregor.config.properties.KafkaTopicProperties;
 import gregor.route.WebhookRoute;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
@@ -11,7 +12,9 @@ import org.apache.camel.component.kafka.KafkaComponent;
 import org.apache.camel.component.kafka.consumer.DefaultKafkaManualSyncCommit;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommitFactory;
 import org.apache.camel.spi.ComponentCustomizer;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -24,6 +27,8 @@ import org.springframework.kafka.config.TopicBuilder;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
 
 @AllArgsConstructor
 @Configuration(proxyBeanMethods = false)
@@ -38,6 +43,17 @@ public class KafkaConfiguration {
             // Camel's Spring Kafka bridge misses indexed-only broker lists.
             if (Objects.isNull(kafkaComponent.getConfiguration().getBrokers()) && binder.bind("camel.component.kafka.bridge-spring-kafka-properties", Boolean.class).orElse(true)) {
                 binder.bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class)).ifBound(brokers -> kafkaComponent.getConfiguration().setBrokers(String.join(",", brokers)));
+            }
+
+            Properties producerProperties = kafkaComponent.getConfiguration().createProducerProperties();
+            String requiredAcks = StringUtils.trim(Objects.toString(producerProperties.get(ProducerConfig.ACKS_CONFIG), "all"));
+            if (!Set.of("all", "-1", "1").contains(requiredAcks)) {
+                throw new IllegalArgumentException("Kafka producer acks must require broker acknowledgement for replay");
+            }
+
+            Object maxRequestSize = producerProperties.get(ProducerConfig.MAX_REQUEST_SIZE_CONFIG);
+            if (Integer.parseInt(Objects.toString(maxRequestSize)) < ReplayEventRecord.KAFKA_REQUEST_BYTES) {
+                throw new IllegalArgumentException("Kafka producer max.request.size must be at least " + ReplayEventRecord.KAFKA_REQUEST_BYTES + " bytes for replay");
             }
 
             // Keep Camel from autowiring an endpoint-specific factory onto the shared component.

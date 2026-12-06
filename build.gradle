@@ -112,6 +112,7 @@ dependencies {
     implementation "org.springframework.boot:spring-boot-starter-webmvc"
     implementation "org.apache.camel.springboot:camel-spring-boot-starter"
     implementation "org.apache.camel.springboot:camel-kafka-starter"
+    implementation "org.apache.camel.springboot:camel-timer-starter"
 
     constraints {
         add("implementation", "com.google.guava:guava:${guavaVersion}")

@@ -219,7 +219,7 @@ class RestComponentTests {
     }
 
     private static WebhookEvent event(ByteBuffer payloadByteBuffer) {
-        return new WebhookEvent("event-123", "order.created", "tenant-123", "endpoint-123", Instant.EPOCH, payloadByteBuffer, 0, null, 0, 0);
+        return new WebhookEvent("event-123", "order.created", "tenant-123", "endpoint-123", Instant.EPOCH, payloadByteBuffer, 0, null, 0, 0, 0, null);
     }
 
     private record Fixture(MockRestServiceServer mockRestServiceServer, SignatureComponent signatureComponent, RestComponent restComponent) {}

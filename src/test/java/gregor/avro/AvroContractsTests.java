@@ -48,10 +48,39 @@ class AvroContractsTests {
     void excludesSensitiveFieldsFromTheWireSchemas() {
         Assertions.assertThat(WebhookEvent.getClassSchema().getFields())
                 .extracting(Schema.Field::name)
-                .containsExactly("eventId", "eventType", "tenantId", "endpointId", "createdAt", "payload", "retryCount", "nextEligibleAt", "deliveryAttemptCount", "replayCount");
+                .containsExactly("eventId", "eventType", "tenantId", "endpointId", "createdAt", "payload", "retryCount", "nextEligibleAt", "deliveryAttemptCount", "replayCount", "generationStartAttemptCount", "replayCommandId");
         Assertions.assertThat(DeliveryAttempt.getClassSchema().getFields())
                 .extracting(Schema.Field::name)
-                .containsExactly("attemptId", "eventId", "tenantId", "endpointId", "eventType", "attemptNumber", "outcome", "httpStatus", "latencyMs", "attemptedAt", "details", "retryCount", "replayCount", "deadLettered");
+                .containsExactly(
+                        "attemptId",
+                        "eventId",
+                        "tenantId",
+                        "endpointId",
+                        "eventType",
+                        "attemptNumber",
+                        "outcome",
+                        "httpStatus",
+                        "latencyMs",
+                        "attemptedAt",
+                        "details",
+                        "retryCount",
+                        "replayCount",
+                        "deadLettered",
+                        "generationStartAttemptCount"
+                );
+    }
+
+    @Test
+    void defaultsTheCurrentWireRecordsToNoReplayCommandAndZeroGenerationStart() {
+        for (Schema schema : List.of(WebhookEvent.getClassSchema(), DeliveryAttempt.getClassSchema())) {
+            Schema.Field generationStart = schema.getField("generationStartAttemptCount");
+            Assertions.assertThat(generationStart.schema().getType()).isEqualTo(Schema.Type.INT);
+            Assertions.assertThat(generationStart.defaultVal()).isEqualTo(0);
+        }
+        Schema.Field replayCommandId = WebhookEvent.getClassSchema().getField("replayCommandId");
+        Assertions.assertThat(replayCommandId.hasDefaultValue()).isTrue();
+        Assertions.assertThat(replayCommandId.schema().getTypes()).extracting(Schema::getType).containsExactly(Schema.Type.NULL, Schema.Type.STRING);
+        Assertions.assertThat(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 0, null).getReplayCommandId()).isNull();
     }
 
     @Test

@@ -2,10 +2,11 @@ package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
 import gregor.component.RestComponent;
+import gregor.component.UuidParser;
 import gregor.dto.DeliveryOutcome;
+import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.DeliveryAttemptRepository;
 import lombok.RequiredArgsConstructor;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -30,34 +31,30 @@ public class DeliveryAttemptPersistenceService {
     private final ObjectMapper objectMapper;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
-        this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(
-                parseId(deliveryAttempt.getAttemptId()),
-                parseId(deliveryAttempt.getEventId()),
+        DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(
                 parseId(deliveryAttempt.getTenantId()),
+                parseId(deliveryAttempt.getEventId()),
                 parseId(deliveryAttempt.getEndpointId()),
+                deliveryAttempt.getReplayCount(),
+                deliveryAttempt.getAttemptNumber()
+        );
+        this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(
+                deliveryAttemptKey,
+                parseId(deliveryAttempt.getAttemptId()),
                 deliveryAttempt.getEventType(),
-                deliveryAttempt.getAttemptNumber(),
                 DeliveryOutcome.valueOf(deliveryAttempt.getOutcome().name()),
                 deliveryAttempt.getHttpStatus(),
                 deliveryAttempt.getLatencyMs(),
                 deliveryAttempt.getAttemptedAt(),
                 this.parseDetails(deliveryAttempt.getDetails()),
                 deliveryAttempt.getRetryCount(),
-                deliveryAttempt.getReplayCount(),
+                deliveryAttempt.getGenerationStartAttemptCount(),
                 deliveryAttempt.getDeadLettered()
         ));
     }
 
     private static UUID parseId(String id) {
-        try {
-            UUID uuid = UUID.fromString(id);
-            if (Objects.equals(uuid.toString(), StringUtils.toRootLowerCase(id))) {
-                return uuid;
-            }
-        } catch (IllegalArgumentException | NullPointerException exception) {
-            throw new IllegalArgumentException("Delivery attempt IDs must be UUIDs");
-        }
-        throw new IllegalArgumentException("Delivery attempt IDs must be UUIDs");
+        return UuidParser.parse(id, "Delivery attempt IDs must be UUIDs");
     }
 
     private Map<String, String> parseDetails(ByteBuffer detailsByteBuffer) {

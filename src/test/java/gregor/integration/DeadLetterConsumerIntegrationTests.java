@@ -261,7 +261,7 @@ class DeadLetterConsumerIntegrationTests {
                 input.awaitCommit(recordMetadata);
 
                 DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-                DeadLetterOccurrence occurrence = repository.findByEventIdAndReplayCount(eventId, 0).orElseThrow();
+                DeadLetterOccurrence occurrence = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
                 Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(brokerTimestamp).isAfter(EXPIRED_TIMESTAMP);
                 Assertions.assertThat(occurrence.expiresAt()).isEqualTo(deadline);
                 UUID occurrenceId = occurrence.occurrenceId();
@@ -333,7 +333,7 @@ class DeadLetterConsumerIntegrationTests {
             Assertions.assertThat(input.committed(partition(duplicate))).isEqualTo(duplicate.offset() + 1);
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             Assertions.assertThat(repository.findById(occurrenceId)).isEmpty();
-            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 0)).isEmpty();
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).isEmpty();
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).singleElement().satisfies(row -> {
                 Assertions.assertThat(row.getUuid("occurrence_id")).isEqualTo(occurrenceId);
                 Assertions.assertThat(row.getInstant("dead_lettered_at")).isEqualTo(recordTime);
@@ -502,9 +502,9 @@ class DeadLetterConsumerIntegrationTests {
                 RecordMetadata later = input.send(eventId, 0, Instant.now(), laterValue, new RecordHeaders());
                 input.awaitCommit(later);
                 assertSuccess(input.next(), later);
-                Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 1)).contains(repository.findById(laterOccurrenceId).orElseThrow());
+                Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 1)).contains(repository.findById(laterOccurrenceId).orElseThrow());
             }
-            Optional<DeadLetterOccurrence> priorLaterOccurrence = repository.findByEventIdAndReplayCount(eventId, 1);
+            Optional<DeadLetterOccurrence> priorLaterOccurrence = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 1);
             RecordMetadata conflicting = input.send(eventId, 0, Instant.now(), laterValue, new RecordHeaders());
             UUID followerId = UUID.randomUUID();
             input.send(followerId, 0);
@@ -513,12 +513,12 @@ class DeadLetterConsumerIntegrationTests {
 
             Assertions.assertThat(input.committed(partition(conflicting))).isEqualTo(conflicting.offset());
             assertMissing(applicationContext, StreamKind.OCCURRENCE, followerId);
-            Assertions.assertThat(repository.findByEventIdAndReplayCount(eventId, 1)).isEqualTo(priorLaterOccurrence);
+            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 1)).isEqualTo(priorLaterOccurrence);
             Assertions.assertThat(repository.findById(occurrenceId)).contains(firstWrite);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).hasSize(generationAlreadyStored ? 2 : 1);
             Assertions.assertThat(cassandraTestRows.locatorRows(occurrenceId)).singleElement().satisfies(row -> {
-                Assertions.assertThat(row.getUuid("event_id")).isEqualTo(eventId);
+                Assertions.assertThat(row.getUuid("target_event_id")).isEqualTo(eventId);
                 Assertions.assertThat(row.getInt("target_replay_count")).isZero();
             });
         }
@@ -599,7 +599,7 @@ class DeadLetterConsumerIntegrationTests {
         if (streamKind == StreamKind.ATTEMPT) {
             return LiveTestApplication.rows(applicationContext).attempts(eventId.toString(), "*").stream().findFirst().orElse(null);
         }
-        return applicationContext.getBean(DeadLetterOccurrenceRepository.class).findByEventIdAndReplayCount(eventId, 0).orElse(null);
+        return applicationContext.getBean(DeadLetterOccurrenceRepository.class).findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElse(null);
     }
 
     private static WriteSnapshot captureWrite(ConfigurableApplicationContext applicationContext, StreamKind streamKind, UUID eventId, RecordMetadata recordMetadata) {

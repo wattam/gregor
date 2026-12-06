@@ -343,7 +343,9 @@ class RetryTierConsumerIntegrationTests {
                 retryCount,
                 nextEligibleAt,
                 deliveryAttemptCount,
-                replayCount
+                replayCount,
+                0,
+                null
         );
     }
 

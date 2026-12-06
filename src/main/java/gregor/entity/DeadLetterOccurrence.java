@@ -1,5 +1,6 @@
 package gregor.entity;
 
+import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import org.jspecify.annotations.Nullable;
 import org.springframework.data.annotation.PersistenceCreator;
@@ -16,14 +17,18 @@ import java.util.UUID;
 public record DeadLetterOccurrence(
         @PrimaryKey DeadLetterOccurrenceKey deadLetterOccurrenceKey,
         @Column("occurrence_id") @Nullable UUID occurrenceId,
-        @Column("event_id") @Nullable UUID locatorEventId,
+        @Column("target_tenant_id") @Nullable UUID targetTenantId,
+        @Column("target_event_id") @Nullable UUID targetEventId,
+        @Column("target_endpoint_id") @Nullable UUID targetEndpointId,
         @Column("target_replay_count") @Nullable Integer targetReplayCount,
         @Column("writer_schema_id") @Nullable Integer writerSchemaId,
         @Column("datum_bytes") @Nullable ByteBuffer datumBytes,
+        @Column("delivery_attempt_count") @Nullable Integer deliveryAttemptCount,
+        @Column("replay_datum_size") @Nullable Integer replayDatumSize,
+        @Column("replay_counters_valid") @Nullable Boolean replayCountersValid,
         @Column("dead_lettered_at") @Nullable Instant deadLetteredAt,
         @Column("expires_epoch_second") @Nullable Long expiresEpochSecond,
-        @Column("expires_nano") @Nullable Integer expiresNano,
-        @Column("replay_accepted") @Nullable Boolean replayAccepted
+        @Column("expires_nano") @Nullable Integer expiresNano
 ) {
 
     @PersistenceCreator
@@ -33,18 +38,32 @@ public record DeadLetterOccurrence(
         }
     }
 
-    public DeadLetterOccurrence(UUID occurrenceId, UUID eventId, int replayCount, StoredWebhookEnvelope storedWebhookEnvelope, Instant deadLetteredAt, Instant expiresAt, boolean replayAccepted) {
+    public DeadLetterOccurrence(
+            UUID occurrenceId,
+            DeliveryKey deliveryKey,
+            int replayCount,
+            StoredWebhookEnvelope storedWebhookEnvelope,
+            int deliveryAttemptCount,
+            int replayDatumSize,
+            boolean replayCountersValid,
+            Instant deadLetteredAt,
+            Instant expiresAt
+    ) {
         this(
-                DeadLetterOccurrenceKey.canonical(eventId, replayCount),
+                DeadLetterOccurrenceKey.canonical(deliveryKey, replayCount),
                 occurrenceId,
+                null,
+                null,
                 null,
                 null,
                 storedWebhookEnvelope.writerSchemaId(),
                 ByteBuffer.wrap(storedWebhookEnvelope.datumBytes()),
+                deliveryAttemptCount,
+                replayDatumSize,
+                replayCountersValid,
                 deadLetteredAt,
                 expiresAt.getEpochSecond(),
-                expiresAt.getNano(),
-                replayAccepted
+                expiresAt.getNano()
         );
     }
 
@@ -53,8 +72,8 @@ public record DeadLetterOccurrence(
         return Objects.isNull(this.datumBytes) ? null : this.datumBytes.asReadOnlyBuffer();
     }
 
-    public UUID eventId() {
-        return this.deadLetterOccurrenceKey.rowId();
+    public DeliveryKey deliveryKey() {
+        return new DeliveryKey(this.deadLetterOccurrenceKey.keyTenantId(), this.deadLetterOccurrenceKey.rowId(), this.deadLetterOccurrenceKey.keyEndpointId());
     }
 
     public int replayCount() {

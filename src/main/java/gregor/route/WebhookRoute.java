@@ -114,7 +114,7 @@ public class WebhookRoute extends BaseRoute {
         Message message = exchange.getMessage();
         DeliveryAttempt deliveryAttempt = message.getMandatoryBody(DeliveryAttempt.class);
         message.removeHeaders("*");
-        message.setHeader(KafkaConstants.KEY, deliveryAttempt.getEventId());
+        message.setHeader(KafkaConstants.KEY, deliveryAttempt.getEndpointId());
     }
 
     private void prepareRetryPublication(Exchange exchange) throws InvalidPayloadException {

@@ -21,7 +21,37 @@ import java.util.Objects;
 class KafkaBrokerConfigurationTests {
 
     @ParameterizedTest
+    @ValueSource(strings = {"--camel.component.kafka.max-request-size=1048576", "--camel.component.kafka.additional-properties[max.request.size]=1048576"})
+    void rejectsProducerLimitsTooSmallForReplayAtStartup(String sizeOverride) {
+        Assertions.assertThatThrownBy(() -> {
+            try (
+                    ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class)
+                            .web(WebApplicationType.NONE)
+                            .environment(new MockEnvironment())
+                            .run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", sizeOverride)
+            ) {
+                Assertions.fail("Application started with an undersized producer limit");
+            }
+        }).hasRootCauseMessage("Kafka producer max.request.size must be at least 1049600 bytes for replay");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--camel.component.kafka.request-required-acks=0", "--camel.component.kafka.additional-properties[acks]=0"})
+    void rejectsUnacknowledgedProducersAtStartup(String acksOverride) {
+        Assertions.assertThatThrownBy(() -> {
+            try (
+                    ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class)
+                            .web(WebApplicationType.NONE)
+                            .environment(new MockEnvironment())
+                            .run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", "--camel.component.kafka.enable-idempotence=false", acksOverride)
+            ) {
+                Assertions.fail("Application started without requiring Kafka acknowledgements");
+            }
+        }).hasRootCauseMessage("Kafka producer acks must require broker acknowledgement for replay");
+    }
+
     @NullSource
+    @ParameterizedTest
     @ValueSource(strings = "broker-c.invalid:19094")
     void sharesTheIndexedSpringBrokerListUnlessCamelOverridesIt(String camelBrokers) {
         List<String> arguments = new ArrayList<>(List.of("--spring.config.location=classpath:/kafka-indexed-brokers.yaml"));

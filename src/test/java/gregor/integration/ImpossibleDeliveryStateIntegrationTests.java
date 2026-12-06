@@ -38,10 +38,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+@Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"gregor.webhook.maximum-attempts=4", "camel.component.kafka.max-poll-interval-ms=4500000"})
-@Import(CassandraTestRows.class)
 class ImpossibleDeliveryStateIntegrationTests {
 
     private static final int MAXIMUM_ATTEMPTS = 4;
@@ -170,7 +170,9 @@ class ImpossibleDeliveryStateIntegrationTests {
                 retryCount,
                 nextEligibleAt,
                 deliveryAttemptCount,
-                replayCount
+                replayCount,
+                0,
+                null
         );
     }
 

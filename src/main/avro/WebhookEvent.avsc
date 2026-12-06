@@ -55,6 +55,16 @@
             "name": "replayCount",
             "type": "int",
             "default": 0
+        },
+        {
+            "name": "generationStartAttemptCount",
+            "type": "int",
+            "default": 0
+        },
+        {
+            "name": "replayCommandId",
+            "type": ["null", "string"],
+            "default": null
         }
     ]
 }
