@@ -335,18 +335,28 @@ A retained occurrence can create at most one durable replay command without exte
 
 #### Tasks
 
-- [ ] Keep a distinct Cassandra occurrence and first-write audit history per replay generation. Preserve exact occurrence deadlines.
-- [ ] Record replayed attempts in the normal attempt stream; do not create a synthetic attempt for replay acceptance.
+- [x] Keep a distinct Cassandra occurrence and first-write audit history per replay generation. Preserve exact occurrence deadlines.
+- [x] Record replayed attempts in the normal attempt stream; do not create a synthetic attempt for replay acceptance.
 - [ ] Verify that `webhook-id` stays stable and that each physical request computes its timestamp and signature anew.
-- [ ] Document cumulative numbering, generation-scoped deduplication, and how replay acceptance and publication interact with dead-letter
-  retention. Distinguish logical attempt history from physical request counts.
-- [ ] Test repeated exhaustion and replay, duplicate publications, independent histories across generations, and stable identity with
-  fresh signatures.
+- [x] Document cumulative numbering, generation-scoped deduplication, and how replay acceptance and publication interact with dead-letter
+  retention.
+- [ ] Distinguish logical attempt history from physical request counts in `README.md`.
+- [x] Test duplicate publications and independent histories across generations.
+- [ ] Test repeated exhaustion and replay across at least two replay generations through the replay API.
+- [ ] Test stable identity with fresh signatures across physical requests of one delivery.
 
 #### Completion gate
 
 Repeated generations have independent attempt histories and dead-letter occurrences. Each source occurrence permits at most one durable
 replay acceptance, and all Phase 2 acceptance criteria pass.
+
+#### Status notes
+
+- Phase 2I delivered the generation-scoped storage. Attempts are keyed by delivery key, `replay_count`, and `attempt_number`. Dead-letter occurrences are keyed by delivery key and `replay_count`, and each keeps its exact deadline. `CassandraAuditIntegrationTests.isolatesAttemptsAndOccurrencesByTenantEndpointAndGeneration` and `DeadLetterRetentionIntegrationTests` cover first writes and deadlines per generation.
+- Replay admission writes no attempt row. Replayed attempts continue the cumulative numbering in the normal attempt stream, as covered by `ReplayDeliveryIntegrationTests.deliversAFullFreshBudgetWithCumulativeAuditsAndRejectsAnExhaustedReplayOnTheSourceTopic` for one replay generation.
+- Duplicate dead-letter publications and replay command resends are covered by `CassandraAuditIntegrationTests.overlappingOccurrencesKeepOneWholeFirstWriteAndOnlyOneLocator` and `ReplayRelayIntegrationTests.recoversFromUnconfirmedPublicationUsingTheDurableMarker`.
+- `RestComponent.sendWebhook` reads the clock and signs on every call with `webhook-id` set to the event ID. Tests check that each signature matches its own timestamp but not that two physical requests of one delivery carry different timestamps and signatures.
+- Remaining: an end-to-end test that exhausts, replays, exhausts, and replays again through the API with independent histories for each generation; a fresh-signature test across physical requests; and a `README.md` passage on logical attempts versus physical requests.
 
 ## Phase 3: Endpoint Health and Delivery Protection (PLANNED)
 
