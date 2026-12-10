@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1 and Phases 2A through 2I are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1 and Phases 2A through 2J are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -19,7 +19,7 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2G            | Implemented                        | Phase 2F                                                            |
 | Phase 2H            | Implemented                        | Phase 2G                                                            |
 | Phase 2I            | Implemented                        | Phase 2H                                                            |
-| Phase 2J            | Planned                            | Phase 2I                                                            |
+| Phase 2J            | Implemented                        | Phase 2I                                                            |
 | Phase 3A through 3J | Planned                            | Phase 2; subphases in listed order                                  |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
@@ -83,7 +83,7 @@ signed webhook delivery and durable logical-attempt history.
 - There is no retry topic, dead-letter queue, replay, endpoint management, production security, tenant isolation, or strict FIFO mode.
 - Endpoint configuration and tenant identity are single configured values rather than managed or authenticated runtime state.
 
-## Phase 2: Retry Topology, Dead-Letter Queue, and Replay (PHASES 2A THROUGH 2I IMPLEMENTED, REST PLANNED)
+## Phase 2: Retry Topology, Dead-Letter Queue, and Replay (IMPLEMENTED)
 
 Phase 2 is split because contracts, retry consumption, retry publication, terminal retention, dead-letter persistence, and replay each have
 a separate testable boundary. The subphases must be implemented in order. Retry attempts are sequential within a single non-redelivered
@@ -329,7 +329,7 @@ A retained occurrence can create at most one durable replay command without exte
 - A `503` can leave a durable command when Cassandra applied the batch but Gregor could not confirm it. A repeated request then returns `409` while the source is retained.
 - The replay API is unauthenticated and performs no authorization or tenant resolution. It is for trusted local use only until Phase 5A adds authentication.
 
-### Phase 2J: Replay-aware delivery auditing (PLANNED)
+### Phase 2J: Replay-aware delivery auditing (IMPLEMENTED)
 
 **Goal:** Make repeated generations of one delivery independently auditable.
 
@@ -337,13 +337,13 @@ A retained occurrence can create at most one durable replay command without exte
 
 - [x] Keep a distinct Cassandra occurrence and first-write audit history per replay generation. Preserve exact occurrence deadlines.
 - [x] Record replayed attempts in the normal attempt stream; do not create a synthetic attempt for replay acceptance.
-- [ ] Verify that `webhook-id` stays stable and that each physical request computes its timestamp and signature anew.
+- [x] Verify that `webhook-id` stays stable and that each physical request computes its timestamp and signature anew.
 - [x] Document cumulative numbering, generation-scoped deduplication, and how replay acceptance and publication interact with dead-letter
   retention.
-- [ ] Distinguish logical attempt history from physical request counts in `README.md`.
+- [x] Distinguish logical attempt history from physical request counts in `README.md`.
 - [x] Test duplicate publications and independent histories across generations.
-- [ ] Test repeated exhaustion and replay across at least two replay generations through the replay API.
-- [ ] Test stable identity with fresh signatures across physical requests of one delivery.
+- [x] Test repeated exhaustion and replay across at least two replay generations through the replay API.
+- [x] Test stable identity with fresh signatures across physical requests of one delivery.
 
 #### Completion gate
 
@@ -353,10 +353,11 @@ replay acceptance, and all Phase 2 acceptance criteria pass.
 #### Status notes
 
 - Phase 2I delivered the generation-scoped storage. Attempts are keyed by delivery key, `replay_count`, and `attempt_number`. Dead-letter occurrences are keyed by delivery key and `replay_count`, and each keeps its exact deadline. `CassandraAuditIntegrationTests.isolatesAttemptsAndOccurrencesByTenantEndpointAndGeneration` and `DeadLetterRetentionIntegrationTests` cover first writes and deadlines per generation.
-- Replay admission writes no attempt row. Replayed attempts continue the cumulative numbering in the normal attempt stream, as covered by `ReplayDeliveryIntegrationTests.deliversAFullFreshBudgetWithCumulativeAuditsAndRejectsAnExhaustedReplayOnTheSourceTopic` for one replay generation.
+- Replay admission writes no attempt row. Replayed attempts continue the cumulative numbering in the normal attempt stream. `ReplayDeliveryIntegrationTests.deliversAFullFreshBudgetWithCumulativeAuditsAndRejectsAnExhaustedReplayOnTheSourceTopic` covers one replay generation.
 - Duplicate dead-letter publications and replay command resends are covered by `CassandraAuditIntegrationTests.overlappingOccurrencesKeepOneWholeFirstWriteAndOnlyOneLocator` and `ReplayRelayIntegrationTests.recoversFromUnconfirmedPublicationUsingTheDurableMarker`.
-- `RestComponent.sendWebhook` reads the clock and signs on every call with `webhook-id` set to the event ID. Tests check that each signature matches its own timestamp but not that two physical requests of one delivery carry different timestamps and signatures.
-- Remaining: an end-to-end test that exhausts, replays, exhausts, and replays again through the API with independent histories for each generation; a fresh-signature test across physical requests; and a `README.md` passage on logical attempts versus physical requests.
+- `RestComponent.sendWebhook` reads the clock and signs on every call with `webhook-id` set to the event ID. `RestComponentTests.keepsTheWebhookIdAndSignsEachPhysicalRequestForItsOwnTimestamp` sends one envelope twice and then a later attempt, with a real `SignatureComponent` and a clock that advances by at least one whole second between requests. Every request keeps `webhook-id`, and each carries its own timestamp and a signature that verifies only against that timestamp.
+- `ReplayGenerationsIntegrationTests.auditsRepeatedExhaustionAndReplayAcrossThreeGenerations` exhausts a source record, replays the generation-0 occurrence through the API, exhausts again, replays the generation-1 occurrence through the API, and exhausts generation 2. It verifies independent attempt histories and dead-letter occurrences per generation, `409` without publication on repeated replay requests, and stable `webhook-id` with distinct timestamps and matching signatures on every physical request.
+- The `README.md` section "Logical attempts and physical requests" separates logical attempt rows from physical HTTP requests.
 
 ## Phase 3: Endpoint Health and Delivery Protection (PLANNED)
 

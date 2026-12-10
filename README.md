@@ -150,6 +150,16 @@ If Kafka stores a retry but its acknowledgement is lost, or if Kafka acknowledge
 
 Redelivery, including after a consumer restart, can repeat HTTP with the same `webhook-id` and logical attempt number. The route uses the new HTTP result. A success on redelivery publishes no new dead letter and does not cancel one already stored. Cassandra keeps the first inserted audit for each `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)` even when a repeated attempt has a different outcome or flag. It does not prevent HTTP requests or deduplicate Kafka records. Receivers must handle repeated IDs idempotently.
 
+## Logical attempts and physical requests
+
+An attempt row records one logical attempt. Its key is `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)`. The attempt number is cumulative across replay generations. Deduplication is scoped to the generation: Cassandra keeps the first audit for each attempt number within one `replay_count`.
+
+Physical HTTP requests can outnumber attempt rows. Redelivery of a source, retry, or replayed record, or a replay command resend, can repeat a request under the same logical attempt number. Cassandra keeps only the first audit for that number. A failure before attempt publication can leave a physical request with no row. Attempt rows show logical attempt history, not the number of HTTP requests.
+
+Replay acceptance creates no attempt row. Generation `g + 1` continues numbering from the cumulative `deliveryAttemptCount` of the replayed occurrence. For example, with `WEBHOOK_MAXIMUM_ATTEMPTS=2` and a receiver that always returns `503`, generations 0, 1, and 2 audit attempts 1–2, 3–4, and 5–6 with `generation_start_attempt_count` 0, 2, and 4. Only the last attempt of each generation has `dead_lettered=true`. Each generation stores its own dead-letter occurrence with a distinct occurrence ID and exact deadline.
+
+Every physical request carries the same `webhook-id`, the event ID, across retries, redeliveries, and replays. Each request reads the clock when it is sent, sets `webhook-timestamp` to that epoch second, and carries a `webhook-signature` computed for that timestamp. A repeated request for the same logical attempt sent in a later second has a new timestamp and signature. Receivers deduplicate on `webhook-id` and check each request's own timestamp.
+
 ## Inspect attempts
 
 Replace the keyspace, tenant UUID, event UUID, endpoint UUID, and replay generation with the values to inspect. Optionally add `AND attempt_number = 1` to select one cumulative attempt number.
