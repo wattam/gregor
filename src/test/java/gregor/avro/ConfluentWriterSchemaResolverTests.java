@@ -1,5 +1,6 @@
 package gregor.avro;
 
+import ch.qos.logback.classic.LoggerContext;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import io.confluent.kafka.schemaregistry.client.rest.entities.SchemaReference;
@@ -9,20 +10,30 @@ import org.apache.avro.Schema;
 import org.apache.commons.lang3.StringUtils;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+@ExtendWith(AvroClassSecurityExtension.class)
 class ConfluentWriterSchemaResolverTests {
 
     private static final String UNRESOLVED = "Avro writer schema could not be resolved";
@@ -30,6 +41,9 @@ class ConfluentWriterSchemaResolverTests {
     private static final String RECORD = "{\"type\":\"record\",\"name\":\"fixture.Root\",\"fields\":[{\"name\":\"detail\",\"type\":\"fixture.Detail\"}]}";
     private static final String DETAIL = "{\"type\":\"record\",\"name\":\"fixture.Detail\",\"fields\":[{\"name\":\"verified\",\"type\":\"boolean\"}]}";
     private static final String PRIVATE_MARKER = "private-schema-body";
+    private static final int MAXIMUM_CACHED_SCHEMAS = 1_024;
+    private static final int CONCURRENT_CALLERS = 3;
+    private static final Set<Thread.State> WAITING_STATES = EnumSet.of(Thread.State.WAITING, Thread.State.TIMED_WAITING);
 
     private final RestService schemaRegistryRestService = Mockito.mock(RestService.class);
     private final ConfluentWriterSchemaResolver confluentWriterSchemaResolver = new ConfluentWriterSchemaResolver(new StaticListableBeanFactory(Map.of("registry", this.schemaRegistryRestService)).getBeanProvider(RestService.class));
@@ -224,18 +238,143 @@ class ConfluentWriterSchemaResolverTests {
     }
 
     @Test
-    void evictsTheLeastRecentlyUsedSchemaAbove1024Entries() throws Exception {
-        Mockito.when(this.schemaRegistryRestService.getId(Mockito.anyInt())).thenReturn(root("\"string\"", "AVRO"));
-        for (int writerSchemaId = 1; writerSchemaId <= 1024; writerSchemaId++) {
-            Assertions.assertThat(this.confluentWriterSchemaResolver.resolve(writerSchemaId).getType()).isEqualTo(Schema.Type.STRING);
-        }
-        this.confluentWriterSchemaResolver.resolve(1);
-        this.confluentWriterSchemaResolver.resolve(1025);
-        this.confluentWriterSchemaResolver.resolve(1);
-        this.confluentWriterSchemaResolver.resolve(2);
+    void sharesOneRegistryLookupAcrossConcurrentMissesForTheSameWriterId() throws Exception {
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch releaseLookup = new CountDownLatch(1);
+        Mockito.when(this.schemaRegistryRestService.getId(17)).thenAnswer(_ -> {
+            lookupStarted.countDown();
+            Assertions.assertThat(releaseLookup.await(15, TimeUnit.SECONDS)).isTrue();
+            return root("\"long\"", "AVRO");
+        });
 
-        Mockito.verify(this.schemaRegistryRestService, Mockito.times(1)).getId(1);
-        Mockito.verify(this.schemaRegistryRestService, Mockito.times(2)).getId(2);
+        List<CompletableFuture<Schema>> resolvedSchemas = this.resolveConcurrently(17, lookupStarted, releaseLookup);
+
+        Schema firstSchema = resolvedSchemas.getFirst().get(5, TimeUnit.SECONDS);
+        Assertions.assertThat(firstSchema.getType()).isEqualTo(Schema.Type.LONG);
+        for (CompletableFuture<Schema> resolvedSchema : resolvedSchemas) {
+            Assertions.assertThat(resolvedSchema.get(5, TimeUnit.SECONDS)).isSameAs(firstSchema);
+        }
+        Mockito.verify(this.schemaRegistryRestService, Mockito.times(1)).getId(17);
+        Mockito.verifyNoMoreInteractions(this.schemaRegistryRestService);
+    }
+
+    @Test
+    void givesEveryCallerOfASharedFailedLookupASanitizedFailureAndRetriesOnTheNextCall() throws Exception {
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch releaseLookup = new CountDownLatch(1);
+        Mockito.when(this.schemaRegistryRestService.getId(17)).thenAnswer(_ -> {
+            lookupStarted.countDown();
+            Assertions.assertThat(releaseLookup.await(15, TimeUnit.SECONDS)).isTrue();
+            throw new IOException(PRIVATE_MARKER);
+        }).thenReturn(root("\"long\"", "AVRO"));
+
+        List<CompletableFuture<Schema>> resolvedSchemas = this.resolveConcurrently(17, lookupStarted, releaseLookup);
+
+        for (CompletableFuture<Schema> resolvedSchema : resolvedSchemas) {
+            Assertions.assertThat(resolvedSchema).failsWithin(5, TimeUnit.SECONDS);
+            assertSanitizedFailure(resolvedSchema.exceptionNow(), UNRESOLVED);
+        }
+        Mockito.verify(this.schemaRegistryRestService, Mockito.times(1)).getId(17);
+        Assertions.assertThat(this.confluentWriterSchemaResolver.resolve(17).getType()).isEqualTo(Schema.Type.LONG);
+        Mockito.verify(this.schemaRegistryRestService, Mockito.times(2)).getId(17);
+    }
+
+    @Test
+    void suppressesAvroAndRegistryDiagnosticsForTheWholeLoadOnTheLoadingThread() throws Exception {
+        Logger schemaLogger = LoggerFactory.getLogger(Schema.class);
+        Logger registryLogger = LoggerFactory.getLogger(RestService.class);
+        LoggerContext loggerContext = (LoggerContext) LoggerFactory.getILoggerFactory();
+        WebhookEnvelopeDiagnostics webhookEnvelopeDiagnostics = new WebhookEnvelopeDiagnostics();
+        webhookEnvelopeDiagnostics.start();
+        loggerContext.addTurboFilter(webhookEnvelopeDiagnostics);
+        try {
+            List<Boolean> diagnosticsEnabledDuringLoad = new CopyOnWriteArrayList<>();
+            Mockito.when(this.schemaRegistryRestService.getId(17)).thenAnswer(_ -> {
+                diagnosticsEnabledDuringLoad.add(schemaLogger.isWarnEnabled() || registryLogger.isWarnEnabled());
+                return root(RECORD, "AVRO", new SchemaReference("fixture.Detail", "reference-detail", 2));
+            });
+            Mockito.when(this.schemaRegistryRestService.getVersion("reference-detail", 2)).thenAnswer(_ -> {
+                diagnosticsEnabledDuringLoad.add(schemaLogger.isWarnEnabled() || registryLogger.isWarnEnabled());
+                return reference(DETAIL);
+            });
+
+            Assertions.assertThat(this.confluentWriterSchemaResolver.resolve(17).getFullName()).isEqualTo("fixture.Root");
+
+            Assertions.assertThat(diagnosticsEnabledDuringLoad).containsExactly(false, false);
+            Assertions.assertThat(schemaLogger.isWarnEnabled()).isTrue();
+            Assertions.assertThat(registryLogger.isWarnEnabled()).isTrue();
+        } finally {
+            loggerContext.getTurboFilterList().remove(webhookEnvelopeDiagnostics);
+        }
+    }
+
+    @Test
+    void boundsTheCacheAt1024WriterIds() throws Exception {
+        Mockito.when(this.schemaRegistryRestService.getId(Mockito.anyInt())).thenReturn(root("\"string\"", "AVRO"));
+        for (int pass = 0; pass < 2; pass++) {
+            for (int writerSchemaId = 1; writerSchemaId <= MAXIMUM_CACHED_SCHEMAS; writerSchemaId++) {
+                Assertions.assertThat(this.confluentWriterSchemaResolver.resolve(writerSchemaId).getType()).isEqualTo(Schema.Type.STRING);
+            }
+        }
+        for (int writerSchemaId = 1; writerSchemaId <= MAXIMUM_CACHED_SCHEMAS; writerSchemaId++) {
+            Mockito.verify(this.schemaRegistryRestService, Mockito.times(1)).getId(writerSchemaId);
+        }
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int writerSchemaId = 1; writerSchemaId <= MAXIMUM_CACHED_SCHEMAS + 1; writerSchemaId++) {
+                Assertions.assertThat(this.confluentWriterSchemaResolver.resolve(writerSchemaId).getType()).isEqualTo(Schema.Type.STRING);
+            }
+        }
+        Mockito.verify(this.schemaRegistryRestService, Mockito.atLeast(MAXIMUM_CACHED_SCHEMAS + 2)).getId(Mockito.anyInt());
+    }
+
+    @Test
+    void rejectsALatestVersionReferenceWithoutRequestingAVersion() throws Exception {
+        Mockito.when(this.schemaRegistryRestService.getId(17)).thenReturn(root(RECORD, "AVRO", new SchemaReference("fixture.Detail", "reference-detail", -1)));
+
+        this.assertFailure(17, INVALID);
+        Mockito.verify(this.schemaRegistryRestService, Mockito.times(1)).getId(17);
+        Mockito.verify(this.schemaRegistryRestService, Mockito.never()).getVersion(Mockito.anyString(), Mockito.anyInt());
+        Mockito.verifyNoMoreInteractions(this.schemaRegistryRestService);
+    }
+
+    // Releases the blocked lookup only after every further caller waits, either on the shared load or on its own registry lookup.
+    private List<CompletableFuture<Schema>> resolveConcurrently(int writerSchemaId, CountDownLatch lookupStarted, CountDownLatch releaseLookup) throws InterruptedException {
+        List<CompletableFuture<Schema>> resolvedSchemas = new ArrayList<>();
+        List<Thread> waitingCallers = new ArrayList<>();
+        try {
+            this.startResolving(writerSchemaId, resolvedSchemas);
+            Assertions.assertThat(lookupStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            for (int caller = 0; caller < CONCURRENT_CALLERS; caller++) {
+                waitingCallers.add(this.startResolving(writerSchemaId, resolvedSchemas));
+            }
+            for (Thread waitingCaller : waitingCallers) {
+                awaitWaiting(waitingCaller);
+            }
+        } finally {
+            releaseLookup.countDown();
+        }
+        return resolvedSchemas;
+    }
+
+    private Thread startResolving(int writerSchemaId, List<CompletableFuture<Schema>> resolvedSchemas) {
+        CompletableFuture<Schema> resolvedSchema = new CompletableFuture<>();
+        resolvedSchemas.add(resolvedSchema);
+        return Thread.ofPlatform().daemon().start(() -> {
+            try {
+                resolvedSchema.complete(this.confluentWriterSchemaResolver.resolve(writerSchemaId));
+            } catch (Throwable throwable) {
+                resolvedSchema.completeExceptionally(throwable);
+            }
+        });
+    }
+
+    private static void awaitWaiting(Thread thread) throws InterruptedException {
+        Instant deadline = Instant.now().plusSeconds(5);
+        while (!WAITING_STATES.contains(thread.getState())) {
+            Assertions.assertThat(Instant.now()).as("caller waits for the writer schema").isBefore(deadline);
+            Thread.sleep(5L);
+        }
     }
 
     private void assertReadsCurrentValue(int writerSchemaId, byte... suffixBytes) throws IOException {
@@ -253,10 +392,14 @@ class ConfluentWriterSchemaResolverTests {
     }
 
     private void assertFailure(int writerSchemaId, String message) {
-        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class)
-                .isThrownBy(() -> this.confluentWriterSchemaResolver.resolve(writerSchemaId))
-                .withMessage(message)
-                .withNoCause()
+        assertSanitizedFailure(Assertions.catchThrowable(() -> this.confluentWriterSchemaResolver.resolve(writerSchemaId)), message);
+    }
+
+    private static void assertSanitizedFailure(Throwable throwable, String message) {
+        Assertions.assertThat(throwable)
+                .isExactlyInstanceOf(InvalidWebhookEnvelopeException.class)
+                .hasMessage(message)
+                .hasNoCause()
                 .satisfies(exception -> {
                     Assertions.assertThat(exception.toString()).doesNotContain(PRIVATE_MARKER);
                     Assertions.assertThat(exception.getSuppressed()).isEmpty();

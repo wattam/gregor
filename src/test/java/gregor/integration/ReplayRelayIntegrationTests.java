@@ -335,6 +335,7 @@ class ReplayRelayIntegrationTests {
                         Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
                         Assertions.assertThat(statement.getSerialConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
                         Assertions.assertThat(statement.isTracing()).isFalse();
+                        Assertions.assertThat(statement.isIdempotent()).isFalse();
                         return switch (confirmationReply) {
                             case FAILED_BEFORE_APPLY -> throw new IllegalStateException(PRIVATE_PAYLOAD_DETAIL, new IllegalStateException(SIGNING_SECRET));
                             case NOT_APPLIED -> {

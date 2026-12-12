@@ -5,17 +5,14 @@ import gregor.exception.InvalidWebhookEnvelopeException;
 import org.apache.avro.Schema;
 import org.apache.avro.SchemaParser;
 import org.apache.avro.generic.GenericRecord;
-import org.apache.avro.util.ClassSecurityValidator;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.context.support.GenericApplicationContext;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -26,27 +23,13 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
 
+@ExtendWith(AvroClassSecurityExtension.class)
 class WebhookEnvelopeCodecTests {
 
     private static final String MALFORMED_DATUM = "Webhook envelope datum is malformed";
     private static final String INCOMPATIBLE_SCHEMA = "Webhook envelope writer schema is incompatible";
 
-    private static ClassSecurityValidator.ClassSecurityPredicate previousClassSecurityPredicate;
-
     private final AvroDatumDecoder avroDatumDecoder = new AvroDatumDecoder();
-
-    @BeforeAll
-    static void configureAvroClassSecurity() {
-        previousClassSecurityPredicate = ClassSecurityValidator.getGlobal();
-        try (GenericApplicationContext genericApplicationContext = new GenericApplicationContext()) {
-            new AvroClassSecurityInitializer().initialize(genericApplicationContext);
-        }
-    }
-
-    @AfterAll
-    static void restoreAvroClassSecurity() {
-        ClassSecurityValidator.setGlobal(previousClassSecurityPredicate);
-    }
 
     @ParameterizedTest
     @ValueSource(ints = {Integer.MIN_VALUE, -1, 0})

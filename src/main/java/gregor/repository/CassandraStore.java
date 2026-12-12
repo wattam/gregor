@@ -6,7 +6,7 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Statement;
 
-public record CassandraStore(CqlSession cqlSession, PreparedStatement insertAttempt, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements) {
+public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements) {
 
     ResultSet execute(Statement<?> statement) {
         // Spring manages the shared session's lifecycle.
@@ -16,23 +16,9 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertAtte
     public static CassandraStore initialize(CqlSession cqlSession, String keyspace) {
         String qualifiedKeyspace = CqlIdentifier.fromInternal(keyspace).asCql(true);
         initializeSchema(cqlSession, qualifiedKeyspace);
-        String attempts = qualifiedKeyspace + ".delivery_attempt";
         String occurrences = qualifiedKeyspace + ".dead_letter_occurrence";
         return new CassandraStore(
                 cqlSession,
-                cqlSession.prepare(
-                        """
-                        INSERT INTO %s (
-                            tenant_id, event_id, endpoint_id, replay_count, attempt_number,
-                            attempt_id, event_type, outcome, http_status, latency_ms, attempted_at, details,
-                            retry_count, generation_start_attempt_count, dead_lettered
-                        ) VALUES (
-                            :tenant_id, :event_id, :endpoint_id, :replay_count, :attempt_number,
-                            :attempt_id, :event_type, :outcome, :http_status, :latency_ms, :attempted_at, :details,
-                            :retry_count, :generation_start_attempt_count, :dead_lettered
-                        ) IF NOT EXISTS
-                        """.formatted(attempts)
-                ),
                 cqlSession.prepare(
                         """
                         INSERT INTO %s (

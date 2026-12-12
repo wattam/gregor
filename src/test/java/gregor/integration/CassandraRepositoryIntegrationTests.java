@@ -41,6 +41,7 @@ import org.springframework.data.cassandra.core.CassandraTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -69,6 +70,23 @@ class CassandraRepositoryIntegrationTests {
             "dead_lettered_at",
             "expires_epoch_second",
             "expires_nano"
+    );
+    private static final List<String> ATTEMPT_COLUMNS = List.of(
+            "tenant_id",
+            "event_id",
+            "endpoint_id",
+            "replay_count",
+            "attempt_number",
+            "attempt_id",
+            "event_type",
+            "outcome",
+            "http_status",
+            "latency_ms",
+            "attempted_at",
+            "details",
+            "retry_count",
+            "generation_start_attempt_count",
+            "dead_lettered"
     );
     private static final List<String> LOCATOR_COLUMNS = List.of("target_tenant_id", "target_event_id", "target_endpoint_id", "target_replay_count");
 
@@ -449,8 +467,48 @@ class CassandraRepositoryIntegrationTests {
         }
     }
 
+    @Test
+    void sendsTheAttemptInsertAsAConditionalInsertOfTheMappedEntityColumns() {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", CLOCK, bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)) {
+            DeliveryAttemptRepository deliveryAttemptRepository = applicationContext.getBean(DeliveryAttemptRepository.class);
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            UUID eventId = UUID.randomUUID();
+            DeliveryAttempt withoutHttpStatus = audit(UUID.randomUUID(), eventId, TENANT_ID, STORED_TIME);
+            DeliveryAttempt withHttpStatus = new DeliveryAttempt(
+                    new DeliveryAttemptKey(TENANT_ID, eventId, ENDPOINT_ID, 2, 4),
+                    UUID.randomUUID(),
+                    "audit.test",
+                    DeliveryOutcome.RETRYABLE_FAILURE,
+                    503,
+                    55L,
+                    STORED_TIME.plusSeconds(1),
+                    Map.of("type", "test"),
+                    2,
+                    1,
+                    true
+            );
+
+            deliveryAttemptRepository.insertIfAbsent(withoutHttpStatus);
+            deliveryAttemptRepository.insertIfAbsent(withHttpStatus);
+
+            List<String> attemptInserts = observedStatements(applicationContext.getBean(CqlSession.class)).stream().filter(CassandraRepositoryIntegrationTests::isConditionalWrite).map(CassandraTestRows::cql).toList();
+            Assertions.assertThat(attemptInserts)
+                    .hasSize(2)
+                    .allSatisfy(cql -> Assertions.assertThat(cql).startsWith("INSERT INTO " + cassandraTestRows.table("delivery_attempt") + " (").endsWith(" IF NOT EXISTS").doesNotContain("USING TTL"));
+            Assertions.assertThat(insertedColumns(attemptInserts.getFirst())).containsExactlyInAnyOrderElementsOf(ATTEMPT_COLUMNS.stream().filter(column -> !Objects.equals(column, "http_status")).toList());
+            Assertions.assertThat(insertedColumns(attemptInserts.getLast())).containsExactlyInAnyOrderElementsOf(ATTEMPT_COLUMNS);
+            CassandraTemplate cassandraTemplate = applicationContext.getBean(CassandraTemplate.class);
+            Assertions.assertThat(cassandraTemplate.selectOneById(withoutHttpStatus.deliveryAttemptKey(), DeliveryAttempt.class)).isEqualTo(withoutHttpStatus);
+            Assertions.assertThat(cassandraTemplate.selectOneById(withHttpStatus.deliveryAttemptKey(), DeliveryAttempt.class)).isEqualTo(withHttpStatus);
+        }
+    }
+
     private static boolean isConditionalWrite(Statement<?> statement) {
         return statement instanceof BatchStatement || Strings.CI.startsWith(CassandraTestRows.cql(statement), "INSERT");
+    }
+
+    private static List<String> insertedColumns(String cql) {
+        return Arrays.stream(cql.substring(cql.indexOf('(') + 1, cql.indexOf(')')).split(",")).map(String::strip).toList();
     }
 
     private static void assertPersistenceFailure(Runnable write, String subject) {
@@ -485,8 +543,13 @@ class CassandraRepositoryIntegrationTests {
         Assertions.assertThat(keys).containsExactlyInAnyOrder(expectedKeys);
     }
 
+    // The dead-letter batch reads the [applied] column type from the result set. The mapped attempt insert reads it from the first row.
+    // Spring Data reads wasApplied() before it copies the rows, so the spy answers it from the result read before the row is consumed.
     private static ResultSet corruptAppliedEvidence(ResultSet resultSet, ConfirmationFault confirmationFault) {
         ResultSet observedResultSet = Mockito.spy(resultSet);
+        boolean applied = resultSet.wasApplied();
+        Row firstRow = resultSet.one();
+        Row observedRow = null;
         if (confirmationFault == ConfirmationFault.WRONG_APPLIED_TYPE) {
             ColumnDefinitions columnDefinitions = Mockito.spy(resultSet.getColumnDefinitions());
             int appliedIndex = columnDefinitions.firstIndexOf("[applied]");
@@ -494,15 +557,17 @@ class CassandraRepositoryIntegrationTests {
             Mockito.doReturn(DataTypes.TEXT).when(columnDefinition).getType();
             Mockito.doReturn(columnDefinition).when(columnDefinitions).get(appliedIndex);
             Mockito.doReturn(columnDefinitions).when(observedResultSet).getColumnDefinitions();
-        } else if (confirmationFault == ConfirmationFault.NO_RESULT_ROW) {
-            Mockito.doReturn(null).when(observedResultSet).one();
-        } else {
-            Row row = Mockito.spy(resultSet.one());
-            Mockito.doReturn(true).when(row).isNull(Mockito.anyInt());
-            Mockito.doReturn(true).when(row).isNull("[applied]");
-            Mockito.doReturn(true).when(row).isNull(CqlIdentifier.fromInternal("[applied]"));
-            Mockito.doReturn(row).when(observedResultSet).one();
+            observedRow = Mockito.spy(firstRow);
+            Mockito.doReturn(columnDefinitions).when(observedRow).getColumnDefinitions();
+        } else if (confirmationFault == ConfirmationFault.NULL_APPLIED) {
+            observedRow = Mockito.spy(firstRow);
+            Mockito.doReturn(true).when(observedRow).isNull(Mockito.anyInt());
+            Mockito.doReturn(true).when(observedRow).isNull("[applied]");
+            Mockito.doReturn(true).when(observedRow).isNull(CqlIdentifier.fromInternal("[applied]"));
         }
+        Mockito.doReturn(observedRow, (Object) null).when(observedResultSet).one();
+        Mockito.doReturn(1).when(observedResultSet).getAvailableWithoutFetching();
+        Mockito.doReturn(applied).when(observedResultSet).wasApplied();
         return observedResultSet;
     }
 

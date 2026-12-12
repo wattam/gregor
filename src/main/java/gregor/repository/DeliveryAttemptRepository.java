@@ -1,15 +1,17 @@
 package gregor.repository;
 
-import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
-import com.datastax.oss.driver.api.core.cql.BoundStatement;
-import com.datastax.oss.driver.api.core.cql.ResultSet;
+import com.datastax.oss.driver.api.core.cql.ColumnDefinitions;
+import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.type.DataTypes;
 import gregor.entity.DeliveryAttempt;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.cassandra.core.CassandraTemplate;
+import org.springframework.data.cassandra.core.EntityWriteResult;
+import org.springframework.data.cassandra.core.WriteResult;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.Assert;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -17,7 +19,6 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class DeliveryAttemptRepository {
 
-    private final ObjectProvider<CassandraStore> cassandraStores;
     private final CassandraTemplate cassandraTemplate;
 
     public void insertIfAbsent(DeliveryAttempt deliveryAttempt) {
@@ -26,31 +27,8 @@ public class DeliveryAttemptRepository {
             throw new IllegalArgumentException("Invalid delivery attempt candidate");
         }
         try {
-            CassandraStore cassandraStore = this.cassandraStores.getObject();
-            BoundStatement boundStatement = cassandraStore
-                    .insertAttempt()
-                    .boundStatementBuilder()
-                    .setUuid("tenant_id", deliveryAttempt.tenantId())
-                    .setUuid("event_id", deliveryAttempt.eventId())
-                    .setUuid("endpoint_id", deliveryAttempt.endpointId())
-                    .setInt("replay_count", deliveryAttempt.replayCount())
-                    .setInt("attempt_number", deliveryAttempt.attemptNumber())
-                    .setUuid("attempt_id", deliveryAttempt.attemptId())
-                    .setString("event_type", deliveryAttempt.eventType())
-                    .setString("outcome", deliveryAttempt.outcome().name())
-                    .set("http_status", deliveryAttempt.httpStatus(), Integer.class)
-                    .setLong("latency_ms", deliveryAttempt.latencyMs())
-                    .setInstant("attempted_at", deliveryAttempt.attemptedAt())
-                    .setMap("details", deliveryAttempt.details(), String.class, String.class)
-                    .setInt("retry_count", deliveryAttempt.retryCount())
-                    .setInt("generation_start_attempt_count", deliveryAttempt.generationStartAttemptCount())
-                    .setBoolean("dead_lettered", deliveryAttempt.deadLettered())
-                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
-                    .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                    .setTracing(false)
-                    .setIdempotence(false)
-                    .build();
-            UUID expectedAttemptId = expectedAttemptId(cassandraStore.execute(boundStatement), deliveryAttempt.attemptId());
+            EntityWriteResult<DeliveryAttempt> entityWriteResult = this.cassandraTemplate.insert(deliveryAttempt, ConditionalWriteSettings.IF_NOT_EXISTS_INSERT_OPTIONS);
+            UUID expectedAttemptId = expectedAttemptId(entityWriteResult, deliveryAttempt.attemptId());
             DeliveryAttempt storedAttempt = this.cassandraTemplate.selectOneById(deliveryAttempt.deliveryAttemptKey(), DeliveryAttempt.class);
             if (Objects.nonNull(storedAttempt) && isComplete(storedAttempt) && Objects.equals(expectedAttemptId, storedAttempt.attemptId())) {
                 return;
@@ -61,9 +39,18 @@ public class DeliveryAttemptRepository {
         throw notConfirmed();
     }
 
-    private static UUID expectedAttemptId(ResultSet resultSet, UUID candidateAttemptId) {
-        ConditionalWriteResult conditionalWriteResult = ConditionalWriteResult.read(resultSet);
-        return conditionalWriteResult.applied() ? candidateAttemptId : Objects.requireNonNull(conditionalWriteResult.firstRow().getUuid("attempt_id"));
+    private static UUID expectedAttemptId(WriteResult writeResult, UUID candidateAttemptId) {
+        List<Row> rows = writeResult.getRows();
+        Row firstRow = rows.isEmpty() ? null : rows.getFirst();
+        if (Objects.isNull(firstRow)) {
+            throw notConfirmed();
+        }
+        ColumnDefinitions columnDefinitions = firstRow.getColumnDefinitions();
+        int appliedIndex = columnDefinitions.firstIndexOf("[applied]");
+        if (appliedIndex < 0 || !Objects.equals(columnDefinitions.get(appliedIndex).getType(), DataTypes.BOOLEAN) || firstRow.isNull(appliedIndex)) {
+            throw notConfirmed();
+        }
+        return firstRow.getBoolean(appliedIndex) ? candidateAttemptId : Objects.requireNonNull(firstRow.getUuid("attempt_id"));
     }
 
     private static boolean isComplete(DeliveryAttempt deliveryAttempt) {

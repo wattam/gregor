@@ -46,23 +46,20 @@ public class ReplayCommandRepository {
             DeadLetterOccurrenceKey commandKey = DeadLetterOccurrenceKey.command(occurrenceId);
             Instant expiresAt = deadLetterOccurrence.expiresAt();
             // Leave both guard assignments UNSET so checking the rows does not rewrite their expiring cells.
-            BatchStatement batchStatement = BatchStatement
-                    .builder(DefaultBatchType.LOGGED)
-                    .addStatement(bindSnapshot(replayCommandStatements.guardCanonical(), deadLetterOccurrence, expiresAt)
-                                          .setInt("replay_datum_size", Objects.requireNonNull(deadLetterOccurrence.replayDatumSize()))
-                                          .setInstant("dead_lettered_at", deadLetterOccurrence.deadLetteredAt())
-                                          .build())
-                    .addStatement(bindSource(replayCommandStatements.guardLocator(), deadLetterOccurrence).setUuid("zero", locatorKey.keyTenantId()).build())
-                    .addStatement(bindSnapshot(replayCommandStatements.insertCommand(), deadLetterOccurrence, expiresAt)
-                                          .setUuid("zero", commandKey.keyTenantId())
-                                          .setUuid("command_id", replayCommandId)
-                                          .setInt("next_generation", nextReplayCount)
-                                          .build())
-                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
-                    .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                    .setTracing(false)
-                    .setIdempotence(false)
-                    .build();
+            BatchStatement batchStatement = ConditionalWriteSettings.build(
+                    BatchStatement
+                            .builder(DefaultBatchType.LOGGED)
+                            .addStatement(bindSnapshot(replayCommandStatements.guardCanonical(), deadLetterOccurrence, expiresAt)
+                                                  .setInt("replay_datum_size", Objects.requireNonNull(deadLetterOccurrence.replayDatumSize()))
+                                                  .setInstant("dead_lettered_at", deadLetterOccurrence.deadLetteredAt())
+                                                  .build())
+                            .addStatement(bindSource(replayCommandStatements.guardLocator(), deadLetterOccurrence).setUuid("zero", locatorKey.keyTenantId()).build())
+                            .addStatement(bindSnapshot(replayCommandStatements.insertCommand(), deadLetterOccurrence, expiresAt)
+                                                  .setUuid("zero", commandKey.keyTenantId())
+                                                  .setUuid("command_id", replayCommandId)
+                                                  .setInt("next_generation", nextReplayCount)
+                                                  .build())
+            );
             if (!this.deadLetterRetention.isRetained(expiresAt)) {
                 return Admission.NOT_FOUND;
             }
@@ -115,20 +112,17 @@ public class ReplayCommandRepository {
         try {
             CassandraStore cassandraStore = this.cassandraStores.getObject();
             DeadLetterOccurrenceKey commandKey = DeadLetterOccurrenceKey.command(replayCommand.occurrenceId());
-            BoundStatement boundStatement = cassandraStore
-                    .replayCommandStatements()
-                    .markPublished()
-                    .boundStatementBuilder()
-                    .setInt("bucket", commandKey.bucket())
-                    .setUuid("occurrence", commandKey.rowId())
-                    .setUuid("zero", commandKey.keyTenantId())
-                    .setUuid("command_id", replayCommand.replayCommandId())
-                    .setInstant("published_at", publishedAt)
-                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
-                    .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                    .setTracing(false)
-                    .setIdempotence(false)
-                    .build();
+            BoundStatement boundStatement = ConditionalWriteSettings.build(
+                    cassandraStore
+                            .replayCommandStatements()
+                            .markPublished()
+                            .boundStatementBuilder()
+                            .setInt("bucket", commandKey.bucket())
+                            .setUuid("occurrence", commandKey.rowId())
+                            .setUuid("zero", commandKey.keyTenantId())
+                            .setUuid("command_id", replayCommand.replayCommandId())
+                            .setInstant("published_at", publishedAt)
+            );
             ResultSet resultSet = cassandraStore.execute(boundStatement);
             if (ConditionalWriteResult.read(resultSet).applied() && Objects.isNull(resultSet.one())) {
                 return;

@@ -1,5 +1,7 @@
 package gregor.avro;
 
+import com.github.benmanes.caffeine.cache.AsyncCache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import io.confluent.kafka.schemaregistry.client.rest.entities.SchemaReference;
@@ -16,11 +18,12 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 @Component
 @RequiredArgsConstructor
@@ -29,23 +32,31 @@ public class ConfluentWriterSchemaResolver {
     private static final int MAXIMUM_CACHED_SCHEMAS = 1_024;
 
     private final ObjectProvider<RestService> restServices;
-    private final LinkedHashMap<Integer, Schema> cachedSchemas = new LinkedHashMap<>(16, 0.75f, true);
+    private final AsyncCache<Integer, Schema> cachedSchemas = Caffeine.newBuilder().maximumSize(MAXIMUM_CACHED_SCHEMAS).executor(Runnable::run).buildAsync();
 
     public Schema resolve(int writerSchemaId) {
-        synchronized (this.cachedSchemas) {
-            Schema cachedSchema = this.cachedSchemas.get(writerSchemaId);
-            if (Objects.nonNull(cachedSchema)) {
-                return cachedSchema;
-            }
+        CompletableFuture<Schema> loadingSchema = new CompletableFuture<>();
+        CompletableFuture<Schema> cachedSchema = this.cachedSchemas.asMap().putIfAbsent(writerSchemaId, loadingSchema);
+        if (Objects.isNull(cachedSchema)) {
+            this.load(writerSchemaId, loadingSchema);
+            cachedSchema = loadingSchema;
         }
-        Schema writerSchema = WebhookEnvelopeDiagnostics.withoutAvroSchemaLogging(() -> this.resolveUncached(writerSchemaId));
-        synchronized (this.cachedSchemas) {
-            this.cachedSchemas.put(writerSchemaId, writerSchema);
-            if (this.cachedSchemas.size() > MAXIMUM_CACHED_SCHEMAS) {
-                this.cachedSchemas.pollFirstEntry();
+        try {
+            return cachedSchema.join();
+        } catch (CompletionException exception) {
+            if (exception.getCause() instanceof Error error) {
+                throw error;
             }
+            throw new InvalidWebhookEnvelopeException(exception.getCause().getMessage());
         }
-        return writerSchema;
+    }
+
+    private void load(int writerSchemaId, CompletableFuture<Schema> loadingSchema) {
+        try {
+            loadingSchema.complete(WebhookEnvelopeDiagnostics.withoutAvroSchemaLogging(() -> this.resolveUncached(writerSchemaId)));
+        } catch (RuntimeException | Error exception) {
+            loadingSchema.completeExceptionally(exception);
+        }
     }
 
     private Schema resolveUncached(int writerSchemaId) {

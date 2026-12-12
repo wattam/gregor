@@ -6,6 +6,7 @@ logging:
         org.apache.kafka: WARN
         org.apache.camel: WARN
         org.springframework.data.cassandra: OFF
+        com.github.benmanes.caffeine.cache.LocalAsyncCache: ERROR
 
 gregor:
     cassandra:

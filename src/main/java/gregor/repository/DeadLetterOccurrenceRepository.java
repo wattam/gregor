@@ -1,6 +1,5 @@
 package gregor.repository;
 
-import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
 import com.datastax.oss.driver.api.core.cql.BoundStatementBuilder;
 import com.datastax.oss.driver.api.core.cql.DefaultBatchType;
@@ -173,15 +172,9 @@ public class DeadLetterOccurrenceRepository {
             return Optional.empty();
         }
         try {
-            BatchStatement batchStatement = BatchStatement
-                    .builder(DefaultBatchType.LOGGED)
-                    .addStatement(occurrenceInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
-                    .addStatement(locatorInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
-                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
-                    .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                    .setTracing(false)
-                    .setIdempotence(false)
-                    .build();
+            BatchStatement batchStatement = ConditionalWriteSettings.build(
+                    BatchStatement.builder(DefaultBatchType.LOGGED).addStatement(occurrenceInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build()).addStatement(locatorInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
+            );
             return Optional.of(cassandraStore.execute(batchStatement));
         } catch (RuntimeException exception) {
             throw notConfirmed();
