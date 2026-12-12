@@ -1,5 +1,6 @@
 package gregor.avro;
 
+import com.google.common.io.CountingOutputStream;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.apache.avro.io.BinaryEncoder;
@@ -7,8 +8,8 @@ import org.apache.avro.io.EncoderFactory;
 import org.apache.avro.specific.SpecificDatumWriter;
 import org.apache.avro.specific.SpecificRecordBase;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.UUID;
@@ -16,11 +17,6 @@ import java.util.UUID;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class ReplayEventRecord {
 
-    public static final int KAFKA_REQUEST_BYTES = 1_049_600;
-
-    // Kafka v2 batch (61), producer record bound (21), key (36), key/value lengths (1/4),
-    // empty headers count (1), and Confluent schema ID prefix (5). The value length uses four bytes at the cutoff.
-    private static final int KAFKA_OVERHEAD_BYTES = 61 + 21 + 36 + 1 + 4 + 1 + 5;
     private static final UUID SIZING_ID = new UUID(0, 0);
     private static final Instant MAXIMUM_TIMESTAMP = Instant.ofEpochMilli(Long.MAX_VALUE);
 
@@ -61,18 +57,14 @@ public final class ReplayEventRecord {
     }
 
     private static <T extends SpecificRecordBase> int datumSize(T record) {
-        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-        BinaryEncoder binaryEncoder = EncoderFactory.get().binaryEncoder(byteArrayOutputStream, null);
+        CountingOutputStream countingOutputStream = new CountingOutputStream(OutputStream.nullOutputStream());
+        BinaryEncoder binaryEncoder = EncoderFactory.get().binaryEncoder(countingOutputStream, null);
         try {
             new SpecificDatumWriter<T>(record.getSchema()).write(record, binaryEncoder);
             binaryEncoder.flush();
-            return byteArrayOutputStream.size();
+            return Math.toIntExact(countingOutputStream.getCount());
         } catch (IOException exception) {
             throw new IllegalStateException("Replay datum sizing failed");
         }
-    }
-
-    public static boolean fitsKafka(int datumSize) {
-        return datumSize > 0 && datumSize <= KAFKA_REQUEST_BYTES - KAFKA_OVERHEAD_BYTES;
     }
 }

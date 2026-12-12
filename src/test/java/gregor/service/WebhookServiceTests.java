@@ -11,6 +11,7 @@ import gregor.dto.DeliveryAttemptResult;
 import gregor.dto.DeliveryOutcome;
 import gregor.dto.EventIngestRequest;
 import gregor.dto.RetryPublication;
+import gregor.dto.RetryTier;
 import gregor.dto.WebhookRouteMessage;
 import gregor.exception.EligibilityWaitInterruptedException;
 import gregor.exception.EventPublicationException;
@@ -154,6 +155,16 @@ class WebhookServiceTests {
         Assertions.assertThatThrownBy(() -> webhookService.createAttempt(webhookRouteMessage)).isSameAs(serializationException);
     }
 
+    @Test
+    void exposesTheImmutableRetryScheduleInSuccessorOrder() {
+        Assertions.assertThat(RetryTier.ORDERED).containsExactly(
+                new RetryTier("webhook-events-retry-1m", Duration.ofMinutes(1)),
+                new RetryTier("webhook-events-retry-10m", Duration.ofMinutes(10)),
+                new RetryTier("webhook-events-retry-1h", Duration.ofHours(1))
+        );
+        Assertions.assertThatThrownBy(() -> RetryTier.ORDERED.set(0, RetryTier.ORDERED.getFirst())).isInstanceOf(UnsupportedOperationException.class);
+    }
+
     @ParameterizedTest
     @CsvSource({"0, 1, webhook-events-retry-1m, 2026-07-10T12:01:02.123Z", "1, 2, webhook-events-retry-10m, 2026-07-10T12:10:02.123Z", "2, 3, webhook-events-retry-1h, 2026-07-10T13:00:02.123Z"})
     void plansEachTierFromHttpCompletionPreservingTheEnvelope(int retryCount, int successorCount, String topic, Instant eligibility) {
@@ -174,19 +185,12 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"TIMEOUT, 2, false", "CONNECTION_FAILURE, 2, false", "INVALID_RESPONSE, 2, false", "TIMEOUT, 1, true", "CONNECTION_FAILURE, 1, true", "INVALID_RESPONSE, 1, true"})
+    @CsvSource({"TIMEOUT, 4, false", "TIMEOUT, 2, false", "CONNECTION_FAILURE, 2, false", "INVALID_RESPONSE, 2, false", "TIMEOUT, 1, true", "CONNECTION_FAILURE, 1, true", "INVALID_RESPONSE, 1, true"})
     void appliesTheAttemptBudgetToTransportFailuresWithoutAnHttpStatus(String failureType, int maximumAttempts, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
         WebhookEvent inputWebhookEvent = event(1);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                null,
-                2_123L,
-                Instant.parse("2026-07-10T12:00:00Z"),
-                Instant.parse("2026-07-10T12:00:02.123456789Z"),
-                Map.of("type", failureType)
-        );
-        WebhookEvent expectedWebhookEvent = webhookEvent(1, 1, 0, Instant.parse("2026-07-10T12:01:02.123Z"));
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, 1_000L, Instant.parse("2026-07-10T11:59:59Z"), Instant.parse("2026-07-10T12:00:00Z"), Map.of("type", failureType));
+        WebhookEvent expectedWebhookEvent = webhookEvent(1, 1, 0, Instant.parse("2026-07-10T12:01:00Z"));
 
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(inputWebhookEvent, deliveryAttemptResult);
         Assertions.assertThat(webhookService.requiresDeadLetter(webhookRouteMessage)).isEqualTo(terminal);

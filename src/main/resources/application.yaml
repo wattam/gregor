@@ -69,6 +69,9 @@ management:
                 enabled: false
 
 spring:
+    jackson:
+        deserialization:
+            fail-on-unknown-properties: false
     application:
         name: gregor
     cassandra:

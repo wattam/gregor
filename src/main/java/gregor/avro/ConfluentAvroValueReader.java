@@ -7,7 +7,6 @@ import org.apache.avro.Schema;
 import org.springframework.stereotype.Component;
 
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.Objects;
 
 @Component
@@ -20,7 +19,7 @@ public class ConfluentAvroValueReader {
     private final ConfluentWriterSchemaResolver confluentWriterSchemaResolver;
     private final AvroDatumDecoder avroDatumDecoder = new AvroDatumDecoder();
 
-    public StoredWebhookEnvelope unframeWebhookEvent(byte[] valueBytes) {
+    public StoredWebhookEnvelope unframe(byte[] valueBytes) {
         if (Objects.isNull(valueBytes) || valueBytes.length <= PREFIX_LENGTH || valueBytes[0] != 0) {
             throw new InvalidWebhookEnvelopeException("Confluent Avro value framing is malformed");
         }
@@ -28,15 +27,15 @@ public class ConfluentAvroValueReader {
         if (writerSchemaId <= 0) {
             throw new InvalidWebhookEnvelopeException("Confluent Avro value framing is malformed");
         }
-        return new StoredWebhookEnvelope(writerSchemaId, Arrays.copyOfRange(valueBytes, PREFIX_LENGTH, valueBytes.length));
+        return StoredWebhookEnvelope.fromBuffer(writerSchemaId, ByteBuffer.wrap(valueBytes, PREFIX_LENGTH, valueBytes.length - PREFIX_LENGTH));
     }
 
     public WebhookEvent readWebhookEvent(byte[] valueBytes) {
-        return this.webhookEnvelopeCodec.decode(this.unframeWebhookEvent(valueBytes));
+        return this.webhookEnvelopeCodec.decode(this.unframe(valueBytes));
     }
 
     public DeliveryAttempt readDeliveryAttempt(byte[] valueBytes) {
-        StoredWebhookEnvelope storedWebhookEnvelope = this.unframeWebhookEvent(valueBytes);
+        StoredWebhookEnvelope storedWebhookEnvelope = this.unframe(valueBytes);
         Schema writerSchema = this.confluentWriterSchemaResolver.resolve(storedWebhookEnvelope.writerSchemaId());
         return this.avroDatumDecoder.decodeDatum(writerSchema, storedWebhookEnvelope.datumBytes(), DeliveryAttempt.class, DeliveryAttempt.getClassSchema(), "Delivery attempt");
     }

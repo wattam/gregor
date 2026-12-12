@@ -21,7 +21,7 @@ import java.util.Objects;
 class KafkaBrokerConfigurationTests {
 
     @ParameterizedTest
-    @ValueSource(strings = {"--camel.component.kafka.max-request-size=1048576", "--camel.component.kafka.additional-properties[max.request.size]=1048576"})
+    @ValueSource(strings = {"--camel.component.kafka.max-request-size=1049599", "--camel.component.kafka.additional-properties[max.request.size]=1049599"})
     void rejectsProducerLimitsTooSmallForReplayAtStartup(String sizeOverride) {
         Assertions.assertThatThrownBy(() -> {
             try (

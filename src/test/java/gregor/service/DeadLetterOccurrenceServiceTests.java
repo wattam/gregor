@@ -54,7 +54,7 @@ class DeadLetterOccurrenceServiceTests {
     @BeforeEach
     void supplyFramedFixture() {
         Mockito.doReturn(DEAD_LETTERED_AT).when(this.clock).instant();
-        Mockito.when(this.confluentAvroValueReader.unframeWebhookEvent(this.valueBytes)).thenReturn(this.storedWebhookEnvelope);
+        Mockito.when(this.confluentAvroValueReader.unframe(this.valueBytes)).thenReturn(this.storedWebhookEnvelope);
         Mockito.when(this.deadLetterOccurrenceIds.create(EVENT_ID)).thenReturn(OCCURRENCE_ID);
     }
 

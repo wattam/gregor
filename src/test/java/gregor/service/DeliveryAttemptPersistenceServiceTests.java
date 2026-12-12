@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -35,19 +36,24 @@ class DeliveryAttemptPersistenceServiceTests {
     @Test
     void passesTypedAuditFieldsIncludingNullStatusAndAReadOnlyDetailsCopy() {
         DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, "{\"type\":\"TIMEOUT\",\"exceptionClass\":\"HttpTimeoutException\",\"message\":\"Webhook request timed out.\"}");
+        ByteBuffer detailsByteBuffer = ByteBuffer.allocateDirect(deliveryAttempt.getDetails().remaining() + 2).put((byte) 0xff).put(deliveryAttempt.getDetails()).put((byte) 0xff);
+        int limit = detailsByteBuffer.capacity() - 1;
+        detailsByteBuffer.position(1).limit(limit);
+        deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField("details").pos(), detailsByteBuffer.asReadOnlyBuffer());
         this.deliveryAttemptPersistenceService.persist(deliveryAttempt);
 
         ArgumentCaptor<gregor.entity.DeliveryAttempt> deliveryAttemptCaptor = ArgumentCaptor.forClass(gregor.entity.DeliveryAttempt.class);
         Mockito.verify(this.deliveryAttemptRepository).insertIfAbsent(deliveryAttemptCaptor.capture());
         this.assertAudit(deliveryAttemptCaptor.getValue());
-        Assertions.assertThat(deliveryAttempt.getDetails().position()).isZero();
+        Assertions.assertThat(deliveryAttempt.getDetails().position()).isOne();
+        Assertions.assertThat(deliveryAttempt.getDetails().limit()).isEqualTo(limit);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"attemptId", "eventId", "tenantId", "endpointId"})
     void rejectsInvalidIdsWithoutEchoingTheInputOrWriting(String fieldName) {
         DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, "{}");
-        deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField(fieldName).pos(), "private-id");
+        deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField(fieldName).pos(), "1-2-3-4-5");
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt IDs must be UUIDs").withNoCause();
         Mockito.verifyNoInteractions(this.deliveryAttemptRepository);

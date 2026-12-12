@@ -99,7 +99,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     private static final String ATTEMPT_TOPIC = WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC;
     private static final String DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
     private static final String PAYLOAD_MARKER = "terminal-private-payload-marker";
-    private static final String[] DELAYED_TOPICS = {WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC, DEAD_LETTER_TOPIC};
+    private static final String[] DELAYED_TOPICS = {"webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h", DEAD_LETTER_TOPIC};
     private static final String SIGNING_SECRET = "whsec_MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
     private static final ExpectedAudit SUCCESSFUL_AUDIT = new ExpectedAudit(DeliveryOutcome.SUCCEEDED, 204, false);
@@ -563,7 +563,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     private record TerminalInput(String topic, int previousAttempts, int retryCount, int replayCount, Instant nextEligibleAt, ExpectedAudit audit) {
 
         private static final TerminalInput SOURCE = new TerminalInput(WebhookRoute.WEBHOOK_EVENT_TOPIC, 0, 0, 0, null, new ExpectedAudit(DeliveryOutcome.PERMANENT_FAILURE, 400, true));
-        private static final TerminalInput LAST_RETRY = new TerminalInput(WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC, 3, 3, 2, Instant.parse("2026-07-25T11:55:00Z"), new ExpectedAudit(DeliveryOutcome.RETRYABLE_FAILURE, 503, true));
+        private static final TerminalInput LAST_RETRY = new TerminalInput("webhook-events-retry-1h", 3, 3, 2, Instant.parse("2026-07-25T11:55:00Z"), new ExpectedAudit(DeliveryOutcome.RETRYABLE_FAILURE, 503, true));
 
         WebhookEvent newEvent() {
             byte[] payloadBytes = ("{ \"private\": \"" + PAYLOAD_MARKER + " é\" }").getBytes(StandardCharsets.UTF_8);

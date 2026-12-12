@@ -36,7 +36,7 @@ configurations {
 }
 
 String camelVersion = "4.23.0"
-String confluentVersion = "8.2.2"
+String confluentVersion = "8.2.5"
 String avroVersion = "1.12.2"
 String guavaVersion = "33.8.0-jre"
 dependencyManagement {
@@ -46,63 +46,43 @@ dependencyManagement {
     }
 }
 
-// Declare the modules whose APIs Gregor uses. Keep modules already on the application classpath in implementation.
-Map<String, List<String>> sourceDependencies = [
-        implementation    : [
-                "ch.qos.logback:logback-classic",
-                "ch.qos.logback:logback-core",
-                "com.fasterxml.jackson.core:jackson-annotations",
-                "io.confluent:kafka-avro-serializer:${confluentVersion}",
-                "io.confluent:kafka-schema-serializer:${confluentVersion}",
-                "io.confluent:kafka-schema-registry-client:${confluentVersion}",
-                "jakarta.validation:jakarta.validation-api",
-                "org.apache.avro:avro:${avroVersion}",
-                "org.apache.camel:camel-api",
-                "org.apache.camel:camel-core-model",
-                "org.apache.camel:camel-core-processor",
-                "org.apache.camel:camel-kafka",
-                "org.apache.camel:camel-kafka-common",
-                "org.apache.camel:camel-mock",
-                "org.apache.camel:camel-util",
-                "org.apache.cassandra:java-driver-core",
-                "org.apache.commons:commons-lang3",
-                "org.apache.kafka:kafka-clients",
-                "org.hibernate.validator:hibernate-validator",
-                "org.jspecify:jspecify",
-                "org.slf4j:slf4j-api",
-                "org.springframework.boot:spring-boot",
-                "org.springframework.boot:spring-boot-autoconfigure",
-                "org.springframework.boot:spring-boot-cassandra",
-                "org.springframework.boot:spring-boot-validation",
-                "org.springframework.data:spring-data-cassandra",
-                "org.springframework.data:spring-data-commons",
-                "org.springframework.kafka:spring-kafka",
-                "org.springframework:spring-beans",
-                "org.springframework:spring-context",
-                "org.springframework:spring-core",
-                "org.springframework:spring-web",
-                "org.springframework:spring-webmvc",
-                "tools.jackson.core:jackson-core",
-                "tools.jackson.core:jackson-databind"
-        ],
-        testImplementation: [
-                "org.apache.camel:camel-test-spring-junit5",
-                "org.assertj:assertj-core",
-                "org.junit.jupiter:junit-jupiter-api",
-                "org.junit.jupiter:junit-jupiter-params",
-                "org.mockito:mockito-core",
-                "org.springframework.boot:spring-boot-test",
-                "org.springframework:spring-test"
-        ]
-]
-
 dependencies {
-    sourceDependencies.each {
-        configurationName, modules ->
-            modules.each {
-                module -> add(configurationName, module)
-            }
-    }
+    implementation "ch.qos.logback:logback-classic"
+    implementation "ch.qos.logback:logback-core"
+    implementation "com.fasterxml.jackson.core:jackson-annotations"
+    implementation "com.google.guava:guava:${guavaVersion}"
+    implementation "io.confluent:kafka-avro-serializer:${confluentVersion}"
+    implementation "io.confluent:kafka-schema-serializer:${confluentVersion}"
+    implementation "io.confluent:kafka-schema-registry-client:${confluentVersion}"
+    implementation "jakarta.validation:jakarta.validation-api"
+    implementation "org.apache.avro:avro:${avroVersion}"
+    implementation "org.apache.camel:camel-api"
+    implementation "org.apache.camel:camel-core-model"
+    implementation "org.apache.camel:camel-core-processor"
+    implementation "org.apache.camel:camel-kafka"
+    implementation "org.apache.camel:camel-kafka-common"
+    implementation "org.apache.camel:camel-util"
+    implementation "org.apache.cassandra:java-driver-core"
+    implementation "org.apache.commons:commons-lang3"
+    implementation "org.apache.kafka:kafka-clients"
+    implementation "org.hibernate.validator:hibernate-validator"
+    implementation "org.jspecify:jspecify"
+    implementation "org.slf4j:slf4j-api"
+    implementation "org.springframework.boot:spring-boot"
+    implementation "org.springframework.boot:spring-boot-autoconfigure"
+    implementation "org.springframework.boot:spring-boot-cassandra"
+    implementation "org.springframework.boot:spring-boot-jackson"
+    implementation "org.springframework.boot:spring-boot-validation"
+    implementation "org.springframework.data:spring-data-cassandra"
+    implementation "org.springframework.data:spring-data-commons"
+    implementation "org.springframework.kafka:spring-kafka"
+    implementation "org.springframework:spring-beans"
+    implementation "org.springframework:spring-context"
+    implementation "org.springframework:spring-core"
+    implementation "org.springframework:spring-web"
+    implementation "org.springframework:spring-webmvc"
+    implementation "tools.jackson.core:jackson-core"
+    implementation "tools.jackson.core:jackson-databind"
 
     implementation "org.springframework.boot:spring-boot-starter-actuator"
     implementation "org.springframework.boot:spring-boot-starter-cassandra"
@@ -110,18 +90,26 @@ dependencies {
     implementation "org.springframework.boot:spring-boot-starter-restclient"
     implementation "org.springframework.boot:spring-boot-starter-validation"
     implementation "org.springframework.boot:spring-boot-starter-webmvc"
-    implementation "org.apache.camel.springboot:camel-spring-boot-starter"
+    implementation("org.apache.camel.springboot:camel-spring-boot-starter") {
+        // Both fixture starters bring camel-mock into production.
+        exclude group: "org.apache.camel.springboot", module: "camel-mock-starter"
+        exclude group: "org.apache.camel.springboot", module: "camel-dataset-starter"
+    }
     implementation "org.apache.camel.springboot:camel-kafka-starter"
     implementation "org.apache.camel.springboot:camel-timer-starter"
-
-    constraints {
-        add("implementation", "com.google.guava:guava:${guavaVersion}")
-    }
 
     compileOnly "org.projectlombok:lombok"
     annotationProcessor "org.projectlombok:lombok"
     annotationProcessor "org.springframework.boot:spring-boot-configuration-processor"
 
+    testImplementation "org.apache.camel:camel-mock"
+    testImplementation "org.apache.camel:camel-test-spring-junit5"
+    testImplementation "org.assertj:assertj-core"
+    testImplementation "org.junit.jupiter:junit-jupiter-api"
+    testImplementation "org.junit.jupiter:junit-jupiter-params"
+    testImplementation "org.mockito:mockito-core"
+    testImplementation "org.springframework.boot:spring-boot-test"
+    testImplementation "org.springframework:spring-test"
     testImplementation "org.springframework.boot:spring-boot-starter-webmvc-test"
 
     testCompileOnly "org.projectlombok:lombok"
@@ -131,24 +119,6 @@ dependencies {
 
     mockitoAgent("org.mockito:mockito-core") {
         transitive = false
-    }
-}
-
-// Remove transitive paths to those modules without excluding the direct declarations.
-["implementation", "compileOnly", "runtimeOnly", "testImplementation", "testCompileOnly", "testRuntimeOnly"].each { configurationName ->
-    List<String> modules = sourceDependencies.implementation
-    if (configurationName.startsWith("test")) {
-        modules += sourceDependencies.testImplementation
-    }
-    configurations.named(configurationName) {
-        dependencies.withType(ExternalModuleDependency).configureEach { dependency ->
-            modules.each { notation ->
-                String[] coordinates = notation.split(":")
-                if (dependency.group != coordinates[0] || dependency.name != coordinates[1]) {
-                    dependency.exclude(group: coordinates[0], module: coordinates[1])
-                }
-            }
-        }
     }
 }
 

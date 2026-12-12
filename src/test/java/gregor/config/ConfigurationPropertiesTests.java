@@ -19,6 +19,7 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
 import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.logging.LogLevel;
 import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
@@ -47,6 +48,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 class ConfigurationPropertiesTests {
@@ -229,6 +231,70 @@ class ConfigurationPropertiesTests {
         Assertions.assertThat(documentedPropertyNames).containsAll(configuredPropertyNames);
     }
 
+    @ParameterizedTest
+    @CsvSource({"receiver-url, receiverUrl", "signing-secret, signingSecret", "connection-timeout, connectionTimeout", "response-timeout, responseTimeout", "receiver-timestamp-tolerance, receiverTimestampTolerance"})
+    void requiresWebhookSettingsEvenWithoutClientBeans(String missingProperty, String field) {
+        Map<String, String> settings = Map.of(
+                "receiver-url", "http://localhost:1/hooks",
+                "signing-secret", "whsec_Z3JlZ29yLWxvY2FsLWRldmVsb3BtZW50LXNlY3JldA==",
+                "connection-timeout", "2s",
+                "response-timeout", "5s",
+                "receiver-timestamp-tolerance", "5m",
+                "maximum-attempts", "4"
+        );
+        String[] properties = settings.entrySet().stream().filter(entry -> !Objects.equals(entry.getKey(), missingProperty)).map(entry -> "gregor.webhook." + entry.getKey() + "=" + entry.getValue()).toArray(String[]::new);
+        new ApplicationContextRunner(ExpectedStartupFailureContext::new)
+                .withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment"))
+                .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class))
+                .withUserConfiguration(WebhookPropertiesConfiguration.class)
+                .withPropertyValues(properties)
+                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining(field));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"signing-secret, '   ', signingSecret", "connection-timeout, 0s, connectionTimeout", "connection-timeout, -1ns, connectionTimeout", "receiver-timestamp-tolerance, -1ns, receiverTimestampTolerance"})
+    void rejectsInvalidWebhookSettingsDuringBinding(String property, String value, String field) {
+        this.invalidPropertiesApplicationContextRunner
+                .withPropertyValues("gregor.webhook." + property + "=" + value)
+                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining(field));
+    }
+
+    @Test
+    void acceptsZeroToleranceAndResponseTimeoutWithPositiveConnectionTimeout() {
+        this.applicationContextRunner
+                .withPropertyValues("gregor.webhook.receiver-timestamp-tolerance=0s", "gregor.webhook.response-timeout=0s", "gregor.webhook.connection-timeout=1ns")
+                .run(context -> {
+                    WebhookProperties webhookProperties = context.getBean(WebhookProperties.class);
+                    Assertions.assertThat(webhookProperties.receiverTimestampTolerance()).isEqualTo(Duration.ZERO);
+                    Assertions.assertThat(webhookProperties.responseTimeout()).isEqualTo(Duration.ZERO);
+                    Assertions.assertThat(webhookProperties.connectionTimeout()).isEqualTo(Duration.ofNanos(1));
+                });
+    }
+
+    @Test
+    void bootMapperIgnoresUnknownFieldsAndOmitsOnlyEmptyProperties() {
+        this.applicationContextRunner
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfiguration.class)
+                .run(context -> {
+                    Assertions.assertThat(context).hasSingleBean(ObjectMapper.class);
+                    Assertions.assertThat(context.getEnvironment().getRequiredProperty("spring.jackson.deserialization.fail-on-unknown-properties", Boolean.class)).isFalse();
+                    ObjectMapper objectMapper = context.getBean(ObjectMapper.class);
+                    String input = """
+                                   {"unknown":1,"empty":"","items":["","kept"],"values":{"empty":""}}
+                                   """;
+                    MapperFixture mapperFixture = objectMapper.readValue(input, MapperFixture.class);
+                    Assertions.assertThat(mapperFixture).isEqualTo(new MapperFixture("", List.of("", "kept"), Map.of("empty", "")));
+                    Assertions.assertThat(objectMapper.readTree(objectMapper.writeValueAsBytes(mapperFixture))).isEqualTo(objectMapper.readTree(
+                            """
+                            {"items":["","kept"],"values":{"empty":""}}
+                            """
+                    ));
+                });
+    }
+
+    private record MapperFixture(String empty, List<String> items, Map<String, String> values) {}
+
     @Test
     void acceptsMaximumAttemptsFromOneThroughFour() {
         for (int maximumAttempts = 1; maximumAttempts <= 4; maximumAttempts++) {
@@ -336,6 +402,10 @@ class ConfigurationPropertiesTests {
             LoggingSystem.get(ExpectedStartupFailureContext.class.getClassLoader()).setLogLevel(ExpectedStartupFailureContext.class.getName(), LogLevel.ERROR);
         }
     }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(WebhookProperties.class)
+    private static class WebhookPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(KafkaTopicProperties.class)

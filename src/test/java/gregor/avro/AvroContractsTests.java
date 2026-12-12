@@ -133,7 +133,8 @@ class AvroContractsTests {
     @Test
     void stripsOnlyTheFiveBytePrefixAndUsesABigEndianSchemaId() {
         byte[] valueBytes = HexFormat.of().parseHex("000102030400ff7b");
-        StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframeWebhookEvent(valueBytes);
+        StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframe(valueBytes);
+        Arrays.fill(valueBytes, (byte) 0);
 
         Assertions.assertThat(storedWebhookEnvelope.writerSchemaId()).isEqualTo(16_909_060);
         Assertions.assertThat(storedWebhookEnvelope.datumBytes()).containsExactly(0x00, 0xff, 0x7b);

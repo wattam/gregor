@@ -67,7 +67,7 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
     private static final Instant INITIAL_INSTANT = Instant.parse("2026-07-25T12:00:00Z");
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
-    private static final String RETRY_ROUTE_ID = KafkaTestRecords.consumerRoute(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC);
+    private static final String RETRY_ROUTE_ID = KafkaTestRecords.consumerRoute("webhook-events-retry-1m");
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
 
     @Autowired

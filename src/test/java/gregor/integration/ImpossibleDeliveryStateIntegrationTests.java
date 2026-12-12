@@ -50,9 +50,9 @@ class ImpossibleDeliveryStateIntegrationTests {
     private static final String PAYLOAD_MARKER = "impossible-state-payload-marker";
     private static final String[] DOWNSTREAM_TOPICS = {
             WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC,
-            WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC,
-            WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC,
-            WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC,
+            "webhook-events-retry-1m",
+            "webhook-events-retry-10m",
+            "webhook-events-retry-1h",
             WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC
     };
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
@@ -95,12 +95,12 @@ class ImpossibleDeliveryStateIntegrationTests {
     void discardsMalformedRetryEnvelopesWithoutDeliveryOrDownstreamPublicationAndCommitsOffsets() throws Exception {
         Instant now = Instant.now();
         List<RetryRecord> malformedRetryRecords = List.of(
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, event("retry-exhausted.test", MAXIMUM_ATTEMPTS, 0, 0, now)),
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, event("retry-negative-attempt-count.test", -1, 0, 0, now)),
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, event("retry-negative-retry-count.test", 0, -1, 0, now)),
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, event("retry-negative-replay-count.test", 0, 0, -1, now)),
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, event("retry-null-eligibility.test", 0, 0, 0, null)),
-                new RetryRecord(WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC, event("retry-distant-eligibility.test", 0, 0, 0, now.plus(Duration.ofHours(2))))
+                new RetryRecord("webhook-events-retry-1m", event("retry-exhausted.test", MAXIMUM_ATTEMPTS, 0, 0, now)),
+                new RetryRecord("webhook-events-retry-1m", event("retry-negative-attempt-count.test", -1, 0, 0, now)),
+                new RetryRecord("webhook-events-retry-1m", event("retry-negative-retry-count.test", 0, -1, 0, now)),
+                new RetryRecord("webhook-events-retry-1m", event("retry-negative-replay-count.test", 0, 0, -1, now)),
+                new RetryRecord("webhook-events-retry-10m", event("retry-null-eligibility.test", 0, 0, 0, null)),
+                new RetryRecord("webhook-events-retry-1h", event("retry-distant-eligibility.test", 0, 0, 0, now.plus(Duration.ofHours(2))))
         );
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> expectedDownstreamOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, DOWNSTREAM_TOPICS));

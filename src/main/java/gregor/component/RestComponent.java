@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,7 +43,7 @@ public class RestComponent {
     }
 
     public DeliveryAttemptResult sendWebhook(WebhookEvent webhookEvent) {
-        byte[] requestBodyBytes = copyPayload(webhookEvent.getPayload());
+        byte[] requestBodyBytes = ByteBuffers.copyRemaining(webhookEvent.getPayload());
         Instant attemptedAt = Instant.now(this.clock);
         long webhookTimestamp = attemptedAt.getEpochSecond();
         String signature = this.signatureComponent.sign(webhookEvent.getEventId(), webhookTimestamp, requestBodyBytes);
@@ -122,13 +121,6 @@ public class RestComponent {
             return new TransportFailure("CONNECTION_FAILURE", transportIOException);
         }
         return new TransportFailure("INVALID_RESPONSE", restClientException);
-    }
-
-    private static byte[] copyPayload(ByteBuffer payloadByteBuffer) {
-        ByteBuffer duplicateByteBuffer = payloadByteBuffer.duplicate();
-        byte[] payloadBytes = new byte[duplicateByteBuffer.remaining()];
-        duplicateByteBuffer.get(payloadBytes);
-        return payloadBytes;
     }
 
     private static long elapsedMilliseconds(long startNanos) {

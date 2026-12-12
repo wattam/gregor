@@ -1,11 +1,9 @@
 package gregor.avro;
 
+import gregor.component.Interrupts;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
-import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.header.Headers;
-
-import java.util.Objects;
 
 public class ConfluentAvroValueSerializer extends KafkaAvroSerializer {
 
@@ -19,12 +17,7 @@ public class ConfluentAvroValueSerializer extends KafkaAvroSerializer {
         try {
             return WebhookEnvelopeDiagnostics.withoutAvroSchemaLogging(() -> super.serialize(topicName, headers, record));
         } catch (RuntimeException | StackOverflowError exception) {
-            for (Throwable throwable = exception; Objects.nonNull(throwable); throwable = throwable.getCause()) {
-                if (throwable instanceof InterruptedException || throwable instanceof InterruptException) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+            Interrupts.restoreIfNeeded(exception);
             throw new SerializationException("Confluent Avro value serialization failed");
         }
     }

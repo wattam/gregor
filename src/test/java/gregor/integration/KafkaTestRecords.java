@@ -2,7 +2,6 @@ package gregor.integration;
 
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.WebhookEvent;
-import gregor.route.WebhookRoute;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
 import io.confluent.kafka.serializers.schema.id.PrefixSchemaIdDeserializer;
@@ -38,7 +37,7 @@ import java.util.stream.Collectors;
 @NoArgsConstructor
 final class KafkaTestRecords {
 
-    private static final String[] RETRY_TOPICS = {WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC};
+    private static final String[] RETRY_TOPICS = {"webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h"};
 
     static AdminClient adminClient() {
         return AdminClient.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, brokers()));

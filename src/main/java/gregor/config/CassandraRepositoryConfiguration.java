@@ -5,7 +5,6 @@ import gregor.config.properties.CassandraStoreProperties;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.entity.DeliveryAttempt;
 import gregor.repository.CassandraStore;
-import gregor.repository.DeliveryAttemptRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,10 +13,8 @@ import org.springframework.data.cassandra.SessionFactory;
 import org.springframework.data.cassandra.core.CassandraTemplate;
 import org.springframework.data.cassandra.core.convert.MappingCassandraConverter;
 import org.springframework.data.cassandra.core.mapping.CassandraMappingContext;
-import org.springframework.data.cassandra.repository.config.EnableCassandraRepositories;
 
 @Configuration(proxyBeanMethods = false)
-@EnableCassandraRepositories(basePackageClasses = DeliveryAttemptRepository.class)
 public class CassandraRepositoryConfiguration {
 
     @Bean

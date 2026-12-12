@@ -67,7 +67,7 @@ class RetryTierConsumerIntegrationTests {
     private static final Duration SESSION_TIMEOUT = Duration.ofSeconds(6);
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
-    private static final List<String> RETRY_TOPICS = List.of(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC);
+    private static final List<String> RETRY_TOPICS = List.of("webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h");
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
 
     @Autowired
@@ -111,14 +111,14 @@ class RetryTierConsumerIntegrationTests {
     @Test
     void acceptsARetryRecordExactlyAtTheEligibilityInstantWithoutAPositiveWait() throws Exception {
         WebhookEvent webhookEvent = event("exact-eligibility.test", 0, 7, 3, ELIGIBILITY_INSTANT);
-        this.send(WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, webhookEvent);
+        this.send("webhook-events-retry-10m", webhookEvent);
         Map<String, Object> attemptColumns = this.awaitAttemptRow(webhookEvent.getEventId());
         Assertions.assertThat(attemptColumns).containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("retry_count", 7).containsEntry("replay_count", 3).containsEntry("dead_lettered", false);
     }
 
     @Test
     void deliversAnOverdueBacklogRecordWhenItsRetryRouteStarts() throws Exception {
-        String topic = WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC;
+        String topic = "webhook-events-retry-1h";
         String routeId = retryConsumerUri(topic);
         WebhookEvent webhookEvent = event("overdue-startup.test", 2, 2, 1, ELIGIBILITY_INSTANT.minusSeconds(600));
         boolean routeRestarted = false;
@@ -142,7 +142,7 @@ class RetryTierConsumerIntegrationTests {
 
     @Test
     void eligibilityWaitBlocksOnlyThePartitionsAssignedToTheWaitingConsumer() throws Exception {
-        String topic = WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC;
+        String topic = "webhook-events-retry-1h";
         RetryPartitionSelection retryPartitionSelection = this.retryPartitionSelection(topic);
         WebhookEvent waitingWebhookEvent = event("waiting-tier.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(1));
         WebhookEvent sameConsumerWebhookEvent = event("same-consumer.test", 0, 2, 0, ELIGIBILITY_INSTANT);
@@ -166,7 +166,7 @@ class RetryTierConsumerIntegrationTests {
             Assertions.assertThat(waitingStartedCountDownLatch.await(15, TimeUnit.SECONDS)).isTrue();
             this.send(topic, sameConsumerWebhookEvent, retryPartitionSelection.sameConsumerPartition());
             this.send(topic, otherConsumerWebhookEvent, retryPartitionSelection.otherConsumerPartition());
-            this.send(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, otherTierWebhookEvent);
+            this.send("webhook-events-retry-1m", otherTierWebhookEvent);
             this.send(WebhookRoute.WEBHOOK_EVENT_TOPIC, sourceWebhookEvent);
 
             for (WebhookEvent independentWebhookEvent : List.of(otherConsumerWebhookEvent, otherTierWebhookEvent, sourceWebhookEvent)) {
@@ -185,7 +185,7 @@ class RetryTierConsumerIntegrationTests {
 
     @Test
     void keepsHeartbeatingWhileEligibilityWaitExceedsTheSessionTimeout() throws Exception {
-        String topic = WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC;
+        String topic = "webhook-events-retry-1h";
         RetryPartitionSelection retryPartitionSelection = this.retryPartitionSelection(topic);
         TopicPartition waitingTopicPartition = new TopicPartition(topic, retryPartitionSelection.waitingPartition());
         String initialConsumerId;
@@ -221,7 +221,7 @@ class RetryTierConsumerIntegrationTests {
         WebhookEvent webhookEvent = event("cumulative-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
         WebhookEvent unrelatedWebhookEvent = event("unrelated-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
         TEST_RECEIVER.failOnly(webhookEvent.getEventId());
-        String inputTopic = WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC;
+        String inputTopic = "webhook-events-retry-1m";
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> expectedRetryOffsets = new HashMap<>(KafkaTestRecords.retryEndOffsets(adminClient));
             Map<TopicPartition, Long> expectedDeadLetterOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, "webhook-events-dead-letter"));
@@ -271,7 +271,8 @@ class RetryTierConsumerIntegrationTests {
             List<List<TopicPartition>> memberAssignments = consumerGroupDescription
                     .members()
                     .stream()
-                    .map(memberDescription -> memberDescription.assignment()
+                    .map(memberDescription -> memberDescription
+                            .assignment()
                             .topicPartitions()
                             .stream()
                             .filter(topicPartition -> Objects.equals(topic, topicPartition.topic()))

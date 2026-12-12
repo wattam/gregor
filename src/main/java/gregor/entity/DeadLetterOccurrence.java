@@ -1,5 +1,6 @@
 package gregor.entity;
 
+import gregor.component.ByteBuffers;
 import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import org.jspecify.annotations.Nullable;
@@ -34,7 +35,7 @@ public record DeadLetterOccurrence(
     @PersistenceCreator
     public DeadLetterOccurrence {
         if (Objects.nonNull(datumBytes)) {
-            datumBytes = ByteBuffer.wrap(copyBytes(datumBytes)).asReadOnlyBuffer();
+            datumBytes = ByteBuffer.wrap(ByteBuffers.copyRemaining(datumBytes)).asReadOnlyBuffer();
         }
     }
 
@@ -57,7 +58,7 @@ public record DeadLetterOccurrence(
                 null,
                 null,
                 storedWebhookEnvelope.writerSchemaId(),
-                ByteBuffer.wrap(storedWebhookEnvelope.datumBytes()),
+                storedWebhookEnvelope.datumBuffer(),
                 deliveryAttemptCount,
                 replayDatumSize,
                 replayCountersValid,
@@ -89,13 +90,6 @@ public record DeadLetterOccurrence(
 
     public StoredWebhookEnvelope storedWebhookEnvelope() {
         int schemaId = Objects.isNull(this.writerSchemaId) ? 0 : this.writerSchemaId;
-        return new StoredWebhookEnvelope(schemaId, Objects.isNull(this.datumBytes) ? null : copyBytes(this.datumBytes));
-    }
-
-    private static byte[] copyBytes(ByteBuffer byteBuffer) {
-        ByteBuffer duplicateByteBuffer = byteBuffer.duplicate();
-        byte[] bytes = new byte[duplicateByteBuffer.remaining()];
-        duplicateByteBuffer.get(bytes);
-        return bytes;
+        return StoredWebhookEnvelope.fromBuffer(schemaId, this.datumBytes);
     }
 }

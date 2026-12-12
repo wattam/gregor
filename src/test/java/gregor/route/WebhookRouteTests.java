@@ -421,7 +421,7 @@ class WebhookRouteTests {
                 WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT,
                 adviceWithRouteBuilder -> {
                     adviceWithRouteBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to(ATTEMPT_OUTPUT);
-                    adviceWithRouteBuilder.weaveByToUri("kafka:" + WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC).replace().to(RETRY_OUTPUT);
+                    adviceWithRouteBuilder.weaveByToUri("kafka:webhook-events-retry-1m").replace().to(RETRY_OUTPUT);
                     adviceWithRouteBuilder.interceptSendToEndpoint("kafka:webhook-events-dead-letter").skipSendToOriginalEndpoint().to(DEAD_LETTER_OUTPUT);
                 }
         );

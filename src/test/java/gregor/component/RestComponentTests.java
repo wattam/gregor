@@ -211,8 +211,9 @@ class RestComponentTests {
         AtomicReference<Instant> currentInstantReference = new AtomicReference<>(sentAtInstants.getFirst());
         RestClient.Builder restClientBuilder = RestClient.builder();
         MockRestServiceServer mockRestServiceServer = MockRestServiceServer.bindTo(restClientBuilder).build();
-        SignatureComponent signatureComponent = new SignatureComponent(WebhookPropertiesFixtures.create(SIGNING_SECRET, Duration.ofMinutes(5)));
-        RestComponent restComponent = new RestComponent(restClientBuilder.build(), signatureComponent, clock(currentInstantReference), WebhookPropertiesFixtures.create());
+        Clock clock = clock(currentInstantReference);
+        SignatureComponent signatureComponent = new SignatureComponent(WebhookPropertiesFixtures.create(SIGNING_SECRET, Duration.ofMinutes(5)), clock);
+        RestComponent restComponent = new RestComponent(restClientBuilder.build(), signatureComponent, clock, WebhookPropertiesFixtures.create());
         List<MockClientHttpRequest> mockClientHttpRequests = new ArrayList<>();
         for (int requestIndex = 0; requestIndex < webhookEvents.size(); requestIndex++) {
             mockRestServiceServer.expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI)).andRespond(clientHttpRequest -> {

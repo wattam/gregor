@@ -105,13 +105,14 @@ class ReplayControllerTests {
         Mockito.verifyNoInteractions(this.deadLetterOccurrenceRepository, this.replayCommandRepository);
     }
 
-    @Test
-    void acceptsAnEmptyBodyWithACanonicalUppercaseIdAndReturnsOnlyTheAcknowledgementFields() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"A8FAED6A-4455-4677-8899-AABBCCDDEEFF", "a8faed6a-4455-4677-8899-aabbccddeeff"})
+    void acceptsAnEmptyBodyWithACanonicalIdAndReturnsOnlyTheAcknowledgementFields(String occurrenceId) throws Exception {
         DeadLetterOccurrence occurrence = retainedOccurrence();
         Mockito.when(this.deadLetterOccurrenceRepository.findById(OCCURRENCE_ID)).thenReturn(Optional.of(occurrence));
         Mockito.when(this.replayCommandRepository.admit(Mockito.eq(occurrence), Mockito.any(UUID.class), Mockito.eq(3))).thenReturn(ReplayCommandRepository.Admission.ACCEPTED);
 
-        MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.post(REPLAY_PATH, "A8FAED6A-4455-4677-8899-AABBCCDDEEFF").contentType(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+        MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.post(REPLAY_PATH, occurrenceId).contentType(MediaType.APPLICATION_JSON)).andReturn().getResponse();
 
         ArgumentCaptor<UUID> replayCommandIdCaptor = ArgumentCaptor.forClass(UUID.class);
         Mockito.verify(this.replayCommandRepository).admit(Mockito.eq(occurrence), replayCommandIdCaptor.capture(), Mockito.eq(3));

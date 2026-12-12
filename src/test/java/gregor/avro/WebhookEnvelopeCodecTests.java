@@ -51,13 +51,30 @@ class WebhookEnvelopeCodecTests {
     @ParameterizedTest
     @ValueSource(ints = {Integer.MIN_VALUE, -1, 0})
     void rejectsNonpositiveWriterId(int writerSchemaId) {
+        assertFailure(() -> StoredWebhookEnvelope.fromBuffer(writerSchemaId, null), "Webhook envelope writer schema ID must be positive");
         assertFailure(() -> new StoredWebhookEnvelope(writerSchemaId, new byte[]{1}), "Webhook envelope writer schema ID must be positive");
     }
 
     @Test
     void rejectsMissingDatum() {
+        assertFailure(() -> StoredWebhookEnvelope.fromBuffer(17, null), MALFORMED_DATUM);
+        assertFailure(() -> StoredWebhookEnvelope.fromBuffer(17, ByteBuffer.allocate(1).position(1)), MALFORMED_DATUM);
         assertFailure(() -> new StoredWebhookEnvelope(17, null), MALFORMED_DATUM);
         assertFailure(() -> new StoredWebhookEnvelope(17, new byte[0]), MALFORMED_DATUM);
+    }
+
+    @Test
+    void snapshotsOnlyRemainingBytesAndReturnsIndependentReadOnlyViews() {
+        ByteBuffer byteBuffer = ByteBuffer.wrap(new byte[]{9, 1, 2, 8}, 1, 2);
+        StoredWebhookEnvelope storedWebhookEnvelope = StoredWebhookEnvelope.fromBuffer(17, byteBuffer);
+        Assertions.assertThat(byteBuffer.position()).isOne();
+        Assertions.assertThat(byteBuffer.limit()).isEqualTo(3);
+        byteBuffer.put(1, (byte) 0);
+        ByteBuffer datumByteBuffer = storedWebhookEnvelope.datumBuffer();
+        Assertions.assertThat(datumByteBuffer.isReadOnly()).isTrue();
+        Assertions.assertThat(datumByteBuffer.get()).isEqualTo((byte) 1);
+        Assertions.assertThat(storedWebhookEnvelope.datumBuffer()).isEqualTo(ByteBuffer.wrap(new byte[]{1, 2}));
+        Assertions.assertThat(storedWebhookEnvelope).isEqualTo(new StoredWebhookEnvelope(17, new byte[]{1, 2}));
     }
 
     @Test
@@ -83,10 +100,7 @@ class WebhookEnvelopeCodecTests {
     @ValueSource(strings = {"", "ffc08000"})
     void decodesOpaquePayloadBytesWithoutTextValidation(String payloadHex) throws IOException {
         byte[] payloadBytes = HexFormat.of().parseHex(payloadHex);
-        WebhookEvent inputWebhookEvent = WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
-                .setPayload(ByteBuffer.wrap(payloadBytes))
-                .build();
+        WebhookEvent inputWebhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT)).setPayload(ByteBuffer.wrap(payloadBytes)).build();
 
         WebhookEvent webhookEvent = this.decode(WebhookEvent.getClassSchema(), WebhookEnvelopeFixtures.writeDatum(inputWebhookEvent));
 
@@ -110,10 +124,7 @@ class WebhookEnvelopeCodecTests {
                 """
         );
         byte[] payloadBytes = HexFormat.of().parseHex("ffc08000");
-        WebhookEvent webhookEvent = WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
-                .setPayload(ByteBuffer.wrap(payloadBytes))
-                .build();
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT)).setPayload(ByteBuffer.wrap(payloadBytes)).build();
         // A sized block of two ints, an unsized block of one int, then the terminator.
         byte[] datumBytes = WebhookEnvelopeFixtures.appendBytes(WebhookEnvelopeFixtures.writeDatum(webhookEvent), HexFormat.of().parseHex("03040204020600"));
         WebhookEnvelopeFixtures.assertIdentityAndPayload(this.decode(writerSchema, datumBytes), WebhookEnvelopeFixtures.EVENT_ID, payloadBytes);
@@ -234,11 +245,7 @@ class WebhookEnvelopeCodecTests {
 
     private static Schema withReplacedField(String fieldName, String replacementName, Schema fieldSchema) {
         Schema currentSchema = WebhookEvent.getClassSchema();
-        List<Schema.Field> fields = currentSchema
-                .getFields()
-                .stream()
-                .map(field -> Objects.equals(field.name(), fieldName) ? new Schema.Field(replacementName, fieldSchema) : new Schema.Field(field, field.schema()))
-                .toList();
+        List<Schema.Field> fields = currentSchema.getFields().stream().map(field -> Objects.equals(field.name(), fieldName) ? new Schema.Field(replacementName, fieldSchema) : new Schema.Field(field, field.schema())).toList();
         return Schema.createRecord(currentSchema.getName(), null, currentSchema.getNamespace(), false, fields);
     }
 

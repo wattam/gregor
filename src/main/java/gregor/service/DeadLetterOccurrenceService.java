@@ -30,7 +30,7 @@ public class DeadLetterOccurrenceService {
     private final DeadLetterOccurrenceRepository deadLetterOccurrenceRepository;
 
     public void persistKafkaRecord(byte[] valueBytes, @Nullable Object timestamp) {
-        StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframeWebhookEvent(valueBytes);
+        StoredWebhookEnvelope storedWebhookEnvelope = this.confluentAvroValueReader.unframe(valueBytes);
         WebhookEvent webhookEvent = this.webhookEnvelopeCodec.decode(storedWebhookEnvelope);
         UUID eventId = UuidParser.parse(webhookEvent.getEventId(), "Webhook envelope event ID must be a UUID");
         UUID tenantId = UuidParser.parse(webhookEvent.getTenantId(), "Webhook envelope tenant ID must be a UUID");

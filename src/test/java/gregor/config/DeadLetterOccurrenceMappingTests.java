@@ -3,6 +3,7 @@ package gregor.config;
 import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.entity.DeadLetterOccurrenceKey;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -12,6 +13,32 @@ import java.time.Instant;
 import java.util.UUID;
 
 class DeadLetterOccurrenceMappingTests {
+
+    @Test
+    void snapshotsTheCassandraWindowBeforeTheDriverCanReuseIt() {
+        DeliveryKey deliveryKey = new DeliveryKey(UUID.randomUUID(), UUID.fromString("00112233-4455-6677-8899-aabbccddeeff"), UUID.randomUUID());
+        ByteBuffer byteBuffer = ByteBuffer.wrap(new byte[]{9, 1, 2, 8}, 1, 2);
+        DeadLetterOccurrence deadLetterOccurrence = new DeadLetterOccurrence(
+                DeadLetterOccurrenceKey.canonical(deliveryKey, 2),
+                UUID.fromString("a8faed6a-4455-4677-8899-aabbccddeeff"),
+                null,
+                null,
+                null,
+                null,
+                17,
+                byteBuffer,
+                4,
+                180,
+                true,
+                Instant.EPOCH,
+                60L,
+                0
+        );
+        Assertions.assertThat(byteBuffer.position()).isOne();
+        Assertions.assertThat(byteBuffer.limit()).isEqualTo(3);
+        byteBuffer.put(1, (byte) 42);
+        Assertions.assertThat(deadLetterOccurrence.storedWebhookEnvelope()).isEqualTo(new StoredWebhookEnvelope(17, new byte[]{1, 2}));
+    }
 
     @Test
     void preservesTheExactDeadlineAndDoesNotExposeMutableDatumStorageOrPosition() {

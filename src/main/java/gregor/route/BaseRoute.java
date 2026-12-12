@@ -1,12 +1,12 @@
 package gregor.route;
 
+import gregor.component.Interrupts;
 import org.apache.camel.Exchange;
 import org.apache.camel.LoggingLevel;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
 import org.apache.camel.model.RouteDefinition;
-import org.apache.kafka.common.errors.InterruptException;
 
 import java.util.Objects;
 
@@ -56,12 +56,7 @@ public abstract class BaseRoute extends RouteBuilder {
         try {
             this.commitOffset(exchange);
         } catch (RuntimeException exception) {
-            for (Throwable throwable = exception; Objects.nonNull(throwable); throwable = throwable.getCause()) {
-                if (throwable instanceof InterruptedException || throwable instanceof InterruptException) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+            Interrupts.restoreIfNeeded(exception);
             throw new IllegalStateException("Kafka persistence offset commit failed");
         }
     }

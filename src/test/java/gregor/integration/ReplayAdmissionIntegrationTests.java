@@ -12,10 +12,14 @@ import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.dto.DeliveryKey;
+import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.repository.ReplayCommandRepository;
+import gregor.service.DeadLetterOccurrenceService;
 import gregor.service.ReplayRelayService;
+import org.apache.avro.SchemaParser;
+import org.apache.avro.generic.GenericRecord;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -57,6 +61,31 @@ class ReplayAdmissionIntegrationTests {
     private final Clock clock = Mockito.mock(Clock.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(DEAD_LETTERED_AT.minusSeconds(60));
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void retainsWriterOnlyBytesThroughAdmissionAndPendingCommandReads() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith("{\"name\":\"writerMarker\",\"type\":\"boolean\"}");
+        int writerSchemaId = DeadLetterTestRecords.register("gregor-it-pending-" + eventId, schemaJson, List.of());
+        GenericRecord genericRecord = WebhookEnvelopeFixtures.genericEvent(SchemaParser.parseSingle(schemaJson), eventId.toString(), 2, null);
+        genericRecord.put("writerMarker", true);
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+        StoredWebhookEnvelope expectedStoredWebhookEnvelope = new StoredWebhookEnvelope(writerSchemaId, datumBytes);
+        try (
+                ReplayTestStore replayTestStore = new ReplayTestStore();
+                LiveReplayApplication application = this.start(replayTestStore)
+        ) {
+            application.get(DeadLetterOccurrenceService.class).persistKafkaRecord(WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), DEAD_LETTERED_AT.toEpochMilli());
+            DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = application.get(DeadLetterOccurrenceRepository.class);
+            DeadLetterOccurrence deadLetterOccurrence = deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 2).orElseThrow();
+            Assertions.assertThat(deadLetterOccurrence.storedWebhookEnvelope()).isEqualTo(expectedStoredWebhookEnvelope);
+            UUID commandId = this.acceptedCommand(application.post(deadLetterOccurrence.occurrenceId()), eventId.toString());
+            Row row = pendingCommand(application, deadLetterOccurrence.occurrenceId());
+            assertCommand(row, deadLetterOccurrence, commandId, writerSchemaId, datumBytes);
+            Assertions.assertThat(application.get(ReplayCommandRepository.class).readPending(row).storedWebhookEnvelope()).isEqualTo(expectedStoredWebhookEnvelope);
+            Assertions.assertThat(deadLetterOccurrenceRepository.findLatestByDeliveryKey(deadLetterOccurrence.deliveryKey())).contains(deadLetterOccurrence);
+        }
+    }
 
     @Test
     void acceptsOneConcurrentRequestPerExactOccurrenceWithoutChangingSourceOrLocatorCells() throws Exception {

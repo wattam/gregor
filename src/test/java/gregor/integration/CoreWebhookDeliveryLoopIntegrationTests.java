@@ -107,7 +107,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     private static final String SIGNING_SECRET = "whsec_" + Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
     private static final String KAFKA_CLIENT_ID = "gregor-it-core-" + UUID.randomUUID();
-    private static final String RETRY_TOPIC = WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC;
+    private static final String RETRY_TOPIC = "webhook-events-retry-1m";
 
     @LocalServerPort
     private int serverPort;
@@ -378,7 +378,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     void deadLettersTransportFailuresAndAuditsNullHttpStatusWhenNoHigherTierExists(boolean timeout) throws Exception {
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(event("transport.test")).setCreatedAt(Instant.parse("2026-07-25T11:55:00Z")).setRetryCount(3).setDeliveryAttemptCount(2).setNextEligibleAt(Instant.EPOCH).build();
         WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(webhookEvent).setEventId(UUID.randomUUID().toString()).build();
-        String topic = WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC;
+        String topic = "webhook-events-retry-1h";
         TEST_RECEIVER.failTransportOnly(webhookEvent.getEventId(), timeout);
         try (
                 AdminClient adminClient = KafkaTestRecords.adminClient();

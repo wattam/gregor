@@ -58,6 +58,8 @@ class KafkaRouteConfigurationTests {
             Assertions.assertThat(kafkaEndpoint.getConfiguration().getBrokers()).isEqualTo("localhost:1");
             Assertions.assertThat(kafkaEndpoint.isLazyStartProducer()).isTrue();
             Assertions.assertThat(kafkaEndpoint.getConfiguration().getMaxPollRecords()).isEqualTo(1);
+            String topic = kafkaEndpoint.getConfiguration().getTopic();
+            Assertions.assertThat(route.getRouteId()).isEqualTo("kafka:" + topic + "?groupId=" + topic);
             Assertions.assertThat(kafkaEndpoint.getConfiguration().getGroupId()).isEqualTo(kafkaEndpoint.getConfiguration().getTopic());
         });
 

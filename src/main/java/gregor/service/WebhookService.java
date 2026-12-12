@@ -29,7 +29,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,12 +37,6 @@ import java.util.UUID;
 @Service
 @AllArgsConstructor
 public class WebhookService {
-
-    private static final List<RetryTier> RETRY_TIERS = List.of(
-            new RetryTier(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, Duration.ofMinutes(1)),
-            new RetryTier(WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, Duration.ofMinutes(10)),
-            new RetryTier(WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC, Duration.ofHours(1))
-    );
 
     private final RestComponent restComponent;
     private final ObjectMapper objectMapper;
@@ -204,17 +197,15 @@ public class WebhookService {
 
     private Optional<RetryTier> findNextRetryTier(WebhookEvent attemptedWebhookEvent) {
         int retryCount = attemptedWebhookEvent.getRetryCount();
-        if (this.cannotAttemptDelivery(attemptedWebhookEvent) || retryCount >= RETRY_TIERS.size()) {
+        if (this.cannotAttemptDelivery(attemptedWebhookEvent) || retryCount >= RetryTier.ORDERED.size()) {
             return Optional.empty();
         }
-        return Optional.of(RETRY_TIERS.get(retryCount));
+        return Optional.of(RetryTier.ORDERED.get(retryCount));
     }
 
     private boolean cannotAttemptDelivery(WebhookEvent webhookEvent) {
         int deliveryAttemptCount = webhookEvent.getDeliveryAttemptCount();
-        return !WebhookAttemptState.hasValidCounters(webhookEvent)
-                || deliveryAttemptCount == Integer.MAX_VALUE
-                || deliveryAttemptCount - webhookEvent.getGenerationStartAttemptCount() >= this.webhookProperties.maximumAttempts();
+        return !WebhookAttemptState.hasValidCounters(webhookEvent) || deliveryAttemptCount == Integer.MAX_VALUE || deliveryAttemptCount - webhookEvent.getGenerationStartAttemptCount() >= this.webhookProperties.maximumAttempts();
     }
 
     private static gregor.avro.DeliveryOutcome mapOutcome(DeliveryOutcome deliveryOutcome) {

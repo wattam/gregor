@@ -1,7 +1,8 @@
 package gregor.config;
 
-import gregor.avro.ReplayEventRecord;
+import gregor.component.KafkaPublicationBudget;
 import gregor.config.properties.KafkaTopicProperties;
+import gregor.dto.RetryTier;
 import gregor.route.WebhookRoute;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import lombok.AllArgsConstructor;
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
+import org.springframework.kafka.core.KafkaAdmin;
 
 import java.time.Duration;
 import java.util.Map;
@@ -52,8 +54,8 @@ public class KafkaConfiguration {
             }
 
             Object maxRequestSize = producerProperties.get(ProducerConfig.MAX_REQUEST_SIZE_CONFIG);
-            if (Integer.parseInt(Objects.toString(maxRequestSize)) < ReplayEventRecord.KAFKA_REQUEST_BYTES) {
-                throw new IllegalArgumentException("Kafka producer max.request.size must be at least " + ReplayEventRecord.KAFKA_REQUEST_BYTES + " bytes for replay");
+            if (Integer.parseInt(Objects.toString(maxRequestSize)) < KafkaPublicationBudget.KAFKA_REQUEST_BYTES) {
+                throw new IllegalArgumentException("Kafka producer max.request.size must be at least " + KafkaPublicationBudget.KAFKA_REQUEST_BYTES + " bytes for replay");
             }
 
             // Keep Camel from autowiring an endpoint-specific factory onto the shared component.
@@ -99,18 +101,9 @@ public class KafkaConfiguration {
     }
 
     @Bean
-    public NewTopic webhookEventsRetry1mTopic() {
-        return this.newTopicWithDeleteCleanupPolicy(WebhookRoute.WEBHOOK_EVENT_RETRY_1M_TOPIC, this.kafkaTopicProperties.retryRetention());
-    }
-
-    @Bean
-    public NewTopic webhookEventsRetry10mTopic() {
-        return this.newTopicWithDeleteCleanupPolicy(WebhookRoute.WEBHOOK_EVENT_RETRY_10M_TOPIC, this.kafkaTopicProperties.retryRetention());
-    }
-
-    @Bean
-    public NewTopic webhookEventsRetry1hTopic() {
-        return this.newTopicWithDeleteCleanupPolicy(WebhookRoute.WEBHOOK_EVENT_RETRY_1H_TOPIC, this.kafkaTopicProperties.retryRetention());
+    public KafkaAdmin.NewTopics webhookEventsRetryTopics() {
+        NewTopic[] retryTopics = RetryTier.ORDERED.stream().map(retryTier -> this.newTopicWithDeleteCleanupPolicy(retryTier.topic(), this.kafkaTopicProperties.retryRetention())).toArray(NewTopic[]::new);
+        return new KafkaAdmin.NewTopics(retryTopics);
     }
 
     @Bean

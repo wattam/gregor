@@ -5,6 +5,7 @@ import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
+import com.datastax.oss.driver.api.core.cql.Row;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.config.properties.KafkaTopicProperties;
@@ -17,6 +18,7 @@ import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.CassandraStore;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.repository.DeliveryAttemptRepository;
+import gregor.repository.ReplayCommandRepository;
 import gregor.service.DeadLetterRetention;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.assertj.core.api.Assertions;
@@ -31,34 +33,68 @@ import org.springframework.boot.logging.LogLevel;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.NestedExceptionUtils;
-import org.springframework.data.cassandra.repository.CassandraRepository;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 class CassandraConfigurationTests {
 
     private static final Instant NOW = Instant.parse("2026-01-01T12:00:00.123Z");
 
     private final ApplicationContextRunner applicationContextRunner = new ApplicationContextRunner()
-            .withUserConfiguration(CassandraConfiguration.class, CassandraRepositoryConfiguration.class)
+            .withUserConfiguration(CassandraConfiguration.class, CassandraRepositoryConfiguration.class, DeliveryAttemptRepository.class, DeadLetterOccurrenceRepository.class)
             .withBean(CassandraStoreProperties.class, () -> new CassandraStoreProperties("test_store"))
             .withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC))
             .withBean(KafkaTopicProperties.class, () -> new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30)))
             .withBean(DeadLetterRetention.class);
 
     @Test
+    void restoresInterruptionAndRedactsPendingCommandReadFailures() {
+        this.applicationContextRunner.withUserConfiguration(ReplayCommandRepository.class).run(context -> {
+            ReplayCommandRepository replayCommandRepository = context.getBean(ReplayCommandRepository.class);
+            Row row = Mockito.mock(Row.class);
+            Mockito.when(row.isNull("row_kind")).thenThrow(new IllegalStateException("private driver detail", new InterruptedException()));
+            try {
+                assertSafeFailure(() -> replayCommandRepository.readPending(row), "Invalid pending replay command");
+                Assertions.assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            } finally {
+                Thread.interrupted();
+            }
+        });
+    }
+
+    @Test
+    void exposesOnlyFirstWritesAndRetainedReads() {
+        Assertions.assertThat(publicOperations(DeliveryAttemptRepository.class)).containsExactly("void insertIfAbsent(DeliveryAttempt)");
+        Assertions.assertThat(publicOperations(DeadLetterOccurrenceRepository.class))
+                .containsExactlyInAnyOrder("void insertIfAbsent(DeadLetterOccurrence)", "Optional findById(UUID)", "Optional findByDeliveryKeyAndReplayCount(DeliveryKey,int)", "Optional findLatestByDeliveryKey(DeliveryKey)");
+    }
+
+    private static List<String> publicOperations(Class<?> repositoryType) {
+        return Arrays
+                .stream(repositoryType.getMethods())
+                .filter(method -> !Objects.equals(method.getDeclaringClass(), Object.class))
+                .map(method -> {
+                    String parameters = Arrays.stream(method.getParameterTypes()).map(Class::getSimpleName).collect(Collectors.joining(","));
+                    return method.getReturnType().getSimpleName() + " " + method.getName() + "(" + parameters + ")";
+                })
+                .toList();
+    }
+
+    @Test
     void productionConfigurationKeepsTheBootSessionLazy() {
         this.withBootCassandra().run(context -> {
             Assertions.assertThat(context).hasNotFailed().hasSingleBean(CqlSession.class).doesNotHaveBean("cassandraHealthContributor");
-            Assertions.assertThat(context.getBeansOfType(CassandraRepository.class).values()).containsExactlyInAnyOrder(context.getBean(DeliveryAttemptRepository.class), context.getBean(DeadLetterOccurrenceRepository.class));
+            Assertions.assertThat(context).hasSingleBean(DeliveryAttemptRepository.class).hasSingleBean(DeadLetterOccurrenceRepository.class);
             String sessionBeanName = context.getBeanNamesForType(CqlSession.class)[0];
             Assertions.assertThat(context.getBeanFactory().containsSingleton(sessionBeanName)).isFalse();
             Assertions.assertThat(context.getBeanFactory().containsSingleton("cassandraStore")).isFalse();
@@ -103,7 +139,7 @@ class CassandraConfigurationTests {
     }
 
     @Test
-    void shortCircuitsNullEmptyInvalidAndExpiredInputsWithoutAcquiringTheSession() {
+    void shortCircuitsNullInvalidAndExpiredInputsWithoutAcquiringTheSession() {
         AtomicInteger connectionAttempts = new AtomicInteger();
         this.applicationContextRunner
                 .withBean(
@@ -118,11 +154,9 @@ class CassandraConfigurationTests {
                     Assertions.assertThat(context).hasNotFailed();
                     DeliveryAttemptRepository deliveryAttemptRepository = context.getBean(DeliveryAttemptRepository.class);
                     DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
-                    assertEmptyAndNullWrites(deliveryAttemptRepository, DeliveryAttempt.class);
-                    assertEmptyAndNullWrites(deadLetterOccurrenceRepository, DeadLetterOccurrence.class);
                     assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(null), "Entity must not be null");
                     assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(null), "Entity must not be null");
-                    assertIllegalArgument(() -> deadLetterOccurrenceRepository.findById((UUID) null), "The given id must not be null");
+                    assertIllegalArgument(() -> deadLetterOccurrenceRepository.findById(null), "The given id must not be null");
 
                     UUID eventId = UUID.randomUUID();
                     UUID attemptId = UUID.randomUUID();
@@ -142,7 +176,7 @@ class CassandraConfigurationTests {
                             new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, null, 0, 0, false)
                     );
                     for (DeliveryAttempt malformedAttempt : malformedAttempts) {
-                        assertIllegalArgument(() -> deliveryAttemptRepository.save(malformedAttempt), "Invalid delivery attempt candidate");
+                        assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(malformedAttempt), "Invalid delivery attempt candidate");
                     }
                     UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
                     UUID wrongBucketId = new UUID(occurrenceId.getMostSignificantBits() ^ (1L << 32), occurrenceId.getLeastSignificantBits());
@@ -159,8 +193,6 @@ class CassandraConfigurationTests {
                     for (Instant expiresAt : List.of(NOW, NOW.minusNanos(1))) {
                         DeadLetterOccurrence expired = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), expiresAt);
                         deadLetterOccurrenceRepository.insertIfAbsent(expired);
-                        assertSafeFailure(() -> deadLetterOccurrenceRepository.save(expired), "Dead-letter occurrence expired");
-                        assertSafeFailure(() -> deadLetterOccurrenceRepository.insert(expired), "Dead-letter occurrence expired");
                     }
                     Assertions.assertThat(connectionAttempts.get()).isZero();
                 });
@@ -188,8 +220,8 @@ class CassandraConfigurationTests {
                     DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(deliveryKey.tenantId(), eventId, deliveryKey.endpointId(), 0, 3);
                     DeliveryAttempt deliveryAttempt = new DeliveryAttempt(deliveryAttemptKey, UUID.randomUUID(), "private audit value", DeliveryOutcome.SUCCEEDED, 200, 4L, NOW, Map.of(), 0, 0, false);
                     DeadLetterOccurrence occurrence = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, new StoredWebhookEnvelope(17, new byte[]{1}), 4, 180, true, NOW, NOW.plusSeconds(30));
-                    assertSafeFailure(() -> deliveryAttemptRepository.save(deliveryAttempt), "Delivery attempt persistence not confirmed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.insert(occurrence), "Dead-letter occurrence persistence not confirmed");
+                    assertSafeFailure(() -> deliveryAttemptRepository.insertIfAbsent(deliveryAttempt), "Delivery attempt persistence not confirmed");
+                    assertSafeFailure(() -> deadLetterOccurrenceRepository.insertIfAbsent(occurrence), "Dead-letter occurrence persistence not confirmed");
                     assertSafeFailure(() -> deadLetterOccurrenceRepository.findById(occurrenceId), "Dead-letter occurrence lookup failed");
                     assertSafeFailure(() -> deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(deliveryKey, 0), "Dead-letter occurrence lookup failed");
                     assertSafeFailure(() -> deadLetterOccurrenceRepository.findLatestByDeliveryKey(deliveryKey), "Dead-letter occurrence lookup failed");
@@ -221,20 +253,6 @@ class CassandraConfigurationTests {
                 .withInitializer(new ConfigDataApplicationContextInitializer())
                 .withPropertyValues("spring.config.location=classpath:/application.yaml", "spring.cassandra.contact-points=localhost:1")
                 .withConfiguration(AutoConfigurations.of(CassandraAutoConfiguration.class, CassandraHealthContributorAutoConfiguration.class));
-    }
-
-    @SuppressWarnings("ConstantValue")
-    private static <T> void assertEmptyAndNullWrites(CassandraRepository<T, ?> cassandraRepository, Class<T> entityType) {
-        T nullEntity = entityType.cast(null);
-        List<T> nullItems = Collections.singletonList(null);
-        Assertions.assertThat(cassandraRepository.saveAll(List.of())).isEmpty();
-        Assertions.assertThat(cassandraRepository.insert(List.of())).isEmpty();
-        assertIllegalArgument(() -> cassandraRepository.save(nullEntity), "Entity must not be null");
-        assertIllegalArgument(() -> cassandraRepository.insert(nullEntity), "Entity must not be null");
-        assertIllegalArgument(() -> cassandraRepository.saveAll(null), "The given Iterable of entities must not be null");
-        assertIllegalArgument(() -> cassandraRepository.insert((Iterable<T>) null), "The given Iterable of entities must not be null");
-        assertIllegalArgument(() -> cassandraRepository.saveAll(nullItems), "Entity must not be null");
-        assertIllegalArgument(() -> cassandraRepository.insert(nullItems), "Entity must not be null");
     }
 
     private static void assertIllegalArgument(Runnable call, String message) {

@@ -1,6 +1,7 @@
 package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
+import gregor.component.ByteBuffers;
 import gregor.component.RestComponent;
 import gregor.component.UuidParser;
 import gregor.dto.DeliveryOutcome;
@@ -59,9 +60,7 @@ public class DeliveryAttemptPersistenceService {
 
     private Map<String, String> parseDetails(ByteBuffer detailsByteBuffer) {
         try {
-            ByteBuffer byteBuffer = detailsByteBuffer.duplicate();
-            byte[] detailBytes = new byte[byteBuffer.remaining()];
-            byteBuffer.get(detailBytes);
+            byte[] detailBytes = ByteBuffers.copyRemaining(detailsByteBuffer);
             JsonNode jsonNode = this.objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(detailBytes);
             if (!jsonNode.isObject()) {
                 throw new IllegalArgumentException();

@@ -55,7 +55,7 @@ class MockReceiveControllerTests {
         MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(10_000L));
         byte[] bodyBytes = "{}".getBytes(StandardCharsets.UTF_8);
 
-        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", timestamp, signature).getStatus()).isEqualTo(expectedStatus);
+        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", timestamp, "v1,!!!   v2,ignored " + signature).getStatus()).isEqualTo(expectedStatus);
     }
 
     @Test
@@ -76,11 +76,16 @@ class MockReceiveControllerTests {
     }
 
     @Test
-    void rejectsNegativeTimestampTolerance() {
-        WebhookProperties webhookProperties = WebhookPropertiesFixtures.create(SIGNING_SECRET, Duration.ofSeconds(-1));
-        SignatureComponent signatureComponent = new SignatureComponent(webhookProperties);
-
-        Assertions.assertThatThrownBy(() -> new MockReceiveController(signatureComponent, webhookProperties, Clock.systemUTC())).isInstanceOf(IllegalArgumentException.class);
+    void rejectsMissingHeadersAndOverflowButRequiresABoundBody() throws Exception {
+        MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(1_000L));
+        byte[] bodyBytes = "{}".getBytes(StandardCharsets.UTF_8);
+        String signature = "v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=";
+        Assertions.assertThat(post(mockMvc, bodyBytes, null, "1000", signature).getStatus()).isEqualTo(401);
+        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", null, signature).getStatus()).isEqualTo(401);
+        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "1000", null).getStatus()).isEqualTo(401);
+        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "9223372036854775808", signature).getStatus()).isEqualTo(401);
+        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "-9223372036854775808", signature).getStatus()).isEqualTo(401);
+        Assertions.assertThat(post(mockMvc, new byte[0], "event-123", "1000", signature).getStatus()).isEqualTo(400);
     }
 
     private static MockHttpServletResponse post(MockMvc mockMvc, byte[] bodyBytes, String webhookId, String timestamp, String signature) throws Exception {
@@ -99,8 +104,7 @@ class MockReceiveControllerTests {
 
     private static MockMvc receiverMockMvc(Instant now) {
         WebhookProperties webhookProperties = WebhookPropertiesFixtures.create(SIGNING_SECRET, Duration.ofMinutes(5));
-        SignatureComponent signatureComponent = new SignatureComponent(webhookProperties);
-        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-        return MockMvcBuilders.standaloneSetup(new MockReceiveController(signatureComponent, webhookProperties, clock)).build();
+        SignatureComponent signatureComponent = new SignatureComponent(webhookProperties, Clock.fixed(now, ZoneOffset.UTC));
+        return MockMvcBuilders.standaloneSetup(new MockReceiveController(signatureComponent)).build();
     }
 }

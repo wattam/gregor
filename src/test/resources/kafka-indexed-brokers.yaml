@@ -41,6 +41,7 @@ gregor:
             retry-retention: 7d
             dead-letter-retention: 30d
     webhook:
+        receiver-url: http://localhost:1/hooks
         signing-secret: whsec_Z3JlZ29yLWxvY2FsLWRldmVsb3BtZW50LXNlY3JldA==
         connection-timeout: 2s
         response-timeout: 5s

@@ -20,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Repository;
 
-import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -104,10 +103,8 @@ public class ReplayCommandRepository {
             }
             UUID replayCommandId = Objects.requireNonNull(row.getUuid("replay_command_id"));
             int writerSchemaId = DeadLetterOccurrenceRows.readInt(row, "writer_schema_id");
-            ByteBuffer datumByteBuffer = Objects.requireNonNull(row.getByteBuffer("datum_bytes")).duplicate();
-            byte[] datumBytes = new byte[datumByteBuffer.remaining()];
-            datumByteBuffer.get(datumBytes);
-            return new ReplayCommand(occurrenceId, replayCommandId, deliveryKey, sourceReplayCount, replayCount, deliveryAttemptCount, new StoredWebhookEnvelope(writerSchemaId, datumBytes));
+            StoredWebhookEnvelope storedWebhookEnvelope = StoredWebhookEnvelope.fromBuffer(writerSchemaId, row.getByteBuffer("datum_bytes"));
+            return new ReplayCommand(occurrenceId, replayCommandId, deliveryKey, sourceReplayCount, replayCount, deliveryAttemptCount, storedWebhookEnvelope);
         } catch (RuntimeException exception) {
             Interrupts.restoreIfNeeded(exception);
             throw new IllegalStateException("Invalid pending replay command");

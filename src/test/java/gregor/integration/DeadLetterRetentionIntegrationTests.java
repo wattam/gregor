@@ -20,7 +20,6 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -81,7 +80,7 @@ class DeadLetterRetentionIntegrationTests {
             Assertions.assertThat(applicationContext.getBean(CqlSession.class).getContext().getConfig().getDefaultProfile().getInt(DefaultDriverOption.REQUEST_PAGE_SIZE)).isEqualTo(1);
             for (int generation : insertHighFirst ? List.of(4, 2, 0) : List.of(0, 2, 4)) {
                 Instant deadLetteredAt = switch (generation) {
-                    case 4 -> RECORD_TIME.plusSeconds(1);
+                    case 4 -> Instant.parse("2026-01-01T12:00:00Z");
                     case 2 -> RECORD_TIME.plusSeconds(3);
                     default -> RECORD_TIME.plusSeconds(lowestGenerationOffsetSeconds);
                 };
@@ -92,7 +91,7 @@ class DeadLetterRetentionIntegrationTests {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             DeadLetterOccurrence latest = repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId)).orElseThrow();
             Assertions.assertThat(latest.replayCount()).isEqualTo(4);
-            now.set(Instant.parse("2026-01-31T12:00:01.123Z"));
+            now.set(Instant.parse("2026-01-31T12:00:00Z"));
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).extracting(row -> row.getInt("replay_count")).containsExactly(4, 2, 0);
             Assertions.assertThat(repository.findById(latest.occurrenceId())).isEmpty();
             Assertions.assertThat(repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId))).get().extracting(DeadLetterOccurrence::replayCount).isEqualTo(2);
@@ -101,7 +100,7 @@ class DeadLetterRetentionIntegrationTests {
             Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 4)).isEmpty();
             Row existingFirstWrite = cassandraTestRows.canonicalRows(eventId).getFirst();
             Assertions.assertThat(existingFirstWrite.getUuid("occurrence_id")).isEqualTo(latest.occurrenceId());
-            Assertions.assertThat(existingFirstWrite.getInstant("dead_lettered_at")).isEqualTo(RECORD_TIME.plusSeconds(1));
+            Assertions.assertThat(existingFirstWrite.getInstant("dead_lettered_at")).isEqualTo(Instant.parse("2026-01-01T12:00:00Z"));
         }
     }
 
@@ -238,17 +237,16 @@ class DeadLetterRetentionIntegrationTests {
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock(now), bean -> bean)) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            Assertions.assertThat(repository.insert(first)).isEqualTo(first);
+            repository.insertIfAbsent(first);
             Row originalCanonical = cassandraTestRows.canonicalRows(eventId).getFirst();
             Row originalLocator = cassandraTestRows.locatorRows(first.occurrenceId()).getFirst();
             now.set(expiresAt.minusNanos(1));
-            Assertions.assertThat(repository.save(duplicate)).isEqualTo(first);
+            repository.insertIfAbsent(duplicate);
+            Assertions.assertThat(repository.findById(first.occurrenceId())).contains(first);
             Assertions.assertThat(cassandraTestRows.locatorRowsForEvent(eventId)).hasSize(1);
 
             now.set(expiresAt);
-            for (WriteMethod writeMethod : WriteMethod.values()) {
-                writeMethod.assertExpired(repository, duplicate);
-            }
+            repository.insertIfAbsent(duplicate);
 
             Assertions.assertThat(repository.findById(first.occurrenceId())).isEmpty();
             Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).isEmpty();
@@ -261,9 +259,8 @@ class DeadLetterRetentionIntegrationTests {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(WriteMethod.class)
-    void rechecksCandidateExpiryBeforeSubmittingTheBatch(WriteMethod writeMethod) {
+    @Test
+    void rechecksCandidateExpiryBeforeSubmittingTheBatch() {
         Instant expiresAt = RECORD_TIME.plusSeconds(600);
         AtomicReference<Instant> now = new AtomicReference<>(expiresAt.minusNanos(1));
         UUID eventId = UUID.randomUUID();
@@ -289,7 +286,7 @@ class DeadLetterRetentionIntegrationTests {
                 )
         ) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            writeMethod.assertExpired(repository, occurrence);
+            repository.insertIfAbsent(occurrence);
             Assertions.assertThat(now.get()).isEqualTo(expiresAt);
             Mockito.verify(applicationContext.getBean(CqlSession.class), Mockito.never()).execute(Mockito.<Request>argThat(BatchStatement.class::isInstance), Mockito.any());
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
@@ -298,9 +295,8 @@ class DeadLetterRetentionIntegrationTests {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(WriteMethod.class)
-    void distinguishesAnAppliedWriteFromAnExpiredDuplicateDuringConfirmation(WriteMethod writeMethod) {
+    @Test
+    void distinguishesAnAppliedWriteFromAnExpiredDuplicateDuringConfirmation() {
         Instant expiresAt = RECORD_TIME.plusSeconds(600);
         AtomicReference<Instant> now = new AtomicReference<>(RECORD_TIME);
         AtomicBoolean moveClockAfterBatch = new AtomicBoolean(true);
@@ -334,11 +330,7 @@ class DeadLetterRetentionIntegrationTests {
                 )
         ) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            if (writeMethod == WriteMethod.INSERT_IF_ABSENT) {
-                repository.insertIfAbsent(candidate);
-            } else {
-                Assertions.assertThat(writeMethod.write(repository, candidate)).isEqualTo(candidate);
-            }
+            repository.insertIfAbsent(candidate);
             Assertions.assertThat(now.get()).isEqualTo(expiresAt);
             Assertions.assertThat(repository.findById(candidate.occurrenceId())).isEmpty();
             Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).isEmpty();
@@ -354,9 +346,9 @@ class DeadLetterRetentionIntegrationTests {
             Row originalLocator = cassandraTestRows.locatorRows(candidate.occurrenceId()).getFirst();
             DeadLetterOccurrence duplicate = occurrence(eventId, expiresAt.plusSeconds(600), false);
             now.set(expiresAt.minusNanos(1));
-            assertSafeFailure(() -> writeMethod.write(repository, duplicate), "Dead-letter occurrence persistence not confirmed");
+            assertSafeFailure(() -> repository.insertIfAbsent(duplicate), "Dead-letter occurrence persistence not confirmed");
             moveClockAfterBatch.set(true);
-            writeMethod.assertExpired(repository, duplicate);
+            repository.insertIfAbsent(duplicate);
 
             Assertions.assertThat(now.get()).isEqualTo(expiresAt);
             assertRetainsCell(cassandraTestRows.canonicalRows(eventId).getFirst(), originalCanonical);
@@ -387,9 +379,7 @@ class DeadLetterRetentionIntegrationTests {
             now.set(expiresAt);
             DeadLetterOccurrence candidate = new DeadLetterOccurrence(collidingId, CassandraTestRows.deliveryKey(eventId), 0, new StoredWebhookEnvelope(23, new byte[]{42}), 4, 181, true, RECORD_TIME, expiresAt.plusSeconds(60));
 
-            for (WriteMethod writeMethod : WriteMethod.values()) {
-                assertSafeFailure(() -> writeMethod.write(repository, candidate), "Dead-letter occurrence ID collision");
-            }
+            assertSafeFailure(() -> repository.insertIfAbsent(candidate), "Dead-letter occurrence ID collision");
             Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0)).isEmpty();
             Row after = cassandraTestRows.canonicalRows(eventId).getFirst();
             Assertions.assertThat(after.getUuid("occurrence_id")).isEqualTo(first.occurrenceId());
@@ -404,7 +394,7 @@ class DeadLetterRetentionIntegrationTests {
                     bucket,
                     eventId
             );
-            assertSafeFailure(() -> repository.insert(candidate), "Dead-letter occurrence ID collision");
+            assertSafeFailure(() -> repository.insertIfAbsent(candidate), "Dead-letter occurrence ID collision");
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId).getFirst().isNull("occurrence_id")).isTrue();
             assertRetainsCell(cassandraTestRows.locatorRows(collidingId).getFirst(), foreignLocator);
         }
@@ -418,7 +408,7 @@ class DeadLetterRetentionIntegrationTests {
         DeadLetterOccurrence occurrence = occurrence(eventId, expiresAt, false);
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            Assertions.assertThatIllegalArgumentException().isThrownBy(() -> repository.insert(occurrence)).withMessage("Dead-letter timestamp exceeds Cassandra TTL range").withNoCause();
+            Assertions.assertThatIllegalArgumentException().isThrownBy(() -> repository.insertIfAbsent(occurrence)).withMessage("Dead-letter timestamp exceeds Cassandra TTL range").withNoCause();
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
             Assertions.assertThat(cassandraTestRows.locatorRows(occurrence.occurrenceId())).isEmpty();
@@ -472,28 +462,5 @@ class DeadLetterRetentionIntegrationTests {
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenAnswer(_ -> now.get());
         return clock;
-    }
-
-    private enum WriteMethod {
-        SAVE, INSERT, INSERT_IF_ABSENT;
-
-        DeadLetterOccurrence write(DeadLetterOccurrenceRepository repository, DeadLetterOccurrence occurrence) {
-            return switch (this) {
-                case SAVE -> repository.save(occurrence);
-                case INSERT -> repository.insert(occurrence);
-                case INSERT_IF_ABSENT -> {
-                    repository.insertIfAbsent(occurrence);
-                    yield null;
-                }
-            };
-        }
-
-        void assertExpired(DeadLetterOccurrenceRepository repository, DeadLetterOccurrence occurrence) {
-            if (this == INSERT_IF_ABSENT) {
-                repository.insertIfAbsent(occurrence);
-            } else {
-                assertSafeFailure(() -> this.write(repository, occurrence), "Dead-letter occurrence expired");
-            }
-        }
     }
 }

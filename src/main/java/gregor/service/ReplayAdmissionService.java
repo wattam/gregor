@@ -1,6 +1,6 @@
 package gregor.service;
 
-import gregor.avro.ReplayEventRecord;
+import gregor.component.KafkaPublicationBudget;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.ReplayAcceptedResponse;
 import gregor.entity.DeadLetterOccurrence;
@@ -26,7 +26,7 @@ public class ReplayAdmissionService {
     public ReplayAcceptedResponse admit(UUID occurrenceId) {
         DeadLetterOccurrence deadLetterOccurrence = this.lookup(occurrenceId).orElseThrow(() -> new ReplayAdmissionException(Reason.NOT_FOUND));
         Integer replayDatumSize = deadLetterOccurrence.replayDatumSize();
-        if (Objects.isNull(replayDatumSize) || !ReplayEventRecord.fitsKafka(replayDatumSize)) {
+        if (Objects.isNull(replayDatumSize) || !KafkaPublicationBudget.fitsKafka(replayDatumSize)) {
             throw this.unrepresentableReplay(deadLetterOccurrence);
         }
         int nextReplayCount = this.nextReplayCount(deadLetterOccurrence);

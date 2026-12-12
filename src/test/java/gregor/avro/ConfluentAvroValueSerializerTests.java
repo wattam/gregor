@@ -53,6 +53,28 @@ class ConfluentAvroValueSerializerTests {
             Assertions.assertThatExceptionOfType(SerializationException.class)
                     .isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", new Object()))
                     .withMessage("Confluent Avro value serialization failed").withNoCause();
+            Assertions.assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void sanitizesStackOverflowAndRestoresNestedInterruption() {
+        try (ConfluentAvroValueSerializer confluentAvroValueSerializer = new ConfluentAvroValueSerializer()) {
+            confluentAvroValueSerializer.configure(Map.of("schema.registry.url", "mock://" + UUID.randomUUID()), false);
+            GenericRecord genericRecord = Mockito.mock(GenericRecord.class);
+            StackOverflowError stackOverflowError = new StackOverflowError("private schema");
+            stackOverflowError.initCause(new InterruptedException("private detail"));
+            Mockito.when(genericRecord.getSchema()).thenThrow(stackOverflowError);
+
+            Assertions.assertThatExceptionOfType(SerializationException.class)
+                    .isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", genericRecord))
+                    .withMessage("Confluent Avro value serialization failed")
+                    .withNoCause();
+            Assertions.assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
         }
     }
 

@@ -19,6 +19,7 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -132,12 +133,16 @@ class DeliveryAttemptPersistenceRouteTests {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void restoresInterruptAndSanitizesPersistenceCommitFailure(boolean kafkaInterrupt) {
+    @CsvSource({"JAVA, true", "KAFKA, true", "OTHER, false"})
+    void restoresInterruptAndSanitizesPersistenceCommitFailure(String fault, boolean expectedInterrupt) {
         DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
         // Kafka's exception constructor sets the flag. Inject the type without setting it.
-        Throwable interruption = kafkaInterrupt ? Mockito.mock(InterruptException.class) : new InterruptedException("private interrupt detail");
+        Throwable interruption = switch (fault) {
+            case "JAVA" -> new InterruptedException("private interrupt detail");
+            case "KAFKA" -> Mockito.mock(InterruptException.class);
+            default -> new IllegalArgumentException("private failure");
+        };
         Mockito.doThrow(new IllegalStateException("private commit detail", interruption)).when(this.kafkaManualCommit).commit();
 
         Throwable failure;
@@ -148,7 +153,7 @@ class DeliveryAttemptPersistenceRouteTests {
             interrupted = Thread.interrupted();
         }
 
-        Assertions.assertThat(interrupted).isTrue();
+        Assertions.assertThat(interrupted).isEqualTo(expectedInterrupt);
         Assertions.assertThat(failure).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
         InOrder inOrder = Mockito.inOrder(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
         inOrder.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
