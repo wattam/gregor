@@ -47,7 +47,7 @@ Camel and Spring Kafka topic administration use the bound `spring.kafka.bootstra
 
 ## Ingest an event
 
-`POST /api/events` is a local-development facility. It accepts a nonblank `eventType` and any non-null JSON payload.
+`POST /api/events` is a local-development facility. It accepts a nonblank `eventType` containing only printable ASCII characters and any non-null JSON payload.
 
 ```bash
 curl --include \
@@ -117,6 +117,7 @@ The source consumer routes directly to the shared delivery path. It ignores `nex
 
 Before every HTTP request, the shared delivery path rejects these impossible states:
 
+- An `eventType` containing characters outside printable ASCII (`0x20`–`0x7E`).
 - A negative cumulative count, generation start, retry count, or replay count.
 - A generation start greater than the cumulative count, or a nonzero start in generation zero.
 - A cumulative count of `Integer.MAX_VALUE`.

@@ -1,14 +1,10 @@
 package gregor.integration;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEvent;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.route.WebhookRoute;
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Strings;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -30,8 +26,6 @@ import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -41,12 +35,8 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 @Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -55,7 +45,7 @@ import java.util.concurrent.Executors;
 class MaximumAttemptsOneIntegrationTests {
 
     private static final String DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
-    private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
+    private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(503);
 
     @LocalServerPort
     private int serverPort;
@@ -74,14 +64,14 @@ class MaximumAttemptsOneIntegrationTests {
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> "00000000-0000-0000-0000-000000000001");
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> "00000000-0000-0000-0000-000000000002");
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
+        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> "whsec_MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=");
     }
 
     @AfterAll
     static void stopReceiver() {
-        TEST_RECEIVER.close();
+        WEBHOOK_TEST_RECEIVER.close();
     }
 
     @Test
@@ -96,7 +86,7 @@ class MaximumAttemptsOneIntegrationTests {
                 String eventId = this.postEvent();
                 ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(sourceKafkaConsumer, eventId);
                 KafkaTestRecords.awaitCommit(adminClient, inputConsumerRecord);
-                Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
+                Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(eventId)).isEqualTo(1);
                 WebhookEvent inputWebhookEvent = (WebhookEvent) inputConsumerRecord.value();
                 ConsumerRecord<String, Object> deadLetterConsumerRecord = KafkaTestRecords.awaitRecord(deadLetterKafkaConsumer, eventId);
                 Assertions.assertThat(deadLetterConsumerRecord.topic()).isEqualTo(DEAD_LETTER_TOPIC);
@@ -158,51 +148,5 @@ class MaximumAttemptsOneIntegrationTests {
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
         return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
-    }
-
-    private record CapturedRequest(String webhookId) {}
-
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class TestReceiver implements AutoCloseable {
-
-        private final HttpServer httpServer;
-        private final ExecutorService executorService;
-        private final ConcurrentLinkedQueue<CapturedRequest> capturedRequests = new ConcurrentLinkedQueue<>();
-
-        static TestReceiver start() {
-            try {
-                HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-                ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-                TestReceiver testReceiver = new TestReceiver(httpServer, executorService);
-                httpServer.createContext("/webhook", testReceiver::handle);
-                httpServer.setExecutor(executorService);
-                httpServer.start();
-                return testReceiver;
-            } catch (IOException exception) {
-                throw new IllegalStateException("Could not start maximum-attempts receiver", exception);
-            }
-        }
-
-        String uri() {
-            return "http://localhost:" + this.httpServer.getAddress().getPort() + "/webhook";
-        }
-
-        int count(String eventId) {
-            return (int) this.capturedRequests.stream().filter(capturedRequest -> Objects.equals(eventId, capturedRequest.webhookId())).count();
-        }
-
-        private void handle(HttpExchange httpExchange) throws IOException {
-            httpExchange.getRequestBody().readAllBytes();
-            this.capturedRequests.add(new CapturedRequest(httpExchange.getRequestHeaders().getFirst("webhook-id")));
-            try (httpExchange) {
-                httpExchange.sendResponseHeaders(503, -1L);
-            }
-        }
-
-        @Override
-        public void close() {
-            this.httpServer.stop(0);
-            this.executorService.shutdownNow();
-        }
     }
 }

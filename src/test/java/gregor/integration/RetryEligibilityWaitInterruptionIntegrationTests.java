@@ -1,12 +1,8 @@
 package gregor.integration;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import gregor.avro.WebhookEvent;
 import gregor.dto.WebhookRouteMessage;
 import gregor.route.WebhookRoute;
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
 import org.apache.camel.CamelContext;
 import org.apache.camel.builder.AdviceWith;
 import org.apache.camel.spi.RouteController;
@@ -30,8 +26,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -40,10 +34,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -68,7 +59,7 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
     private static final String RETRY_ROUTE_ID = KafkaTestRecords.consumerRoute("webhook-events-retry-1m");
-    private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
+    private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(204);
 
     @Autowired
     private CamelContext camelContext;
@@ -77,13 +68,13 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
+        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "15s");
     }
 
     @AfterAll
     static void stopReceiver() {
-        TEST_RECEIVER.close();
+        WEBHOOK_TEST_RECEIVER.close();
     }
 
     @Test
@@ -123,18 +114,22 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
                 })
         );
         AdviceWith.adviceWith(this.camelContext, RETRY_ROUTE_ID, routeBuilder -> routeBuilder.replaceFromWith(KafkaTestRecords.consumerRoute(retryTopic)));
-        AdviceWith.adviceWith(
-                this.camelContext,
-                WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT,
-                routeBuilder -> routeBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to("kafka:" + auditTopic)
-        );
+        AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT, routeBuilder -> routeBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to("kafka:" + auditTopic));
         this.camelContext.start();
         RouteController routeController = this.camelContext.getRouteController();
         routeController.startRoute(WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT);
         routeController.startRoute(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT);
         routeController.startRoute(WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT);
         routeController.startRoute(RETRY_ROUTE_ID);
-        TEST_RECEIVER.blockResponse(eventId);
+        CountDownLatch responseBlockedCountDownLatch = new CountDownLatch(1);
+        CountDownLatch responseReleasedCountDownLatch = new CountDownLatch(1);
+        WEBHOOK_TEST_RECEIVER.respondWith(webhookId -> {
+            if (Objects.equals(webhookId, eventId)) {
+                responseBlockedCountDownLatch.countDown();
+                responseReleasedCountDownLatch.await(10, TimeUnit.SECONDS);
+            }
+            return 204;
+        });
 
         Instant nextEligibleAt = INITIAL_INSTANT.plusSeconds(4_200);
         ByteBuffer payload = ByteBuffer.wrap("{\"interrupted\":true}".getBytes(StandardCharsets.UTF_8));
@@ -147,7 +142,7 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         long recordOffset = recordMetadata.offset();
 
         Assertions.assertThat(eligibilityStartedCountDownLatch.await(15, TimeUnit.SECONDS)).isTrue();
-        Assertions.assertThat(TEST_RECEIVER.count(eventId)).isZero();
+        Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(eventId)).isZero();
         Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, retryTopic, topicPartition)).isLessThanOrEqualTo(recordOffset);
         KafkaTestRecords.stopRetryConsumer(routeController, RETRY_ROUTE_ID);
         Assertions.assertThat(routeController.getRouteStatus(RETRY_ROUTE_ID).isStopped()).isTrue();
@@ -155,89 +150,12 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         currentInstantReference.set(nextEligibleAt);
         routeController.startRoute(RETRY_ROUTE_ID);
         try {
-            TEST_RECEIVER.awaitBlockedResponse();
+            Assertions.assertThat(responseBlockedCountDownLatch.await(15, TimeUnit.SECONDS)).isTrue();
             Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, retryTopic, topicPartition)).isLessThanOrEqualTo(recordOffset);
         } finally {
-            TEST_RECEIVER.releaseResponses();
+            responseReleasedCountDownLatch.countDown();
         }
         KafkaTestRecords.awaitCommit(adminClient, topicPartition, recordOffset);
-        Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
-    }
-
-    private record CapturedRequest(String webhookId) {}
-
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class TestReceiver implements AutoCloseable {
-
-        private final HttpServer httpServer;
-        private final ExecutorService executorService;
-        private final ConcurrentLinkedQueue<CapturedRequest> capturedRequests = new ConcurrentLinkedQueue<>();
-        private volatile CountDownLatch responseCountDownLatch;
-        private volatile CountDownLatch responseBlockedCountDownLatch;
-        private volatile String blockedEventId;
-
-        static TestReceiver start() {
-            try {
-                HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-                ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-                TestReceiver testReceiver = new TestReceiver(httpServer, executorService);
-                httpServer.createContext("/webhook", testReceiver::handle);
-                httpServer.setExecutor(executorService);
-                httpServer.start();
-                return testReceiver;
-            } catch (IOException exception) {
-                throw new IllegalStateException("Could not start interrupted-wait receiver", exception);
-            }
-        }
-
-        String uri() {
-            return "http://localhost:" + this.httpServer.getAddress().getPort() + "/webhook";
-        }
-
-        void blockResponse(String eventId) {
-            this.responseCountDownLatch = new CountDownLatch(1);
-            this.responseBlockedCountDownLatch = new CountDownLatch(1);
-            this.blockedEventId = eventId;
-        }
-
-        void awaitBlockedResponse() throws InterruptedException {
-            CountDownLatch responseBlockedCountDownLatch = this.responseBlockedCountDownLatch;
-            if (Objects.isNull(responseBlockedCountDownLatch) || !responseBlockedCountDownLatch.await(15, TimeUnit.SECONDS)) {
-                throw new AssertionError("Expected a webhook response to remain blocked");
-            }
-        }
-
-        void releaseResponses() {
-            CountDownLatch responseCountDownLatch = this.responseCountDownLatch;
-            if (Objects.nonNull(responseCountDownLatch)) {
-                responseCountDownLatch.countDown();
-            }
-        }
-
-        int count(String eventId) {
-            return (int) this.capturedRequests.stream().filter(capturedRequest -> Objects.equals(eventId, capturedRequest.webhookId())).count();
-        }
-
-        private void handle(HttpExchange httpExchange) throws IOException {
-            httpExchange.getRequestBody().readAllBytes();
-            String eventId = httpExchange.getRequestHeaders().getFirst("webhook-id");
-            this.capturedRequests.add(new CapturedRequest(eventId));
-            try (httpExchange) {
-                if (Objects.nonNull(eventId) && Objects.equals(eventId, this.blockedEventId)) {
-                    this.responseBlockedCountDownLatch.countDown();
-                    this.responseCountDownLatch.await(10, TimeUnit.SECONDS);
-                }
-                httpExchange.sendResponseHeaders(204, -1L);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        @Override
-        public void close() {
-            this.releaseResponses();
-            this.httpServer.stop(0);
-            this.executorService.shutdownNow();
-        }
+        Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(eventId)).isEqualTo(1);
     }
 }

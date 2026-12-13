@@ -234,11 +234,17 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"webhook-events, -1,", "webhook-events-retry-1m, 0,", "webhook-events-retry-1h, 4, 1970-01-01T00:01:00Z"})
-    void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, int priorAttempts, Instant nextEligibleAt) throws Exception {
+    @CsvSource({
+            "webhook-events, order.created, -1,",
+            "webhook-events, delivery.🚀, 0,",
+            "webhook-events-retry-1m, order.é, 1, 1970-01-01T00:00:00Z",
+            "webhook-events-retry-1m, order.created, 0,",
+            "webhook-events-retry-1h, order.created, 4, 1970-01-01T00:01:00Z"
+    })
+    void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, String eventType, int priorAttempts, Instant nextEligibleAt) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
-        WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0, 0, null);
+        WebhookEvent webhookEvent = new WebhookEvent("event-1", eventType, "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0, 0, null);
         this.startDeliveryRoutes(consumerRoute);
 
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
@@ -369,7 +375,7 @@ class WebhookRouteTests {
     private byte[] stubDeliverableRecord(int priorAttempts, Instant nextEligibleAt) throws Exception {
         WebhookEvent webhookEvent = new WebhookEvent(
                 WebhookEnvelopeFixtures.EVENT_ID,
-                WebhookEnvelopeFixtures.EVENT_TYPE,
+                "order.created",
                 WebhookEnvelopeFixtures.TENANT_ID,
                 WebhookEnvelopeFixtures.ENDPOINT_ID,
                 Instant.EPOCH,

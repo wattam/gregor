@@ -48,6 +48,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -319,7 +320,7 @@ class ReplayDeliveryIntegrationTests {
     }
 
     private static Map<TopicPartition, Long> forTopic(Map<TopicPartition, Long> offsets, String topic) {
-        return offsets.entrySet().stream().filter(entry -> entry.getKey().topic().equals(topic)).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        return offsets.entrySet().stream().filter(entry -> Objects.equals(entry.getKey().topic(), topic)).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     private static void awaitCommit(AdminClient adminClient, String groupPrefix, String topic, int partition, long offset) throws Exception {

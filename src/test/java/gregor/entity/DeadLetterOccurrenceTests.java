@@ -1,9 +1,7 @@
-package gregor.config;
+package gregor.entity;
 
 import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
-import gregor.entity.DeadLetterOccurrence;
-import gregor.entity.DeadLetterOccurrenceKey;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -12,7 +10,7 @@ import java.nio.ReadOnlyBufferException;
 import java.time.Instant;
 import java.util.UUID;
 
-class DeadLetterOccurrenceMappingTests {
+class DeadLetterOccurrenceTests {
 
     @Test
     void snapshotsTheCassandraWindowBeforeTheDriverCanReuseIt() {

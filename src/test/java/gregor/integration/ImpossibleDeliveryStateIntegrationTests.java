@@ -1,11 +1,7 @@
 package gregor.integration;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -22,8 +18,6 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -31,11 +25,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 @Import(CassandraTestRows.class)
@@ -55,7 +45,7 @@ class ImpossibleDeliveryStateIntegrationTests {
             "webhook-events-retry-1h",
             WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC
     };
-    private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
+    private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(204);
 
     @Autowired
     private ProducerTemplate producerTemplate;
@@ -64,18 +54,19 @@ class ImpossibleDeliveryStateIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
+        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
     }
 
     @AfterAll
     static void stopReceiver() {
-        TEST_RECEIVER.close();
+        WEBHOOK_TEST_RECEIVER.close();
     }
 
     @Test
     void discardsInvalidSourceEnvelopesWithoutDeliveryAndCommitsTheirOffsets() throws Exception {
         List<WebhookEvent> impossibleEvents = List.of(
+                event("delivery.🚀", 0, 0, 0, null),
                 event("exhausted-attempt-count.test", MAXIMUM_ATTEMPTS, 0, 0, null),
                 event("negative-attempt-count.test", -1, 0, 0, null),
                 event("negative-retry-count.test", 0, -1, 0, null),
@@ -120,7 +111,7 @@ class ImpossibleDeliveryStateIntegrationTests {
 
         this.producerTemplate.sendBodyAndHeaders("kafka:" + WebhookRoute.WEBHOOK_EVENT_TOPIC, eligibleLaterWebhookEvent, Map.of(KafkaConstants.KEY, ENDPOINT_ID, KafkaConstants.PARTITION_KEY, 0));
 
-        TEST_RECEIVER.awaitRequest(eligibleLaterWebhookEvent.getEventId());
+        WEBHOOK_TEST_RECEIVER.awaitRequests(eligibleLaterWebhookEvent.getEventId(), 1);
         Assertions.assertThat(Duration.between(sendStartedAt, Instant.now())).isLessThan(Duration.ofSeconds(5));
         Map<String, Object> attemptColumns = this.awaitAttemptRow(eligibleLaterWebhookEvent.getEventId());
         Assertions.assertThat(attemptColumns)
@@ -138,7 +129,7 @@ class ImpossibleDeliveryStateIntegrationTests {
 
         this.producerTemplate.sendBodyAndHeaders("kafka:" + WebhookRoute.WEBHOOK_EVENT_TOPIC, aheadOfAttemptsWebhookEvent, Map.of(KafkaConstants.KEY, ENDPOINT_ID, KafkaConstants.PARTITION_KEY, 0));
 
-        TEST_RECEIVER.awaitRequest(aheadOfAttemptsWebhookEvent.getEventId());
+        WEBHOOK_TEST_RECEIVER.awaitRequests(aheadOfAttemptsWebhookEvent.getEventId(), 1);
         Map<String, Object> attemptColumns = this.awaitAttemptRow(aheadOfAttemptsWebhookEvent.getEventId());
         Assertions.assertThat(attemptColumns).containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("retry_count", 3).containsEntry("replay_count", 2).containsEntry("dead_lettered", false);
     }
@@ -147,7 +138,7 @@ class ImpossibleDeliveryStateIntegrationTests {
         long inputOffset = adminClient.listOffsets(Map.of(topicPartition, OffsetSpec.latest())).partitionResult(topicPartition).get(5, TimeUnit.SECONDS).offset();
         this.producerTemplate.sendBodyAndHeaders("kafka:" + topicPartition.topic(), webhookEvent, Map.of(KafkaConstants.KEY, ENDPOINT_ID, KafkaConstants.PARTITION_KEY, topicPartition.partition()));
         KafkaTestRecords.awaitCommit(adminClient, topicPartition, inputOffset);
-        Assertions.assertThat(TEST_RECEIVER.count(webhookEvent.getEventId())).isZero();
+        Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(webhookEvent.getEventId())).isZero();
         Assertions.assertThat(this.attemptRowCount(webhookEvent.getEventId())).isZero();
     }
 
@@ -177,61 +168,4 @@ class ImpossibleDeliveryStateIntegrationTests {
     }
 
     private record RetryRecord(String topic, WebhookEvent webhookEvent) {}
-
-    private record CapturedRequest(String webhookId) {}
-
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class TestReceiver implements AutoCloseable {
-
-        private final HttpServer httpServer;
-        private final ExecutorService executorService;
-        private final ConcurrentLinkedQueue<CapturedRequest> capturedRequests = new ConcurrentLinkedQueue<>();
-
-        static TestReceiver start() {
-            try {
-                HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-                ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-                TestReceiver testReceiver = new TestReceiver(httpServer, executorService);
-                httpServer.createContext("/webhook", testReceiver::handle);
-                httpServer.setExecutor(executorService);
-                httpServer.start();
-                return testReceiver;
-            } catch (IOException exception) {
-                throw new IllegalStateException("Could not start impossible-state receiver", exception);
-            }
-        }
-
-        String uri() {
-            return "http://localhost:" + this.httpServer.getAddress().getPort() + "/webhook";
-        }
-
-        int count(String eventId) {
-            return (int) this.capturedRequests.stream().filter(capturedRequest -> Objects.equals(eventId, capturedRequest.webhookId())).count();
-        }
-
-        void awaitRequest(String eventId) throws InterruptedException {
-            Instant deadline = Instant.now().plusSeconds(15);
-            while (Instant.now().isBefore(deadline)) {
-                if (this.count(eventId) >= 1) {
-                    return;
-                }
-                Thread.sleep(25L);
-            }
-            throw new AssertionError("Expected a request for event " + eventId);
-        }
-
-        private void handle(HttpExchange httpExchange) throws IOException {
-            httpExchange.getRequestBody().readAllBytes();
-            this.capturedRequests.add(new CapturedRequest(httpExchange.getRequestHeaders().getFirst("webhook-id")));
-            try (httpExchange) {
-                httpExchange.sendResponseHeaders(204, -1L);
-            }
-        }
-
-        @Override
-        public void close() {
-            this.httpServer.stop(0);
-            this.executorService.shutdownNow();
-        }
-    }
 }

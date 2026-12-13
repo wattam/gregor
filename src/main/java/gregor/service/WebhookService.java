@@ -21,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.camel.Body;
 import org.apache.camel.Header;
 import org.apache.camel.component.kafka.KafkaConstants;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -75,7 +76,8 @@ public class WebhookService {
     }
 
     public boolean hasImpossibleDeliveryState(@Body WebhookRouteMessage webhookRouteMessage) {
-        return this.cannotAttemptDelivery(webhookRouteMessage.webhookEvent());
+        WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
+        return !StringUtils.isAsciiPrintable(webhookEvent.getEventType()) || this.cannotAttemptDelivery(webhookEvent);
     }
 
     public boolean hasMalformedRetryEnvelope(@Body WebhookRouteMessage webhookRouteMessage) {
@@ -90,10 +92,12 @@ public class WebhookService {
     public void logDiscardedRetryEnvelope(@Body WebhookRouteMessage webhookRouteMessage, @Header(KafkaConstants.TOPIC) String topicName) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         log.error(
-                "Discarding malformed retry envelope [topic={}] [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [generationStartAttemptCount={}]"
+                "Discarding malformed retry envelope [topic={}] [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]"
+                        + " [deliveryAttemptCount={}] [generationStartAttemptCount={}]"
                         + " [retryCount={}] [replayCount={}] [nextEligibleAt={}] [maximumAttempts={}] [maximumPermittedWait={}]",
                 topicName,
                 webhookEvent.getEventId(),
+                StringUtils.isAsciiPrintable(webhookEvent.getEventType()),
                 webhookEvent.getTenantId(),
                 webhookEvent.getEndpointId(),
                 webhookEvent.getDeliveryAttemptCount(),
@@ -131,8 +135,10 @@ public class WebhookService {
     public void logDiscardedEnvelope(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         log.error(
-                "Discarding webhook event with impossible delivery state [eventId={}] [tenantId={}] [endpointId={}] [deliveryAttemptCount={}] [generationStartAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]",
+                "Discarding webhook event with impossible delivery state [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]"
+                        + " [deliveryAttemptCount={}] [generationStartAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]",
                 webhookEvent.getEventId(),
+                StringUtils.isAsciiPrintable(webhookEvent.getEventType()),
                 webhookEvent.getTenantId(),
                 webhookEvent.getEndpointId(),
                 webhookEvent.getDeliveryAttemptCount(),

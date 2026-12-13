@@ -260,7 +260,7 @@ class ReplayAdmissionIntegrationTests {
 
             MockHttpServletResponse response = application.post(source.occurrenceId());
 
-            if (conditionalReply == ConditionalReply.FAILED_BEFORE_APPLY) {
+            if (Objects.equals(conditionalReply, ConditionalReply.FAILED_BEFORE_APPLY)) {
                 this.assertProblem(response, 503);
                 Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), source.occurrenceId())).isEmpty();
                 assertNoPublication(application, adminClient, sourceOffsets);
@@ -270,7 +270,7 @@ class ReplayAdmissionIntegrationTests {
             UUID commandId = command.getUuid("replay_command_id");
             assertCommand(command, source, commandId, writerSchemaId, WebhookEnvelopeFixtures.writeDatum(input));
             DeadLetterOccurrence newer = ReplayTestStore.persist(application, WebhookEvent.newBuilder(input).setReplayCount(1).build(), DEAD_LETTERED_AT.plusMillis(1), writerSchemaId);
-            if (conditionalReply == ConditionalReply.LATE_APPLIED) {
+            if (Objects.equals(conditionalReply, ConditionalReply.LATE_APPLIED)) {
                 Assertions.assertThat(this.now.get()).isEqualTo(DEADLINE);
                 Assertions.assertThat(this.acceptedCommand(response, input.getEventId())).isEqualTo(commandId);
             } else {
@@ -281,7 +281,7 @@ class ReplayAdmissionIntegrationTests {
             this.assertProblem(application.post(source.occurrenceId()), 404);
             Assertions.assertThat(application.get(DeadLetterOccurrenceRepository.class).findLatestByDeliveryKey(source.deliveryKey())).contains(newer);
             Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), newer.occurrenceId())).isEmpty();
-            if (conditionalReply == ConditionalReply.LOST_APPLIED) {
+            if (Objects.equals(conditionalReply, ConditionalReply.LOST_APPLIED)) {
                 try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(sourceOffsets)) {
                     application.get(ReplayRelayService.class).relayPending();
                     ConsumerRecord<String, Object> record = KafkaTestRecords.awaitRecord(kafkaConsumer, input.getEventId());
@@ -369,7 +369,7 @@ class ReplayAdmissionIntegrationTests {
                             Assertions.assertThat(batchStatement.isIdempotent()).isFalse();
                             Assertions.assertThat(batchStatement.isTracing()).isFalse();
                         }
-                        if (conditionalReply == ConditionalReply.FAILED_BEFORE_APPLY) {
+                        if (Objects.equals(conditionalReply, ConditionalReply.FAILED_BEFORE_APPLY)) {
                             throw new IllegalStateException(PRIVATE_DRIVER_DETAIL);
                         }
                         ResultSet resultSet = (ResultSet) invocation.callRealMethod();

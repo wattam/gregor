@@ -1,12 +1,8 @@
 package gregor.integration;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
 import gregor.service.WebhookService;
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
@@ -34,8 +30,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -49,11 +43,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -68,7 +59,7 @@ class RetryTierConsumerIntegrationTests {
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
     private static final List<String> RETRY_TOPICS = List.of("webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h");
-    private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
+    private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(204);
 
     @Autowired
     private CamelContext camelContext;
@@ -84,18 +75,18 @@ class RetryTierConsumerIntegrationTests {
         dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[session.timeout.ms]", () -> Long.toString(SESSION_TIMEOUT.toMillis()));
         dynamicPropertyRegistry.add("camel.component.kafka.additional-properties[heartbeat.interval.ms]", () -> "1000");
 
-        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
+        dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
     }
 
     @BeforeEach
     void resetState() {
-        TEST_RECEIVER.reset();
+        WEBHOOK_TEST_RECEIVER.reset();
     }
 
     @AfterAll
     static void stopReceiver() {
-        TEST_RECEIVER.close();
+        WEBHOOK_TEST_RECEIVER.close();
     }
 
     @Test
@@ -126,12 +117,12 @@ class RetryTierConsumerIntegrationTests {
         this.camelContext.getRouteController().stopRoute(routeId);
         try {
             this.send(topic, webhookEvent);
-            Assertions.assertThat(TEST_RECEIVER.count(webhookEvent.getEventId())).isZero();
+            Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(webhookEvent.getEventId())).isZero();
             Assertions.assertThat(this.attemptRowCount(webhookEvent.getEventId())).isZero();
 
             this.camelContext.getRouteController().startRoute(routeId);
             routeRestarted = true;
-            TEST_RECEIVER.awaitRequest(webhookEvent.getEventId(), 1);
+            WEBHOOK_TEST_RECEIVER.awaitRequests(webhookEvent.getEventId(), 1);
             Assertions.assertThat(this.awaitAttemptRow(webhookEvent.getEventId())).containsEntry("attempt_number", 3).containsEntry("outcome", "SUCCEEDED").containsEntry("retry_count", 2).containsEntry("replay_count", 1);
         } finally {
             if (!routeRestarted) {
@@ -170,10 +161,10 @@ class RetryTierConsumerIntegrationTests {
             this.send(WebhookRoute.WEBHOOK_EVENT_TOPIC, sourceWebhookEvent);
 
             for (WebhookEvent independentWebhookEvent : List.of(otherConsumerWebhookEvent, otherTierWebhookEvent, sourceWebhookEvent)) {
-                TEST_RECEIVER.awaitRequest(independentWebhookEvent.getEventId(), 1);
+                WEBHOOK_TEST_RECEIVER.awaitRequests(independentWebhookEvent.getEventId(), 1);
             }
-            Assertions.assertThat(TEST_RECEIVER.count(waitingWebhookEvent.getEventId())).isZero();
-            Assertions.assertThat(TEST_RECEIVER.count(sameConsumerWebhookEvent.getEventId())).isZero();
+            Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(waitingWebhookEvent.getEventId())).isZero();
+            Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(sameConsumerWebhookEvent.getEventId())).isZero();
         } finally {
             releaseWaitCountDownLatch.countDown();
         }
@@ -207,7 +198,7 @@ class RetryTierConsumerIntegrationTests {
 
         this.send(topic, waitingWebhookEvent, waitingTopicPartition.partition());
         Assertions.assertThat(eligibilityWaitFuture.get(20, TimeUnit.SECONDS)).isGreaterThan(SESSION_TIMEOUT);
-        TEST_RECEIVER.awaitRequest(waitingWebhookEvent.getEventId(), 1);
+        WEBHOOK_TEST_RECEIVER.awaitRequests(waitingWebhookEvent.getEventId(), 1);
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             ConsumerGroupDescription consumerGroupDescription = this.awaitActiveConsumerGroup(adminClient, topic);
             Assertions.assertThat(ownerId(consumerGroupDescription, waitingTopicPartition)).isEqualTo(initialConsumerId);
@@ -220,7 +211,7 @@ class RetryTierConsumerIntegrationTests {
     void deadLettersBelowTheMaximumWhenNoHigherTierExists() throws Exception {
         WebhookEvent webhookEvent = event("cumulative-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
         WebhookEvent unrelatedWebhookEvent = event("unrelated-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
-        TEST_RECEIVER.failOnly(webhookEvent.getEventId());
+        WEBHOOK_TEST_RECEIVER.respondWith(webhookId -> Objects.equals(webhookId, webhookEvent.getEventId()) ? 503 : 204);
         String inputTopic = "webhook-events-retry-1m";
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> expectedRetryOffsets = new HashMap<>(KafkaTestRecords.retryEndOffsets(adminClient));
@@ -242,10 +233,10 @@ class RetryTierConsumerIntegrationTests {
                 Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, "webhook-events-dead-letter")).isEqualTo(expectedDeadLetterOffsets);
             }
         } finally {
-            TEST_RECEIVER.clearRetryableFailure();
+            WEBHOOK_TEST_RECEIVER.respondWith(_ -> 204);
         }
         Assertions.assertThat(this.awaitAttemptRow(unrelatedWebhookEvent.getEventId())).containsEntry("outcome", "SUCCEEDED").containsEntry("http_status", 204).containsEntry("dead_lettered", false);
-        Assertions.assertThat(TEST_RECEIVER.count(webhookEvent.getEventId())).isEqualTo(1);
+        Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(webhookEvent.getEventId())).isEqualTo(1);
         Assertions.assertThat(this.awaitAttemptRow(webhookEvent.getEventId()))
                 .containsEntry("attempt_number", 2)
                 .containsEntry("outcome", "RETRYABLE_FAILURE")
@@ -361,76 +352,4 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private record RetryPartitionSelection(int waitingPartition, int sameConsumerPartition, int otherConsumerPartition) {}
-
-    private record CapturedRequest(String webhookId) {}
-
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class TestReceiver implements AutoCloseable {
-
-        private final HttpServer httpServer;
-        private final ExecutorService executorService;
-        private final ConcurrentLinkedQueue<CapturedRequest> capturedRequests = new ConcurrentLinkedQueue<>();
-        private volatile String retryableEventId;
-
-        static TestReceiver start() {
-            try {
-                HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-                ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-                TestReceiver testReceiver = new TestReceiver(httpServer, executorService);
-                httpServer.createContext("/webhook", testReceiver::handle);
-                httpServer.setExecutor(executorService);
-                httpServer.start();
-                return testReceiver;
-            } catch (IOException exception) {
-                throw new IllegalStateException("Could not start retry-tier receiver", exception);
-            }
-        }
-
-        String uri() {
-            return "http://localhost:" + this.httpServer.getAddress().getPort() + "/webhook";
-        }
-
-        void failOnly(String eventId) {
-            this.retryableEventId = eventId;
-        }
-
-        void clearRetryableFailure() {
-            this.retryableEventId = null;
-        }
-
-        void reset() {
-            this.capturedRequests.clear();
-            this.clearRetryableFailure();
-        }
-
-        int count(String eventId) {
-            return (int) this.capturedRequests.stream().filter(capturedRequest -> Objects.equals(eventId, capturedRequest.webhookId())).count();
-        }
-
-        void awaitRequest(String eventId, int expectedCount) throws InterruptedException {
-            Instant deadline = Instant.now().plusSeconds(30);
-            while (Instant.now().isBefore(deadline)) {
-                if (this.count(eventId) >= expectedCount) {
-                    return;
-                }
-                Thread.sleep(25L);
-            }
-            throw new AssertionError("Expected " + expectedCount + " requests for event " + eventId);
-        }
-
-        private void handle(HttpExchange httpExchange) throws IOException {
-            httpExchange.getRequestBody().readAllBytes();
-            String eventId = httpExchange.getRequestHeaders().getFirst("webhook-id");
-            this.capturedRequests.add(new CapturedRequest(eventId));
-            try (httpExchange) {
-                httpExchange.sendResponseHeaders(Objects.nonNull(eventId) && Objects.equals(eventId, this.retryableEventId) ? 503 : 204, -1L);
-            }
-        }
-
-        @Override
-        public void close() {
-            this.httpServer.stop(0);
-            this.executorService.shutdownNow();
-        }
-    }
 }

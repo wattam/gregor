@@ -58,34 +58,37 @@ class MockReceiveControllerTests {
         Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", timestamp, "v1,!!!   v2,ignored " + signature).getStatus()).isEqualTo(expectedStatus);
     }
 
-    @Test
-    void returnsAnEmptyUnauthorizedResponseForMissingMalformedOrNonmatchingMetadata() throws Exception {
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = ';',
+            nullValues = "NULL",
+            value = {
+                    "event-123; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 204",
+                    "NULL; NULL; NULL; 401",
+                    "NULL; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
+                    "event-123; NULL; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
+                    "event-123; 1000; NULL; 401",
+                    "event-123; not-a-number; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
+                    "event-123; 9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
+                    "event-123; -9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
+                    "event-123; 1000; v1,not-base64!; 401",
+                    "different-event; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401"
+            }
+    )
+    void returnsAnEmptyResponseWhoseStatusReflectsTheWebhookMetadata(String webhookId, String timestamp, String signature, int expectedStatus) throws Exception {
         MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(1_000L));
-        byte[] bodyBytes = "{}".getBytes(StandardCharsets.UTF_8);
 
-        MockHttpServletResponse missingHeadersResponse = post(mockMvc, bodyBytes, null, null, null);
-        MockHttpServletResponse malformedTimestampResponse = post(mockMvc, bodyBytes, "event-123", "not-a-number", "v1,signature");
-        MockHttpServletResponse malformedSignatureResponse = post(mockMvc, bodyBytes, "event-123", "1000", "v1,not-base64!");
-        MockHttpServletResponse wrongEventResponse = post(mockMvc, bodyBytes, "different-event", "1000", "v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=");
+        MockHttpServletResponse mockHttpServletResponse = post(mockMvc, "{}".getBytes(StandardCharsets.UTF_8), webhookId, timestamp, signature);
 
-        Assertions.assertThat(missingHeadersResponse.getStatus()).isEqualTo(401);
-        Assertions.assertThat(missingHeadersResponse.getContentAsByteArray()).isEmpty();
-        Assertions.assertThat(malformedTimestampResponse.getStatus()).isEqualTo(401);
-        Assertions.assertThat(malformedSignatureResponse.getStatus()).isEqualTo(401);
-        Assertions.assertThat(wrongEventResponse.getStatus()).isEqualTo(401);
+        Assertions.assertThat(mockHttpServletResponse.getStatus()).isEqualTo(expectedStatus);
+        Assertions.assertThat(mockHttpServletResponse.getContentAsByteArray()).isEmpty();
     }
 
     @Test
-    void rejectsMissingHeadersAndOverflowButRequiresABoundBody() throws Exception {
+    void requiresARequestBody() throws Exception {
         MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(1_000L));
-        byte[] bodyBytes = "{}".getBytes(StandardCharsets.UTF_8);
-        String signature = "v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=";
-        Assertions.assertThat(post(mockMvc, bodyBytes, null, "1000", signature).getStatus()).isEqualTo(401);
-        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", null, signature).getStatus()).isEqualTo(401);
-        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "1000", null).getStatus()).isEqualTo(401);
-        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "9223372036854775808", signature).getStatus()).isEqualTo(401);
-        Assertions.assertThat(post(mockMvc, bodyBytes, "event-123", "-9223372036854775808", signature).getStatus()).isEqualTo(401);
-        Assertions.assertThat(post(mockMvc, new byte[0], "event-123", "1000", signature).getStatus()).isEqualTo(400);
+
+        Assertions.assertThat(post(mockMvc, new byte[0], "event-123", "1000", "v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=").getStatus()).isEqualTo(400);
     }
 
     private static MockHttpServletResponse post(MockMvc mockMvc, byte[] bodyBytes, String webhookId, String timestamp, String signature) throws Exception {

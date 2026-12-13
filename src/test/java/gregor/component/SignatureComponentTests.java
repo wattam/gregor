@@ -1,6 +1,5 @@
-package gregor.service;
+package gregor.component;
 
-import gregor.component.SignatureComponent;
 import gregor.config.WebhookPropertiesFixtures;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;

@@ -38,6 +38,18 @@ class EventIngestControllerTests {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"order created", "order~created"})
+    void acceptsPrintableAsciiBoundariesInNonblankEventTypes(String eventType) throws Exception {
+        EventIngestRequest eventIngestRequest = new EventIngestRequest(eventType, this.objectMapper.readTree("{}"));
+        Mockito.when(this.webhookService.ingestEvent(eventIngestRequest)).thenReturn(EVENT_ID);
+
+        MockHttpServletResponse mockHttpServletResponse = this.post("{\"eventType\":\"" + eventType + "\",\"payload\":{}}");
+
+        Assertions.assertThat(mockHttpServletResponse.getStatus()).isEqualTo(202);
+        Mockito.verify(this.webhookService).ingestEvent(eventIngestRequest);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {
             "{\"eventType\":",
             "{\"payload\":{}}",
@@ -45,6 +57,10 @@ class EventIngestControllerTests {
             "{\"eventType\":\" \",\"payload\":{}}",
             "{\"eventType\":\"order.\\r\\ncreated\",\"payload\":{}}",
             "{\"eventType\":\"order.\\u0000created\",\"payload\":{}}",
+            "{\"eventType\":\"order.\\u001Fcreated\",\"payload\":{}}",
+            "{\"eventType\":\"order.\\u007Fcreated\",\"payload\":{}}",
+            "{\"eventType\":\"order.é\",\"payload\":{}}",
+            "{\"eventType\":\"delivery.🚀\",\"payload\":{}}",
             "{\"eventType\":\"order.created\"}",
             "{\"eventType\":\"order.created\",\"payload\":null}"
     })

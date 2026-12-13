@@ -386,7 +386,7 @@ class DeadLetterConsumerIntegrationTests {
     @ParameterizedTest
     @EnumSource(InvalidRecord.class)
     void rejectsInvalidDeadLettersEvenPastDeadlineAndDoesNotAdvance(InvalidRecord invalidRecord) throws Exception {
-        PinnedSchemaFixture pinnedSchemaFixture = invalidRecord == InvalidRecord.MISSING_REFERENCE ? PinnedSchemaFixture.register() : null;
+        PinnedSchemaFixture pinnedSchemaFixture = Objects.equals(invalidRecord, InvalidRecord.MISSING_REFERENCE) ? PinnedSchemaFixture.register() : null;
         try (
                 Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
                 ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failPinnedLookup(bean, pinnedSchemaFixture))
@@ -426,7 +426,7 @@ class DeadLetterConsumerIntegrationTests {
             input.start(
                     applicationContext,
                     exchange -> {
-                        if (invalidRecord == InvalidRecord.TIMESTAMP) {
+                        if (Objects.equals(invalidRecord, InvalidRecord.TIMESTAMP)) {
                             exchange.getMessage().setHeader(KafkaConstants.TIMESTAMP, -1L);
                         }
                     }
@@ -607,7 +607,7 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     private static Object snapshot(ConfigurableApplicationContext applicationContext, StreamKind streamKind, UUID eventId) {
-        if (streamKind == StreamKind.ATTEMPT) {
+        if (Objects.equals(streamKind, StreamKind.ATTEMPT)) {
             return LiveTestApplication.rows(applicationContext).attempts(eventId.toString(), "*").stream().findFirst().orElse(null);
         }
         return applicationContext.getBean(DeadLetterOccurrenceRepository.class).findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElse(null);
@@ -636,7 +636,7 @@ class DeadLetterConsumerIntegrationTests {
 
     private static void assertMissing(ConfigurableApplicationContext applicationContext, StreamKind streamKind, UUID... eventIds) {
         for (UUID eventId : eventIds) {
-            if (streamKind == StreamKind.OCCURRENCE) {
+            if (Objects.equals(streamKind, StreamKind.OCCURRENCE)) {
                 Assertions.assertThat(LiveTestApplication.rows(applicationContext).canonicalRows(eventId)).isEmpty();
             } else {
                 Assertions.assertThat(snapshot(applicationContext, streamKind, eventId)).isNull();
@@ -766,7 +766,7 @@ class DeadLetterConsumerIntegrationTests {
             CqlSession faultingSession = Mockito.spy(cqlSession);
             Mockito.doAnswer(invocation -> {
                 Statement<?> statement = invocation.getArgument(0);
-                boolean conditionalWrite = this.streamKind == StreamKind.ATTEMPT ? Strings.CI.startsWith(CassandraTestRows.cql(statement), "INSERT") : statement instanceof BatchStatement;
+                boolean conditionalWrite = Objects.equals(this.streamKind, StreamKind.ATTEMPT) ? Strings.CI.startsWith(CassandraTestRows.cql(statement), "INSERT") : statement instanceof BatchStatement;
                 if (conditionalWrite && this.firstWrite.compareAndSet(true, false)) {
                     if (this.appliesBeforeFailure) {
                         Object result = invocation.callRealMethod();
@@ -820,7 +820,7 @@ class DeadLetterConsumerIntegrationTests {
         private Input(StreamKind streamKind, TimestampType timestampType) throws Exception {
             this.streamKind = streamKind;
             this.routeId = KafkaTestRecords.consumerRoute(streamKind.topic);
-            this.writerSchemaId = streamKind == StreamKind.OCCURRENCE ? DeadLetterTestRecords.registerCurrent() : 0;
+            this.writerSchemaId = Objects.equals(streamKind, StreamKind.OCCURRENCE) ? DeadLetterTestRecords.registerCurrent() : 0;
             NewTopic newTopic = new NewTopic(this.topic, 3, (short) 1).configs(Map.of(TopicConfig.MESSAGE_TIMESTAMP_TYPE_CONFIG, timestampType.toString(), TopicConfig.MESSAGE_TIMESTAMP_BEFORE_MAX_MS_CONFIG, Long.toString(Long.MAX_VALUE)));
             this.adminClient.createTopics(List.of(newTopic)).all().get(15, TimeUnit.SECONDS);
         }
@@ -887,7 +887,7 @@ class DeadLetterConsumerIntegrationTests {
         }
 
         RecordMetadata send(UUID eventId, int partition) throws Exception {
-            if (this.streamKind == StreamKind.ATTEMPT) {
+            if (Objects.equals(this.streamKind, StreamKind.ATTEMPT)) {
                 return this.sendAttempt(partition, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, null));
             }
             return this.send(eventId, partition, Instant.now().truncatedTo(ChronoUnit.MILLIS), this.value(eventId), new RecordHeaders());
@@ -898,7 +898,7 @@ class DeadLetterConsumerIntegrationTests {
         }
 
         RecordMetadata sendDuplicate(UUID eventId, RecordMetadata recordMetadata) throws Exception {
-            if (this.streamKind == StreamKind.ATTEMPT) {
+            if (Objects.equals(this.streamKind, StreamKind.ATTEMPT)) {
                 return this.sendAttempt(recordMetadata.partition(), DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null)));
             }
             GenericRecord duplicate = DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null);

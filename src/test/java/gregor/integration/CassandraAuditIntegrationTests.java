@@ -32,6 +32,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -156,7 +157,7 @@ class CassandraAuditIntegrationTests {
         try (replayTestStore; LiveReplayApplication application = new LiveReplayApplication("30d", Clock.systemUTC(), bean -> bean, replayTestStore.option())) {
             int writerSchemaId = DeadLetterTestRecords.registerCurrent();
             Instant recordTime = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-            List<UUID> occurrenceIds = new java.util.ArrayList<>();
+            List<UUID> occurrenceIds = new ArrayList<>();
             for (int fixture = 0; fixture < keys.size(); fixture++) {
                 DeliveryKey deliveryKey = keys.get(fixture);
                 int generation = fixture == 3 ? 2 : 1;

@@ -254,6 +254,17 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
+    @CsvSource({"order created, false", "order~created, false", "order\u001Fcreated, true", "order\u007Fcreated, true", "order.é, true", "delivery.🚀, true"})
+    void validatesPrintableAsciiEventTypesForDeliveryAndRetry(String eventType, boolean rejected) {
+        WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(4));
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(webhookEvent(1, 1, 0, Instant.EPOCH)).setEventType(eventType).build();
+        WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(webhookEvent, null);
+
+        Assertions.assertThat(webhookService.hasImpossibleDeliveryState(webhookRouteMessage)).isEqualTo(rejected);
+        Assertions.assertThat(webhookService.hasMalformedRetryEnvelope(webhookRouteMessage)).isEqualTo(rejected);
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "0, 0, 0, , false",
             "3, 0, 0, , false",

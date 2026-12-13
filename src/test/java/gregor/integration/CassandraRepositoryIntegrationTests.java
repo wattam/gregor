@@ -297,7 +297,7 @@ class CassandraRepositoryIntegrationTests {
             DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             attemptTable.set(cassandraTestRows.table("delivery_attempt"));
-            if (confirmationFault == ConfirmationFault.WRONG_ID) {
+            if (Objects.equals(confirmationFault, ConfirmationFault.WRONG_ID)) {
                 deliveryAttemptRepository.insertIfAbsent(audit(UUID.randomUUID(), eventId, TENANT_ID, STORED_TIME));
                 deadLetterOccurrenceRepository.insertIfAbsent(occurrence(eventId, STORED_TIME, DEADLINE, false));
             }
@@ -307,7 +307,7 @@ class CassandraRepositoryIntegrationTests {
             injectFault.set(true);
             assertPersistenceFailure(() -> deliveryAttemptRepository.insertIfAbsent(deliveryAttempt), "Delivery attempt");
             assertPersistenceFailure(() -> deadLetterOccurrenceRepository.insertIfAbsent(occurrence), "Dead-letter occurrence");
-            Assertions.assertThat(confirmationReads.get()).isEqualTo(confirmationFault == ConfirmationFault.MISSING_ROW || confirmationFault == ConfirmationFault.WRONG_ID ? 2 : 0);
+            Assertions.assertThat(confirmationReads.get()).isEqualTo(Objects.equals(confirmationFault, ConfirmationFault.MISSING_ROW) || Objects.equals(confirmationFault, ConfirmationFault.WRONG_ID) ? 2 : 0);
         }
     }
 
@@ -550,7 +550,7 @@ class CassandraRepositoryIntegrationTests {
         boolean applied = resultSet.wasApplied();
         Row firstRow = resultSet.one();
         Row observedRow = null;
-        if (confirmationFault == ConfirmationFault.WRONG_APPLIED_TYPE) {
+        if (Objects.equals(confirmationFault, ConfirmationFault.WRONG_APPLIED_TYPE)) {
             ColumnDefinitions columnDefinitions = Mockito.spy(resultSet.getColumnDefinitions());
             int appliedIndex = columnDefinitions.firstIndexOf("[applied]");
             ColumnDefinition columnDefinition = Mockito.spy(columnDefinitions.get(appliedIndex));
@@ -559,7 +559,7 @@ class CassandraRepositoryIntegrationTests {
             Mockito.doReturn(columnDefinitions).when(observedResultSet).getColumnDefinitions();
             observedRow = Mockito.spy(firstRow);
             Mockito.doReturn(columnDefinitions).when(observedRow).getColumnDefinitions();
-        } else if (confirmationFault == ConfirmationFault.NULL_APPLIED) {
+        } else if (Objects.equals(confirmationFault, ConfirmationFault.NULL_APPLIED)) {
             observedRow = Mockito.spy(firstRow);
             Mockito.doReturn(true).when(observedRow).isNull(Mockito.anyInt());
             Mockito.doReturn(true).when(observedRow).isNull("[applied]");

@@ -22,6 +22,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.UUID;
 
 @OfflineKafkaTest
@@ -44,7 +45,7 @@ class ReplayRequestBodyTests {
     @ParameterizedTest
     @ValueSource(strings = {MULTIPART_TYPE, "multipart/form-data", "application/x-www-form-urlencoded"})
     void rejectsChunkedBodiesBeforeServletFormParsingOrAdmission(String contentType) throws Exception {
-        byte[] bodyBytes = (contentType.equals("application/x-www-form-urlencoded") ? "data=bytes" : MULTIPART_BODY).getBytes(StandardCharsets.UTF_8);
+        byte[] bodyBytes = (Objects.equals(contentType, "application/x-www-form-urlencoded") ? "data=bytes" : MULTIPART_BODY).getBytes(StandardCharsets.UTF_8);
         HttpResponse<String> response = this.post(contentType, HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bodyBytes)));
 
         Assertions.assertThat(response.statusCode()).isEqualTo(400);

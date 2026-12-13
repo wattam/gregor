@@ -194,7 +194,7 @@ class ReplayRelayIntegrationTests {
                     Assertions.assertThat(commandToFault.get()).isNull();
                     first = KafkaTestRecords.awaitRecord(kafkaConsumer, sourceEvent.getEventId());
                     assertReplay(first, sourceEvent, commandId);
-                    if (confirmationReply == ConfirmationReply.LOST_APPLIED) {
+                    if (Objects.equals(confirmationReply, ConfirmationReply.LOST_APPLIED)) {
                         assertPublished(application, occurrenceId, commandId);
                     } else {
                         assertPending(application, occurrenceId, commandId, sourceEvent);
@@ -205,7 +205,7 @@ class ReplayRelayIntegrationTests {
                 acknowledgedOffsets.put(new TopicPartition(first.topic(), first.partition()), first.offset() + 1);
                 Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, TOPIC)).isEqualTo(acknowledgedOffsets);
                 try (LiveReplayApplication restartedApplication = new LiveReplayApplication("30d", clock, bean -> bean, replayTestStore.option())) {
-                    if (confirmationReply == ConfirmationReply.LOST_APPLIED) {
+                    if (Objects.equals(confirmationReply, ConfirmationReply.LOST_APPLIED)) {
                         restartedApplication.get(ReplayRelayService.class).relayPending();
                         Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, TOPIC)).isEqualTo(acknowledgedOffsets);
                     } else {
@@ -252,7 +252,7 @@ class ReplayRelayIntegrationTests {
 
             Assertions.assertThat(pendingIds).containsExactlyInAnyOrderElementsOf(acceptedIds);
             Mockito.verify(observedSession).execute(
-                    Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && statement.getPageSize() == 32 && statement.getConsistencyLevel() == DefaultConsistencyLevel.LOCAL_QUORUM),
+                    Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && statement.getPageSize() == 32 && Objects.equals(statement.getConsistencyLevel(), DefaultConsistencyLevel.LOCAL_QUORUM)),
                     Mockito.any()
             );
         }

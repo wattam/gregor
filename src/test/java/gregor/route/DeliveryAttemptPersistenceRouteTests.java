@@ -116,10 +116,6 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
     }
 
-    private static DeliveryAttempt attempt(DeliveryFailureDetails deliveryFailureDetails) {
-        return DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 3, deliveryFailureDetails);
-    }
-
     @Test
     void doesNotCommitUnconfirmedPersistence() {
         DeliveryAttempt deliveryAttempt = attempt(null);
@@ -176,6 +172,10 @@ class DeliveryAttemptPersistenceRouteTests {
         inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
         inOrder.verify(this.kafkaManualCommit).commit();
         Mockito.verifyNoMoreInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+    }
+
+    private static DeliveryAttempt attempt(DeliveryFailureDetails deliveryFailureDetails) {
+        return DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 3, deliveryFailureDetails);
     }
 
     private void send() {
