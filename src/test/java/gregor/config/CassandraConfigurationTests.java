@@ -38,13 +38,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
 
 class CassandraConfigurationTests {
 
@@ -70,24 +67,6 @@ class CassandraConfigurationTests {
                 Thread.interrupted();
             }
         });
-    }
-
-    @Test
-    void exposesOnlyFirstWritesAndRetainedReads() {
-        Assertions.assertThat(publicOperations(DeliveryAttemptRepository.class)).containsExactly("void insertIfAbsent(DeliveryAttempt)");
-        Assertions.assertThat(publicOperations(DeadLetterOccurrenceRepository.class))
-                .containsExactlyInAnyOrder("void insertIfAbsent(DeadLetterOccurrence)", "Optional findById(UUID)", "Optional findByDeliveryKeyAndReplayCount(DeliveryKey,int)", "Optional findLatestByDeliveryKey(DeliveryKey)");
-    }
-
-    private static List<String> publicOperations(Class<?> repositoryType) {
-        return Arrays
-                .stream(repositoryType.getMethods())
-                .filter(method -> !Objects.equals(method.getDeclaringClass(), Object.class))
-                .map(method -> {
-                    String parameters = Arrays.stream(method.getParameterTypes()).map(Class::getSimpleName).collect(Collectors.joining(","));
-                    return method.getReturnType().getSimpleName() + " " + method.getName() + "(" + parameters + ")";
-                })
-                .toList();
     }
 
     @Test

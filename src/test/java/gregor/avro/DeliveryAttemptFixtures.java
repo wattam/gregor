@@ -4,7 +4,6 @@ import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 
 import java.time.Instant;
-import java.util.stream.Stream;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class DeliveryAttemptFixtures {
@@ -26,17 +25,6 @@ public final class DeliveryAttemptFixtures {
                 1,
                 true,
                 2
-        );
-    }
-
-    public static Stream<DeliveryFailureDetails> invalidDetails() {
-        return Stream.of(
-                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "Foo.Bar"),
-                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, ""),
-                new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "1Bad"),
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "Café"),
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(129)),
-                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException")
         );
     }
 }

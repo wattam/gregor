@@ -25,8 +25,6 @@ import org.springframework.test.web.client.response.MockRestResponseCreators;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,7 +34,6 @@ import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -266,22 +263,12 @@ class RestComponentTests {
         }
 
         mockRestServiceServer.verify();
-        Assertions.assertThat(mockClientHttpRequests).hasSize(3);
         Assertions.assertThat(mockClientHttpRequests).extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-id")).containsExactly("event-123", "event-123", "event-123");
         Assertions.assertThat(mockClientHttpRequests).extracting(MockClientHttpRequest::getBodyAsBytes).containsExactly(payloadBytes, payloadBytes, payloadBytes);
         Assertions.assertThat(mockClientHttpRequests).extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-timestamp")).containsExactlyElementsOf(expectedTimestamps);
-        List<String> signatures = mockClientHttpRequests.stream().map(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-signature")).toList();
-        Assertions.assertThat(signatures).doesNotHaveDuplicates();
-        for (int requestIndex = 0; requestIndex < signatures.size(); requestIndex++) {
-            for (int timestampIndex = 0; timestampIndex < expectedTimestamps.size(); timestampIndex++) {
-                String timestampSignature = expectedSignature("event-123", expectedTimestamps.get(timestampIndex), payloadBytes);
-                if (requestIndex == timestampIndex) {
-                    Assertions.assertThat(signatures.get(requestIndex)).as("signature of request %d", requestIndex).isEqualTo(timestampSignature);
-                } else {
-                    Assertions.assertThat(signatures.get(requestIndex)).as("signature of request %d against timestamp %d", requestIndex, timestampIndex).isNotEqualTo(timestampSignature);
-                }
-            }
-        }
+        Assertions.assertThat(mockClientHttpRequests)
+                .extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-signature"))
+                .containsExactly("v1,be/0ce/GUHTLY9FXoTZWcC42Y0mQywe4hDUY5XZwL04=", "v1,zJx4J8t2kx/xzd4K1XaIrHeXzVfGna9RgkT6dWQjIbc=", "v1,vvkp/XTjFoY57pkfFvuWNagTFQPkAiU5raUZ3UIjgKY=");
     }
 
     private static Fixture fixture() {
@@ -301,17 +288,6 @@ class RestComponentTests {
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenAnswer(_ -> currentInstantReference.get());
         return clock;
-    }
-
-    private static String expectedSignature(String webhookId, String webhookTimestamp, byte[] payloadBytes) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(SIGNING_SECRET_BYTES, "HmacSHA256"));
-            mac.update((webhookId + "." + webhookTimestamp + ".").getBytes(StandardCharsets.UTF_8));
-            return "v1," + Base64.getEncoder().encodeToString(mac.doFinal(payloadBytes));
-        } catch (GeneralSecurityException generalSecurityException) {
-            throw new AssertionError("Could not sign the test payload", generalSecurityException);
-        }
     }
 
     private static WebhookEvent event(String payload) {

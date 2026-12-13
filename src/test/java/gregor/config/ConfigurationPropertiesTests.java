@@ -34,6 +34,7 @@ import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.validation.FieldError;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -161,7 +162,7 @@ class ConfigurationPropertiesTests {
     @ParameterizedTest
     @ValueSource(strings = {"", "0", "-1"})
     void rejectsEmptyAndNonPositiveKafkaConsumerCounts(String count) {
-        this.withInvalidEnvironmentOverride("KAFKA_RETRY_CONCURRENCY", count).run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
+        this.withInvalidEnvironmentOverride("KAFKA_RETRY_CONCURRENCY", count).run(context -> assertInvalidField(context.getStartupFailure(), "retryConcurrency"));
     }
 
     @ParameterizedTest
@@ -169,7 +170,7 @@ class ConfigurationPropertiesTests {
     void rejectsTheInvalidSharedCountEvenWhenAllRoleCountsOverrideIt(String count) {
         this.withInvalidEnvironmentOverride("KAFKA_LISTENER_CONCURRENCY", count)
                 .withPropertyValues("gregor.kafka.source-concurrency=2", "gregor.kafka.retry-concurrency=3", "gregor.kafka.delivery-attempt-concurrency=4", "gregor.kafka.dead-letter-concurrency=5")
-                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining("listenerConcurrency"));
+                .run(context -> assertInvalidField(context.getStartupFailure(), "listenerConcurrency"));
     }
 
     @ParameterizedTest
@@ -204,13 +205,10 @@ class ConfigurationPropertiesTests {
                 });
     }
 
-    @Test
-    void rejectsNullAndValuesBelowTheMinimumKafkaMaxPollInterval() {
-        for (String maxPollInterval : List.of("", "3900000")) {
-            this.invalidPropertiesApplicationContextRunner
-                    .withPropertyValues("camel.component.kafka.max-poll-interval-ms=" + maxPollInterval)
-                    .run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
-        }
+    @ParameterizedTest
+    @ValueSource(strings = {"", "3900000"})
+    void rejectsNullAndValuesBelowTheMinimumKafkaMaxPollInterval(String maxPollInterval) {
+        this.invalidPropertiesApplicationContextRunner.withPropertyValues("camel.component.kafka.max-poll-interval-ms=" + maxPollInterval).run(context -> assertInvalidField(context.getStartupFailure(), "maxPollIntervalMs"));
     }
 
     @Test
@@ -248,7 +246,7 @@ class ConfigurationPropertiesTests {
                 .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class))
                 .withUserConfiguration(WebhookPropertiesConfiguration.class)
                 .withPropertyValues(properties)
-                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining(field));
+                .run(context -> assertInvalidField(context.getStartupFailure(), field));
     }
 
     @ParameterizedTest
@@ -256,7 +254,7 @@ class ConfigurationPropertiesTests {
     void rejectsInvalidWebhookSettingsDuringBinding(String property, String value, String field) {
         this.invalidPropertiesApplicationContextRunner
                 .withPropertyValues("gregor.webhook." + property + "=" + value)
-                .run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining(field));
+                .run(context -> assertInvalidField(context.getStartupFailure(), field));
     }
 
     @Test
@@ -295,26 +293,23 @@ class ConfigurationPropertiesTests {
 
     private record MapperFixture(String empty, List<String> items, Map<String, String> values) {}
 
-    @Test
-    void acceptsMaximumAttemptsFromOneThroughFour() {
-        for (int maximumAttempts = 1; maximumAttempts <= 4; maximumAttempts++) {
-            int expectedMaximumAttempts = maximumAttempts;
-            this.applicationContextRunner
-                    .withPropertyValues("gregor.webhook.maximum-attempts=" + expectedMaximumAttempts)
-                    .run(assertableApplicationContext -> {
-                        Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
-                        Assertions.assertThat(assertableApplicationContext.getBean(WebhookProperties.class).maximumAttempts()).isEqualTo(expectedMaximumAttempts);
-                    });
-        }
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3, 4})
+    void acceptsMaximumAttemptsFromOneThroughFour(int maximumAttempts) {
+        this.applicationContextRunner
+                .withPropertyValues("gregor.webhook.maximum-attempts=" + maximumAttempts)
+                .run(context -> {
+                    Assertions.assertThat(context).hasNotFailed();
+                    Assertions.assertThat(context.getBean(WebhookProperties.class).maximumAttempts()).isEqualTo(maximumAttempts);
+                });
     }
 
-    @Test
-    void rejectsMaximumAttemptsOutsideOneThroughFour() {
-        for (int maximumAttempts : List.of(0, 5)) {
-            this.invalidPropertiesApplicationContextRunner
-                    .withPropertyValues("gregor.webhook.maximum-attempts=" + maximumAttempts)
-                    .run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
-        }
+    @ParameterizedTest
+    @ValueSource(ints = {0, 5})
+    void rejectsMaximumAttemptsOutsideOneThroughFour(int maximumAttempts) {
+        this.invalidPropertiesApplicationContextRunner
+                .withPropertyValues("gregor.webhook.maximum-attempts=" + maximumAttempts)
+                .run(context -> assertInvalidField(context.getStartupFailure(), "maximumAttempts"));
     }
 
     @ParameterizedTest
@@ -330,20 +325,19 @@ class ConfigurationPropertiesTests {
                 });
     }
 
-    @Test
-    void rejectsRetryRetentionAtOrBelowOneHour() {
-        for (String retryRetention : List.of("-1ms", "0ms", "1h")) {
-            this.invalidPropertiesApplicationContextRunner
-                    .withPropertyValues("gregor.kafka.topics.retry-retention=" + retryRetention)
-                    .run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
-        }
+    @ParameterizedTest
+    @ValueSource(strings = {"-1ms", "0ms", "1h"})
+    void rejectsRetryRetentionAtOrBelowOneHour(String retryRetention) {
+        this.invalidPropertiesApplicationContextRunner
+                .withPropertyValues("gregor.kafka.topics.retry-retention=" + retryRetention)
+                .run(context -> assertInvalidField(context.getStartupFailure(), "retryRetention"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"-1ns", "0ns", "999999ns"})
     void rejectsDeadLetterRetentionBelowOneMillisecond(String deadLetterRetention) {
         this.withInvalidEnvironmentOverride("KAFKA_DEAD_LETTER_TOPIC_RETENTION", deadLetterRetention)
-                .run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
+                .run(context -> assertInvalidField(context.getStartupFailure(), "deadLetterRetention"));
     }
 
     @ParameterizedTest
@@ -359,7 +353,7 @@ class ConfigurationPropertiesTests {
                 .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class))
                 .withUserConfiguration(KafkaTopicPropertiesConfiguration.class)
                 .withPropertyValues("gregor.kafka.topics.default-partitions=12", "gregor.kafka.topics.replication-factor=1", "gregor.kafka.topics.retry-retention=7d")
-                .run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class).hasStackTraceContaining("deadLetterRetention"));
+                .run(context -> assertInvalidField(context.getStartupFailure(), "deadLetterRetention"));
     }
 
     @Test
@@ -371,7 +365,14 @@ class ConfigurationPropertiesTests {
     @ParameterizedTest
     @ValueSource(strings = {"", "A", "1gregor", "test.keyspace", "test-keyspace", "a123456789012345678901234567890123456789012345678901"})
     void rejectsInvalidCassandraKeyspaces(String keyspace) {
-        this.withInvalidEnvironmentOverride("CASSANDRA_KEYSPACE", keyspace).run(assertableApplicationContext -> Assertions.assertThat(assertableApplicationContext.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class));
+        this.withInvalidEnvironmentOverride("CASSANDRA_KEYSPACE", keyspace).run(context -> assertInvalidField(context.getStartupFailure(), "keyspace"));
+    }
+
+    private static void assertInvalidField(Throwable startupFailure, String field) {
+        Assertions.assertThat(startupFailure).rootCause().isInstanceOfSatisfying(
+                BindValidationException.class,
+                bindValidationException -> Assertions.assertThat(bindValidationException.getValidationErrors().getAllErrors()).filteredOn(FieldError.class::isInstance).extracting(error -> ((FieldError) error).getField()).contains(field)
+        );
     }
 
     private static void assertKafkaBrokers(Environment environment, String... expectedBrokers) {

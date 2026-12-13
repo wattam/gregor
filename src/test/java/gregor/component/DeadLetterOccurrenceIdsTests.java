@@ -17,8 +17,9 @@ class DeadLetterOccurrenceIdsTests {
 
     @Test
     void generatesASeparateOccurrenceIdInTheExpectedBucket() {
-        UUID occurrenceId = new DeadLetterOccurrenceIds().create(EVENT_ID);
-        Assertions.assertThat(occurrenceId).isNotEqualTo(EVENT_ID);
+        DeadLetterOccurrenceIds deadLetterOccurrenceIds = new DeadLetterOccurrenceIds();
+        UUID occurrenceId = deadLetterOccurrenceIds.create(EVENT_ID);
+        Assertions.assertThat(occurrenceId).isNotEqualTo(deadLetterOccurrenceIds.create(EVENT_ID));
         Assertions.assertThat(occurrenceId.getMostSignificantBits() >>> 32).isEqualTo(0xa8faed6aL);
         Assertions.assertThat(occurrenceId.version()).isEqualTo(4);
         Assertions.assertThat(occurrenceId.variant()).isEqualTo(2);

@@ -5,7 +5,6 @@ import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.WebhookEventPublisher;
-import gregor.config.OfflineKafkaTest;
 import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.ReplayCommand;
@@ -18,19 +17,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 
-@OfflineKafkaTest
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class ReplayRelayServiceTests {
 
     private static final String TOPIC = "webhook-events";
@@ -38,16 +32,10 @@ class ReplayRelayServiceTests {
     private static final DeliveryKey DELIVERY_KEY = new DeliveryKey(UUID.fromString(WebhookEnvelopeFixtures.TENANT_ID), UUID.fromString(WebhookEnvelopeFixtures.EVENT_ID), UUID.fromString(WebhookEnvelopeFixtures.ENDPOINT_ID));
     private static final UUID COMMAND_ID = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
 
-    @Autowired
-    private ReplayRelayService replayRelayService;
-    @MockitoBean
-    private ReplayCommandRepository replayCommandRepository;
-    @MockitoBean
-    private WebhookEnvelopeCodec webhookEnvelopeCodec;
-    @MockitoBean
-    private WebhookEventPublisher webhookEventPublisher;
-    @MockitoSpyBean
-    private Clock clock;
+    private final ReplayCommandRepository replayCommandRepository = Mockito.mock(ReplayCommandRepository.class);
+    private final WebhookEnvelopeCodec webhookEnvelopeCodec = Mockito.mock(WebhookEnvelopeCodec.class);
+    private final WebhookEventPublisher webhookEventPublisher = Mockito.mock(WebhookEventPublisher.class);
+    private final ReplayRelayService replayRelayService = new ReplayRelayService(this.replayCommandRepository, this.webhookEnvelopeCodec, this.webhookEventPublisher, Clock.fixed(ACKNOWLEDGED_AT, ZoneOffset.UTC));
 
     @ParameterizedTest
     @ValueSource(strings = {"tenantId", "eventId", "endpointId", "replayCount", "deliveryAttemptCount", "generationStartAttemptCount"})
@@ -71,7 +59,6 @@ class ReplayRelayServiceTests {
         Mockito.when(this.replayCommandRepository.readPending(validRow)).thenReturn(validCommand);
         Mockito.when(this.webhookEnvelopeCodec.decode(invalidCommand.storedWebhookEnvelope())).thenReturn(invalidEvent);
         Mockito.when(this.webhookEnvelopeCodec.decode(validCommand.storedWebhookEnvelope())).thenReturn(laterSource);
-        Mockito.when(this.clock.instant()).thenReturn(ACKNOWLEDGED_AT);
 
         this.replayRelayService.relayPending();
 
@@ -122,7 +109,6 @@ class ReplayRelayServiceTests {
         Mockito.when(this.replayCommandRepository.readPending(unreadableRow)).thenThrow(new IllegalStateException("private row failure"));
         Mockito.when(this.replayCommandRepository.readPending(validRow)).thenReturn(validCommand);
         Mockito.when(this.webhookEnvelopeCodec.decode(validCommand.storedWebhookEnvelope())).thenReturn(sourceEvent());
-        Mockito.when(this.clock.instant()).thenReturn(ACKNOWLEDGED_AT);
 
         this.replayRelayService.relayPending();
         Mockito.verifyNoInteractions(this.webhookEventPublisher);

@@ -4,7 +4,6 @@ import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.DeliveryFailureDetails;
 import gregor.avro.DeliveryFailureType;
-import gregor.config.OfflineKafkaTest;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.DeliveryAttemptRepository;
@@ -15,31 +14,24 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-@OfflineKafkaTest
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class DeliveryAttemptPersistenceServiceTests {
 
     private static final UUID ATTEMPT_ID = UUID.fromString("00000000-0000-0000-0000-000000000020");
     private static final UUID EVENT_ID = UUID.fromString("00000000-0000-0000-0000-000000000010");
 
-    @Autowired
-    private DeliveryAttemptPersistenceService deliveryAttemptPersistenceService;
-    @MockitoBean
-    private DeliveryAttemptRepository deliveryAttemptRepository;
+    private final DeliveryAttemptRepository deliveryAttemptRepository = Mockito.mock(DeliveryAttemptRepository.class);
+    private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = new DeliveryAttemptPersistenceService(this.deliveryAttemptRepository);
 
     @ParameterizedTest
     @MethodSource("validDetails")
     void mapsTypedAuditFieldsIncludingNullStatus(DeliveryFailureDetails deliveryFailureDetails, Map<String, String> expectedDetails) {
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails);
+        DeliveryAttempt deliveryAttempt = DeliveryAttempt.newBuilder(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails)).setRetryCount(0).build();
         this.deliveryAttemptPersistenceService.persist(deliveryAttempt);
 
         ArgumentCaptor<gregor.entity.DeliveryAttempt> deliveryAttemptCaptor = ArgumentCaptor.forClass(gregor.entity.DeliveryAttempt.class);
@@ -81,7 +73,15 @@ class DeliveryAttemptPersistenceServiceTests {
     }
 
     private static Stream<DeliveryFailureDetails> invalidDetails() {
-        return Stream.concat(DeliveryAttemptFixtures.invalidDetails(), Stream.of(new DeliveryFailureDetails()));
+        return Stream.of(
+                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "Foo.Bar"),
+                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, ""),
+                new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "1Bad"),
+                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "Café"),
+                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(129)),
+                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException"),
+                new DeliveryFailureDetails()
+        );
     }
 
     private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt, Map<String, String> expectedDetails) {
@@ -94,7 +94,7 @@ class DeliveryAttemptPersistenceServiceTests {
                 25L,
                 Instant.parse("2026-01-01T12:00:00.123Z"),
                 expectedDetails,
-                2,
+                0,
                 2,
                 true
         ));

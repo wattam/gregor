@@ -4,6 +4,7 @@ import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.config.OfflineKafkaTest;
 import gregor.exception.InvalidWebhookEnvelopeException;
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -107,9 +107,9 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
     }
 
-    @ParameterizedTest
-    @MethodSource("gregor.avro.DeliveryAttemptFixtures#invalidDetails")
-    void leavesInvalidDetailsUncommitted(DeliveryFailureDetails deliveryFailureDetails) {
+    @Test
+    void leavesInvalidDetailsUncommitted() {
+        DeliveryFailureDetails deliveryFailureDetails = new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException");
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(attempt(deliveryFailureDetails));
 
         Assertions.assertThatThrownBy(this::send).hasRootCauseInstanceOf(IllegalArgumentException.class).hasRootCauseMessage("Delivery attempt details are invalid");

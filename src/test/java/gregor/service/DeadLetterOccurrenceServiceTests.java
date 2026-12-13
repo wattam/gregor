@@ -5,7 +5,7 @@ import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
-import gregor.config.OfflineKafkaTest;
+import gregor.config.properties.KafkaTopicProperties;
 import gregor.dto.DeliveryKey;
 import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
@@ -17,43 +17,37 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-@OfflineKafkaTest
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "gregor.kafka.topics.dead-letter-retention=30d")
 class DeadLetterOccurrenceServiceTests {
 
     private static final UUID EVENT_ID = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");
     private static final UUID OCCURRENCE_ID = UUID.fromString("a8faed6a-4455-4677-8899-aabbccddeeff");
     private static final Instant DEAD_LETTERED_AT = Instant.parse("2026-01-01T12:00:00.123Z");
 
-    @Autowired
-    private DeadLetterOccurrenceService deadLetterOccurrenceService;
-    @MockitoBean
-    private ConfluentAvroValueReader confluentAvroValueReader;
-    @MockitoBean
-    private WebhookEnvelopeCodec webhookEnvelopeCodec;
-    @MockitoBean
-    private DeadLetterOccurrenceIds deadLetterOccurrenceIds;
-    @MockitoBean
-    private DeadLetterOccurrenceRepository deadLetterOccurrenceRepository;
-    @MockitoSpyBean
-    private Clock clock;
+    private final ConfluentAvroValueReader confluentAvroValueReader = Mockito.mock(ConfluentAvroValueReader.class);
+    private final WebhookEnvelopeCodec webhookEnvelopeCodec = Mockito.mock(WebhookEnvelopeCodec.class);
+    private final DeadLetterOccurrenceIds deadLetterOccurrenceIds = Mockito.mock(DeadLetterOccurrenceIds.class);
+    private final DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = Mockito.mock(DeadLetterOccurrenceRepository.class);
+    private final DeadLetterOccurrenceService deadLetterOccurrenceService = new DeadLetterOccurrenceService(
+            this.confluentAvroValueReader,
+            this.webhookEnvelopeCodec,
+            this.deadLetterOccurrenceIds,
+            new DeadLetterRetention(Clock.fixed(DEAD_LETTERED_AT, ZoneOffset.UTC), new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30))),
+            this.deadLetterOccurrenceRepository
+    );
 
     private final StoredWebhookEnvelope storedWebhookEnvelope = new StoredWebhookEnvelope(17, new byte[]{(byte) 0xff, 1});
     private final byte[] valueBytes = {0, 0, 0, 0, 17, (byte) 0xff, 1};
 
     @BeforeEach
     void supplyFramedFixture() {
-        Mockito.doReturn(DEAD_LETTERED_AT).when(this.clock).instant();
         Mockito.when(this.confluentAvroValueReader.unframe(this.valueBytes)).thenReturn(this.storedWebhookEnvelope);
         Mockito.when(this.deadLetterOccurrenceIds.create(EVENT_ID)).thenReturn(OCCURRENCE_ID);
     }

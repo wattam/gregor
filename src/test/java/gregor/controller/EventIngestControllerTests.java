@@ -12,6 +12,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
@@ -32,13 +33,15 @@ class EventIngestControllerTests {
         MockHttpServletResponse mockHttpServletResponse = this.post("{\"eventType\":\"order.created\",\"payload\":" + payload + "}");
 
         Assertions.assertThat(mockHttpServletResponse.getStatus()).isEqualTo(202);
-        Assertions.assertThat(this.objectMapper.readTree(mockHttpServletResponse.getContentAsString()).get("eventId").asString()).isEqualTo("00000000-0000-0000-0000-000000000001");
+        Assertions.assertThat(this.objectMapper.readTree(mockHttpServletResponse.getContentAsByteArray())).isEqualTo(this.objectMapper.readTree("{\"eventId\":\"00000000-0000-0000-0000-000000000001\"}"));
+        Mockito.verify(this.webhookService).ingestEvent(eventIngestRequest);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"eventType\":",
-            "{}",
+            "{\"payload\":{}}",
+            "{\"eventType\":null,\"payload\":{}}",
             "{\"eventType\":\" \",\"payload\":{}}",
             "{\"eventType\":\"order.\\r\\ncreated\",\"payload\":{}}",
             "{\"eventType\":\"order.\\u0000created\",\"payload\":{}}",
@@ -49,7 +52,9 @@ class EventIngestControllerTests {
         MockHttpServletResponse mockHttpServletResponse = this.post(body);
 
         Assertions.assertThat(mockHttpServletResponse.getStatus()).isEqualTo(400);
-        Assertions.assertThat(mockHttpServletResponse.getContentAsString()).contains("\"title\":\"Invalid request\"", "\"detail\":\"Request body is malformed or invalid.\"");
+        JsonNode problem = this.objectMapper.readTree(mockHttpServletResponse.getContentAsByteArray());
+        Assertions.assertThat(problem.get("title").asString()).isEqualTo("Invalid request");
+        Assertions.assertThat(problem.get("detail").asString()).isEqualTo("Request body is malformed or invalid.");
         Mockito.verifyNoInteractions(this.webhookService);
     }
 
