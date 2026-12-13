@@ -7,6 +7,8 @@ import com.datastax.oss.driver.api.core.cql.Statement;
 import com.datastax.oss.driver.api.core.session.Request;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
@@ -27,7 +29,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
 
-import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -50,7 +51,7 @@ class CassandraAuditIntegrationTests {
         UUID attemptId = UUID.randomUUID();
         UUID otherAttemptId = UUID.randomUUID();
 
-        DeliveryAttempt first = DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, "{\"type\":\"TIMEOUT\"}");
+        DeliveryAttempt first = DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null));
         DeliveryAttempt second = DeliveryAttempt
                 .newBuilder()
                 .setAttemptId(otherAttemptId.toString())
@@ -63,7 +64,7 @@ class CassandraAuditIntegrationTests {
                 .setHttpStatus(400)
                 .setLatencyMs(42)
                 .setAttemptedAt(Instant.parse("2026-01-01T12:00:01.234Z"))
-                .setDetails(ByteBuffer.wrap(new byte[]{0x7b, 0x7d}))
+                .setDetails(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null))
                 .setRetryCount(3)
                 .setReplayCount(1)
                 .setDeadLettered(false)
@@ -85,7 +86,7 @@ class CassandraAuditIntegrationTests {
                         .containsEntry("http_status", null)
                         .containsEntry("latency_ms", 25L)
                         .containsEntry("attempted_at", Instant.parse("2026-01-01T12:00:00.123Z"))
-                        .containsEntry("details", Map.of("type", "TIMEOUT"))
+                        .containsEntry("details", Map.of("type", "TIMEOUT", "message", "Webhook request timed out."))
                         .containsEntry("retry_count", 2)
                         .containsEntry("replay_count", 1)
                         .containsEntry("generation_start_attempt_count", 2)
@@ -100,7 +101,7 @@ class CassandraAuditIntegrationTests {
                         .containsEntry("http_status", 400)
                         .containsEntry("latency_ms", 42L)
                         .containsEntry("attempted_at", Instant.parse("2026-01-01T12:00:01.234Z"))
-                        .containsEntry("details", Map.of())
+                        .containsEntry("details", Map.of("type", "HTTP_FAILURE"))
                         .containsEntry("retry_count", 3)
                         .containsEntry("replay_count", 1)
                         .containsEntry("generation_start_attempt_count", 0)
@@ -161,7 +162,7 @@ class CassandraAuditIntegrationTests {
                 int generation = fixture == 3 ? 2 : 1;
                 UUID attemptId = UUID.randomUUID();
                 DeliveryAttempt candidate = DeliveryAttempt
-                        .newBuilder(DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, "{}"))
+                        .newBuilder(DeliveryAttemptFixtures.attempt(attemptId.toString(), eventId.toString(), 3, null))
                         .setTenantId(deliveryKey.tenantId().toString())
                         .setEndpointId(deliveryKey.endpointId().toString())
                         .setReplayCount(generation)

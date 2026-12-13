@@ -70,6 +70,7 @@ class ReplayAdmissionIntegrationTests {
         GenericRecord genericRecord = WebhookEnvelopeFixtures.genericEvent(SchemaParser.parseSingle(schemaJson), eventId.toString(), 2, null);
         genericRecord.put("writerMarker", true);
         byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
+        datumBytes[datumBytes.length - 1] = 2; // Noncanonical writer-only boolean must survive unchanged.
         StoredWebhookEnvelope expectedStoredWebhookEnvelope = new StoredWebhookEnvelope(writerSchemaId, datumBytes);
         try (
                 ReplayTestStore replayTestStore = new ReplayTestStore();
@@ -84,6 +85,18 @@ class ReplayAdmissionIntegrationTests {
             assertCommand(row, deadLetterOccurrence, commandId, writerSchemaId, datumBytes);
             Assertions.assertThat(application.get(ReplayCommandRepository.class).readPending(row).storedWebhookEnvelope()).isEqualTo(expectedStoredWebhookEnvelope);
             Assertions.assertThat(deadLetterOccurrenceRepository.findLatestByDeliveryKey(deadLetterOccurrence.deliveryKey())).contains(deadLetterOccurrence);
+
+            try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
+                ReplayTestStore.ensureSourceTopic(adminClient);
+                Map<TopicPartition, Long> sourceOffsets = KafkaTestRecords.endOffsets(adminClient, "webhook-events");
+                try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(sourceOffsets)) {
+                    application.get(ReplayRelayService.class).relayPending();
+                    WebhookEvent replayWebhookEvent = (WebhookEvent) KafkaTestRecords.awaitRecord(kafkaConsumer, eventId.toString()).value();
+                    Assertions.assertThat(replayWebhookEvent.getReplayCommandId()).isEqualTo(commandId.toString());
+                    Assertions.assertThat(replayWebhookEvent.getReplayCount()).isEqualTo(3);
+                    Assertions.assertThat(replayWebhookEvent.getPayload()).isEqualTo(ByteBuffer.wrap(new byte[]{0x7b, 0x20, 0x7d}));
+                }
+            }
         }
     }
 

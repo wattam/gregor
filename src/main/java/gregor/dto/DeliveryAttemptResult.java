@@ -1,6 +1,8 @@
 package gregor.dto;
 
-import java.time.Instant;
-import java.util.Map;
+import gregor.avro.DeliveryFailureDetails;
+import org.jspecify.annotations.Nullable;
 
-public record DeliveryAttemptResult(DeliveryOutcome outcome, Integer httpStatus, long latencyMs, Instant attemptedAt, Instant completedAt, Map<String, String> details) {}
+import java.time.Instant;
+
+public record DeliveryAttemptResult(DeliveryOutcome outcome, Integer httpStatus, long latencyMs, Instant attemptedAt, Instant completedAt, @Nullable DeliveryFailureDetails details) {}

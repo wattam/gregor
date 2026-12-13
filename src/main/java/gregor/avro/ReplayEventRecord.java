@@ -10,7 +10,6 @@ import org.apache.avro.specific.SpecificRecordBase;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -42,14 +41,13 @@ public final class ReplayEventRecord {
         int maximumAttemptCount = Math.clamp((long) sourceWebhookEvent.getDeliveryAttemptCount() + maximumAttempts, 0, Integer.MAX_VALUE);
         int nextReplayCount = sourceWebhookEvent.getReplayCount() + 1;
         WebhookEvent replayWebhookEvent = builder(sourceWebhookEvent, SIZING_ID, nextReplayCount).setNextEligibleAt(MAXIMUM_TIMESTAMP).setDeliveryAttemptCount(maximumAttemptCount).build();
-        // The attempt has no payload but repeats the event type and carries bounded JSON details.
         DeliveryAttempt deliveryAttempt = DeliveryAttemptRecord
                 .builder(replayWebhookEvent, SIZING_ID)
                 .setOutcome(DeliveryOutcome.RETRYABLE_FAILURE)
                 .setHttpStatus(Integer.MAX_VALUE)
                 .setLatencyMs(Long.MAX_VALUE)
                 .setAttemptedAt(MAXIMUM_TIMESTAMP)
-                .setDetails(ByteBuffer.allocate(DeliveryAttemptRecord.MAXIMUM_DETAILS_BYTES))
+                .setDetails(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "A".repeat(DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH)))
                 .setRetryCount(maximumAttempts - 1)
                 .setDeadLettered(true)
                 .build();

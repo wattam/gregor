@@ -60,7 +60,29 @@
         },
         {
             "name": "details",
-            "type": "bytes"
+            "type": [
+                "null",
+                {
+                    "type": "record",
+                    "name": "DeliveryFailureDetails",
+                    "fields": [
+                        {
+                            "name": "type",
+                            "type": {
+                                "type": "enum",
+                                "name": "DeliveryFailureType",
+                                "symbols": ["HTTP_FAILURE", "TIMEOUT", "INVALID_RESPONSE", "CONNECTION_FAILURE"]
+                            }
+                        },
+                        {
+                            "name": "exceptionClass",
+                            "type": ["null", "string"],
+                            "default": null
+                        }
+                    ]
+                }
+            ],
+            "default": null
         },
         {
             "name": "retryCount",

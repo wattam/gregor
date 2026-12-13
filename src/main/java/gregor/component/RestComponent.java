@@ -1,5 +1,8 @@
 package gregor.component;
 
+import gregor.avro.DeliveryAttemptRecord;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEvent;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.DeliveryAttemptResult;
@@ -16,17 +19,11 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class RestComponent {
-
-    public static final String TIMEOUT_MESSAGE = "Webhook request timed out.";
-    public static final String INVALID_RESPONSE_MESSAGE = "Webhook response was invalid.";
-    public static final String CONNECTION_FAILURE_MESSAGE = "Webhook connection failed.";
 
     private static final int MAXIMUM_RESPONSE_READ_BYTES = 4_096;
 
@@ -66,13 +63,12 @@ public class RestComponent {
                     });
             Instant completedAt = Instant.now(this.clock);
             DeliveryOutcome deliveryOutcome = classifyStatus(httpStatus);
-            Map<String, String> details = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? Map.of() : Map.of("type", "HTTP_FAILURE");
+            DeliveryFailureDetails deliveryFailureDetails = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);
 
-            return new DeliveryAttemptResult(deliveryOutcome, httpStatus, elapsedMilliseconds(startNanos), attemptedAt, completedAt, details);
+            return new DeliveryAttemptResult(deliveryOutcome, httpStatus, elapsedMilliseconds(startNanos), attemptedAt, completedAt, deliveryFailureDetails);
         } catch (RestClientException restClientException) {
             Instant completedAt = Instant.now(this.clock);
-            TransportFailure transportFailure = classifyTransportFailure(restClientException);
-            return new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, elapsedMilliseconds(startNanos), attemptedAt, completedAt, transportFailureDetails(transportFailure));
+            return new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, elapsedMilliseconds(startNanos), attemptedAt, completedAt, classifyTransportFailure(restClientException));
         }
     }
 
@@ -89,28 +85,15 @@ public class RestComponent {
         return DeliveryOutcome.RETRYABLE_FAILURE;
     }
 
-    private static Map<String, String> transportFailureDetails(TransportFailure transportFailure) {
-        Map<String, String> details = new LinkedHashMap<>();
-        details.put("type", transportFailure.failureType());
-        details.put("exceptionClass", transportFailure.failureThrowable().getClass().getSimpleName());
-        String failureMessage = switch (transportFailure.failureType()) {
-            case "TIMEOUT" -> TIMEOUT_MESSAGE;
-            case "INVALID_RESPONSE" -> INVALID_RESPONSE_MESSAGE;
-            default -> CONNECTION_FAILURE_MESSAGE;
-        };
-        details.put("message", failureMessage);
-        return Map.copyOf(details);
-    }
-
-    private static TransportFailure classifyTransportFailure(RestClientException restClientException) {
+    private static DeliveryFailureDetails classifyTransportFailure(RestClientException restClientException) {
         IOException transportIOException = null;
         for (Throwable throwable = restClientException; Objects.nonNull(throwable); throwable = throwable.getCause()) {
             switch (throwable) {
                 case HttpTimeoutException httpTimeoutException -> {
-                    return new TransportFailure("TIMEOUT", httpTimeoutException);
+                    return transportFailureDetails(DeliveryFailureType.TIMEOUT, httpTimeoutException);
                 }
                 case ProtocolException protocolException -> {
-                    return new TransportFailure("INVALID_RESPONSE", protocolException);
+                    return transportFailureDetails(DeliveryFailureType.INVALID_RESPONSE, protocolException);
                 }
                 case IOException ioException -> transportIOException = ioException;
                 default -> {
@@ -118,14 +101,17 @@ public class RestComponent {
             }
         }
         if (Objects.nonNull(transportIOException)) {
-            return new TransportFailure("CONNECTION_FAILURE", transportIOException);
+            return transportFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, transportIOException);
         }
-        return new TransportFailure("INVALID_RESPONSE", restClientException);
+        return transportFailureDetails(DeliveryFailureType.INVALID_RESPONSE, Objects.requireNonNull(restClientException));
+    }
+
+    private static DeliveryFailureDetails transportFailureDetails(DeliveryFailureType deliveryFailureType, Throwable throwable) {
+        String exceptionClass = throwable.getClass().getSimpleName();
+        return new DeliveryFailureDetails(deliveryFailureType, exceptionClass.length() > DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH ? null : exceptionClass);
     }
 
     private static long elapsedMilliseconds(long startNanos) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     }
-
-    private record TransportFailure(String failureType, Throwable failureThrowable) {}
 }

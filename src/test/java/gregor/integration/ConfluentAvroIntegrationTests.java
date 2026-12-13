@@ -2,6 +2,8 @@ package gregor.integration;
 
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
@@ -60,7 +62,7 @@ class ConfluentAvroIntegrationTests {
             for (String topic : DeadLetterTestRecords.APPLICATION_TOPICS) {
                 String eventId = UUID.randomUUID().toString();
                 boolean attemptTopic = Objects.equals(topic, "persist-delivery-attempt");
-                Object inputRecord = attemptTopic ? DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 1, "{}") : WebhookEnvelopeFixtures.currentEvent(eventId, 0, null);
+                Object inputRecord = attemptTopic ? DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 1, null) : WebhookEnvelopeFixtures.currentEvent(eventId, 0, null);
                 Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, topic);
                 try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(offsets); KafkaConsumer<String, byte[]> rawKafkaConsumer = KafkaTestRecords.rawConsumer(offsets)) {
                     String expectedKey = WebhookEnvelopeFixtures.ENDPOINT_ID;
@@ -115,7 +117,7 @@ class ConfluentAvroIntegrationTests {
         List<String> topics = List.of(eventTopic, attemptTopic);
         List<Object> inputRecords = List.of(
                 WebhookEnvelopeFixtures.currentEvent(eventId, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT),
-                DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 2, "{\"type\":\"HTTP_FAILURE\"}")
+                DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 2, new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null))
         );
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             adminClient.createTopics(topics.stream().map(topic -> new NewTopic(topic, 1, (short) 1)).toList()).all().get(15, TimeUnit.SECONDS);

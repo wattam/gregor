@@ -2,17 +2,13 @@ package gregor.avro;
 
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
 import java.util.UUID;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class DeliveryAttemptRecord {
 
-    static final int MAXIMUM_DETAILS_BYTES = 256;
+    public static final int MAXIMUM_EXCEPTION_CLASS_LENGTH = 128;
 
     public static DeliveryAttempt.Builder builder(WebhookEvent webhookEvent, UUID attemptId) {
         return DeliveryAttempt
@@ -26,11 +22,5 @@ public final class DeliveryAttemptRecord {
                 .setRetryCount(webhookEvent.getRetryCount())
                 .setReplayCount(webhookEvent.getReplayCount())
                 .setGenerationStartAttemptCount(webhookEvent.getGenerationStartAttemptCount());
-    }
-
-    public static ByteBuffer encodeDetails(ObjectMapper objectMapper, Map<String, String> details) {
-        byte[] detailsBytes = objectMapper.writeValueAsBytes(details);
-        // Keep the attempt publishable even if the transport exception has an unusually long class name.
-        return ByteBuffer.wrap(detailsBytes.length <= MAXIMUM_DETAILS_BYTES ? detailsBytes : "{}".getBytes(StandardCharsets.UTF_8));
     }
 }

@@ -1,23 +1,19 @@
 package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
-import gregor.component.ByteBuffers;
-import gregor.component.RestComponent;
+import gregor.avro.DeliveryAttemptRecord;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.component.UuidParser;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.DeliveryAttemptRepository;
 import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.ByteBuffer;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -25,11 +21,9 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class DeliveryAttemptPersistenceService {
 
-    private static final Set<String> AUDIT_FIELDS = Set.of("type", "exceptionClass", "message");
     private static final Pattern SIMPLE_CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
 
     private final DeliveryAttemptRepository deliveryAttemptRepository;
-    private final ObjectMapper objectMapper;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
         DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(
@@ -47,7 +41,7 @@ public class DeliveryAttemptPersistenceService {
                 deliveryAttempt.getHttpStatus(),
                 deliveryAttempt.getLatencyMs(),
                 deliveryAttempt.getAttemptedAt(),
-                this.parseDetails(deliveryAttempt.getDetails()),
+                mapDetails(deliveryAttempt.getDetails()),
                 deliveryAttempt.getRetryCount(),
                 deliveryAttempt.getGenerationStartAttemptCount(),
                 deliveryAttempt.getDeadLettered()
@@ -58,37 +52,27 @@ public class DeliveryAttemptPersistenceService {
         return UuidParser.parse(id, "Delivery attempt IDs must be UUIDs");
     }
 
-    private Map<String, String> parseDetails(ByteBuffer detailsByteBuffer) {
-        try {
-            byte[] detailBytes = ByteBuffers.copyRemaining(detailsByteBuffer);
-            JsonNode jsonNode = this.objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(detailBytes);
-            if (!jsonNode.isObject()) {
-                throw new IllegalArgumentException();
-            }
-            Map<String, String> details = new HashMap<>();
-            jsonNode.properties().forEach(entry -> {
-                if (!AUDIT_FIELDS.contains(entry.getKey()) || !entry.getValue().isString()) {
-                    throw new IllegalArgumentException();
-                }
-                details.put(entry.getKey(), entry.getValue().stringValue());
-            });
-            String failureType = details.get("type");
-            String expectedMessage = switch (failureType) {
-                case null -> null;
-                case "HTTP_FAILURE" -> null;
-                case "TIMEOUT" -> RestComponent.TIMEOUT_MESSAGE;
-                case "INVALID_RESPONSE" -> RestComponent.INVALID_RESPONSE_MESSAGE;
-                case "CONNECTION_FAILURE" -> RestComponent.CONNECTION_FAILURE_MESSAGE;
-                default -> throw new IllegalArgumentException();
-            };
-            String exceptionClass = details.get("exceptionClass");
-            String message = details.get("message");
-            if ((Objects.nonNull(exceptionClass) && !SIMPLE_CLASS_NAME.matcher(exceptionClass).matches()) || (Objects.nonNull(message) && !Objects.equals(message, expectedMessage))) {
-                throw new IllegalArgumentException();
-            }
-            return details;
-        } catch (RuntimeException exception) {
-            throw new IllegalArgumentException("Delivery attempt details must contain valid audit JSON");
+    private static Map<String, String> mapDetails(@Nullable DeliveryFailureDetails deliveryFailureDetails) {
+        if (Objects.isNull(deliveryFailureDetails)) {
+            return Map.of();
         }
+        DeliveryFailureType deliveryFailureType = deliveryFailureDetails.getType();
+        String exceptionClass = deliveryFailureDetails.getExceptionClass();
+        if (Objects.isNull(deliveryFailureType)
+                || Objects.nonNull(exceptionClass)
+                && (Objects.equals(deliveryFailureType, DeliveryFailureType.HTTP_FAILURE) || exceptionClass.length() > DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH || !SIMPLE_CLASS_NAME.matcher(exceptionClass).matches())) {
+            throw new IllegalArgumentException("Delivery attempt details are invalid");
+        }
+
+        String message = switch (deliveryFailureType) {
+            case HTTP_FAILURE -> null;
+            case TIMEOUT -> "Webhook request timed out.";
+            case INVALID_RESPONSE -> "Webhook response was invalid.";
+            case CONNECTION_FAILURE -> "Webhook connection failed.";
+        };
+        if (Objects.isNull(message)) {
+            return Map.of("type", deliveryFailureType.name());
+        }
+        return Objects.isNull(exceptionClass) ? Map.of("type", deliveryFailureType.name(), "message", message) : Map.of("type", deliveryFailureType.name(), "message", message, "exceptionClass", exceptionClass);
     }
 }

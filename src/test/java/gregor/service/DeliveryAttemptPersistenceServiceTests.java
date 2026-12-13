@@ -2,13 +2,16 @@ package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.config.OfflineKafkaTest;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttemptKey;
 import gregor.repository.DeliveryAttemptRepository;
 import org.assertj.core.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -16,10 +19,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 @OfflineKafkaTest
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -33,26 +36,35 @@ class DeliveryAttemptPersistenceServiceTests {
     @MockitoBean
     private DeliveryAttemptRepository deliveryAttemptRepository;
 
-    @Test
-    void passesTypedAuditFieldsIncludingNullStatusAndAReadOnlyDetailsCopy() {
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, "{\"type\":\"TIMEOUT\",\"exceptionClass\":\"HttpTimeoutException\",\"message\":\"Webhook request timed out.\"}");
-        ByteBuffer detailsByteBuffer = ByteBuffer.allocateDirect(deliveryAttempt.getDetails().remaining() + 2).put((byte) 0xff).put(deliveryAttempt.getDetails()).put((byte) 0xff);
-        int limit = detailsByteBuffer.capacity() - 1;
-        detailsByteBuffer.position(1).limit(limit);
-        deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField("details").pos(), detailsByteBuffer.asReadOnlyBuffer());
+    @ParameterizedTest
+    @MethodSource("validDetails")
+    void mapsTypedAuditFieldsIncludingNullStatus(DeliveryFailureDetails deliveryFailureDetails, Map<String, String> expectedDetails) {
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails);
         this.deliveryAttemptPersistenceService.persist(deliveryAttempt);
 
         ArgumentCaptor<gregor.entity.DeliveryAttempt> deliveryAttemptCaptor = ArgumentCaptor.forClass(gregor.entity.DeliveryAttempt.class);
         Mockito.verify(this.deliveryAttemptRepository).insertIfAbsent(deliveryAttemptCaptor.capture());
-        this.assertAudit(deliveryAttemptCaptor.getValue());
-        Assertions.assertThat(deliveryAttempt.getDetails().position()).isOne();
-        Assertions.assertThat(deliveryAttempt.getDetails().limit()).isEqualTo(limit);
+        this.assertAudit(deliveryAttemptCaptor.getValue(), expectedDetails);
+    }
+
+    private static Stream<Arguments> validDetails() {
+        String maximumName = "$_9" + "a".repeat(125);
+        return Stream.of(
+                Arguments.of(null, Map.of()),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null), Map.of("type", "HTTP_FAILURE")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null), Map.of("type", "TIMEOUT", "message", "Webhook request timed out.")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "HttpTimeoutException"), Map.of("type", "TIMEOUT", "exceptionClass", "HttpTimeoutException", "message", "Webhook request timed out.")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "_"), Map.of("type", "INVALID_RESPONSE", "exceptionClass", "_", "message", "Webhook response was invalid.")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, null), Map.of("type", "INVALID_RESPONSE", "message", "Webhook response was invalid.")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, maximumName), Map.of("type", "CONNECTION_FAILURE", "exceptionClass", maximumName, "message", "Webhook connection failed.")),
+                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, null), Map.of("type", "CONNECTION_FAILURE", "message", "Webhook connection failed."))
+        );
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"attemptId", "eventId", "tenantId", "endpointId"})
     void rejectsInvalidIdsWithoutEchoingTheInputOrWriting(String fieldName) {
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, "{}");
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null);
         deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField(fieldName).pos(), "1-2-3-4-5");
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt IDs must be UUIDs").withNoCause();
@@ -60,20 +72,19 @@ class DeliveryAttemptPersistenceServiceTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "", "null", "[]", "{", "{} {}", "{\"type\":null}", "{\"type\":1}", "{\"type\":\"other\"}",
-            "{\"payload\":\"private-payload\"}", "{\"exceptionClass\":\"java.io.IOException\"}", "{\"exceptionClass\":\"bad-name\"}",
-            "{\"type\":\"TIMEOUT\",\"message\":\"private-response-body\"}",
-            "{\"type\":\"TIMEOUT\",\"message\":\"Webhook connection failed.\"}", "{\"message\":\"Webhook request timed out.\"}"
-    })
-    void rejectsNonAuditJsonWithoutWritingOrLeakingInput(String details) {
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, details);
+    @MethodSource("invalidDetails")
+    void rejectsInvalidDetailsWithoutWritingOrLeakingInput(DeliveryFailureDetails deliveryFailureDetails) {
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails);
 
-        Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt details must contain valid audit JSON").withNoCause();
+        Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt details are invalid").withNoCause();
         Mockito.verifyNoInteractions(this.deliveryAttemptRepository);
     }
 
-    private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt) {
+    private static Stream<DeliveryFailureDetails> invalidDetails() {
+        return Stream.concat(DeliveryAttemptFixtures.invalidDetails(), Stream.of(new DeliveryFailureDetails()));
+    }
+
+    private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt, Map<String, String> expectedDetails) {
         Assertions.assertThat(mappedDeliveryAttempt).isEqualTo(new gregor.entity.DeliveryAttempt(
                 new DeliveryAttemptKey(UUID.fromString("00000000-0000-0000-0000-000000000001"), EVENT_ID, UUID.fromString("00000000-0000-0000-0000-000000000002"), 1, 3),
                 ATTEMPT_ID,
@@ -82,7 +93,7 @@ class DeliveryAttemptPersistenceServiceTests {
                 null,
                 25L,
                 Instant.parse("2026-01-01T12:00:00.123Z"),
-                Map.of("type", "TIMEOUT", "exceptionClass", "HttpTimeoutException", "message", "Webhook request timed out."),
+                expectedDetails,
                 2,
                 2,
                 true

@@ -3,6 +3,8 @@ package gregor.integration;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEvent;
 import gregor.route.WebhookRoute;
@@ -531,7 +533,8 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         Assertions.assertThat(deliveryAttempt.getDeadLettered()).isEqualTo(deadLettered);
         Assertions.assertThat(deliveryAttempt.getSchema().getField("payload")).isNull();
         Assertions.assertThat(deliveryAttempt.getSchema().getField("signingSecret")).isNull();
-        Assertions.assertThat(StandardCharsets.UTF_8.decode(deliveryAttempt.getDetails().duplicate()).toString()).doesNotContain("private", PAYLOAD_MARKER, SIGNING_SECRET);
+        DeliveryFailureDetails expectedDeliveryFailureDetails = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(expectedDeliveryFailureDetails);
     }
 
     private static Map<String, Object> expectedAttemptRow(int number, int retries, int replay, DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {

@@ -59,7 +59,7 @@ class DeadLetterOccurrenceServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"4, true, 452", "60, true, 453", "-1, false, 452"})
+    @CsvSource({"4, true, 327", "60, true, 328", "-1, false, 327"})
     void keepsTheOriginalEnvelopeAndRecordsCounterValidityAndReplaySize(int deliveryAttemptCount, boolean replayCountersValid, int replayDatumSize) {
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent("00112233-4455-6677-8899-AABBCCDDEEFF", 2, Instant.EPOCH)).setDeliveryAttemptCount(deliveryAttemptCount).build();
         Mockito.when(this.webhookEnvelopeCodec.decode(this.storedWebhookEnvelope)).thenReturn(webhookEvent);

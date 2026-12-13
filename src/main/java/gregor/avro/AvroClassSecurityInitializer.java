@@ -9,7 +9,14 @@ public class AvroClassSecurityInitializer implements ApplicationContextInitializ
 
     @Override
     public void initialize(@NonNull ConfigurableApplicationContext configurableApplicationContext) {
-        ClassSecurityValidator.ClassSecurityPredicate avroClassSecurityPredicate = ClassSecurityValidator.builder().add(WebhookEvent.class).add(DeliveryAttempt.class).add(DeliveryOutcome.class).build();
+        ClassSecurityValidator.ClassSecurityPredicate avroClassSecurityPredicate = ClassSecurityValidator
+                .builder()
+                .add(WebhookEvent.class)
+                .add(DeliveryAttempt.class)
+                .add(DeliveryOutcome.class)
+                .add(DeliveryFailureDetails.class)
+                .add(DeliveryFailureType.class)
+                .build();
         ClassSecurityValidator.setGlobal(ClassSecurityValidator.composite(ClassSecurityValidator.DEFAULT, avroClassSecurityPredicate));
     }
 }

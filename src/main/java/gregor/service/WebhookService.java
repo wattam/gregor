@@ -159,7 +159,7 @@ public class WebhookService {
                 .setHttpStatus(deliveryAttemptResult.httpStatus())
                 .setLatencyMs(deliveryAttemptResult.latencyMs())
                 .setAttemptedAt(deliveryAttemptResult.attemptedAt())
-                .setDetails(DeliveryAttemptRecord.encodeDetails(this.objectMapper, deliveryAttemptResult.details()))
+                .setDetails(deliveryAttemptResult.details())
                 .setDeadLettered(this.requiresDeadLetter(webhookRouteMessage))
                 .build();
     }

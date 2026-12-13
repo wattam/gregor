@@ -136,7 +136,7 @@ class CassandraRepositoryIntegrationTests {
                 cassandraTestRows.query(
                         "INSERT INTO " + cassandraTestRows.table("delivery_attempt")
                                 + " (event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered, generation_start_attempt_count)"
-                                + " VALUES (?, 3, ?, ?, ?, 'audit.test', 'SUCCEEDED', 12, ?, {'type': 'test'}, 1, 2, false, 1)",
+                                + " VALUES (?, 3, ?, ?, ?, 'audit.test', 'RETRYABLE_FAILURE', 12, ?, {'type': 'TIMEOUT', 'message': 'Webhook request timed out.'}, 1, 2, false, 1)",
                         eventId,
                         attemptId,
                         TENANT_ID,
@@ -189,7 +189,7 @@ class CassandraRepositoryIntegrationTests {
                     503,
                     55L,
                     STORED_TIME.plusSeconds(1),
-                    Map.of("type", "other"),
+                    Map.of("type", "HTTP_FAILURE"),
                     2,
                     3,
                     true
@@ -482,7 +482,7 @@ class CassandraRepositoryIntegrationTests {
                     503,
                     55L,
                     STORED_TIME.plusSeconds(1),
-                    Map.of("type", "test"),
+                    Map.of("type", "HTTP_FAILURE"),
                     2,
                     1,
                     true
@@ -654,7 +654,19 @@ class CassandraRepositoryIntegrationTests {
     }
 
     private static DeliveryAttempt audit(UUID attemptId, UUID eventId, UUID tenantId, Instant attemptedAt) {
-        return new DeliveryAttempt(new DeliveryAttemptKey(tenantId, eventId, ENDPOINT_ID, 2, 3), attemptId, "audit.test", DeliveryOutcome.SUCCEEDED, null, 12L, attemptedAt, Map.of("type", "test"), 1, 1, false);
+        return new DeliveryAttempt(
+                new DeliveryAttemptKey(tenantId, eventId, ENDPOINT_ID, 2, 3),
+                attemptId,
+                "audit.test",
+                DeliveryOutcome.RETRYABLE_FAILURE,
+                null,
+                12L,
+                attemptedAt,
+                Map.of("type", "TIMEOUT", "message", "Webhook request timed out."),
+                1,
+                1,
+                false
+        );
     }
 
     private static DeadLetterOccurrence occurrence(UUID eventId, Instant deadLetteredAt, Instant expiresAt, boolean replayCountersValid) {

@@ -2,6 +2,8 @@ package gregor.route;
 
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
@@ -33,7 +35,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -74,8 +75,6 @@ class WebhookRouteTests {
     @MockitoSpyBean
     private WebhookProperties webhookProperties;
     @MockitoSpyBean
-    private JsonMapper jsonMapper;
-    @MockitoSpyBean
     private Clock clock;
 
     @ParameterizedTest
@@ -101,7 +100,6 @@ class WebhookRouteTests {
             "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 3, NONE, , HTTP/dead-letter/attempt/commit",
             "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 7, NONE, , HTTP/dead-letter/attempt/commit",
             "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, DEAD_LETTER, , HTTP/dead-letter",
-            "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, ATTEMPT_DETAILS, , HTTP/dead-letter",
             "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 3, 3, ATTEMPT, , HTTP/dead-letter/attempt"
     })
     void publishesOnceInOrderAndCommitsOnlyAfterRequiredSends(
@@ -124,15 +122,12 @@ class WebhookRouteTests {
         Instant createdAt = Instant.EPOCH;
         ByteBuffer payloadByteBuffer = ByteBuffer.wrap(new byte[]{9, 0, -1, 10, 32, 9}, 1, 4);
         WebhookEvent webhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", createdAt, payloadByteBuffer, retryCount, nextEligibleAt, priorAttempts, replayCount, 0, null);
-        Map<String, String> details = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? Map.of() : Map.of("type", "HTTP_FAILURE");
+        DeliveryFailureDetails deliveryFailureDetails = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);
         IllegalStateException publicationException = new IllegalStateException("publication failed at " + failedPublication);
-        if (Objects.equals(failedPublication, FailedPublication.ATTEMPT_DETAILS)) {
-            Mockito.doThrow(publicationException).when(this.jsonMapper).writeValueAsBytes(details);
-        }
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
         Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenAnswer(_ -> {
             operations.add("HTTP");
-            return new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, details);
+            return new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, deliveryFailureDetails);
         });
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
         Mockito.doAnswer(_ -> {
@@ -209,13 +204,14 @@ class WebhookRouteTests {
         } else {
             Assertions.assertThat(deadLetterMockEndpoint.getExchanges()).isEmpty();
         }
-        if (Objects.equals(failedPublication, FailedPublication.DEAD_LETTER) || Objects.equals(failedPublication, FailedPublication.ATTEMPT_DETAILS)) {
+        if (Objects.equals(failedPublication, FailedPublication.DEAD_LETTER)) {
             Assertions.assertThat(attemptMockEndpoint.getExchanges()).isEmpty();
         } else {
             Assertions.assertThat(attemptMockEndpoint.getExchanges()).singleElement().satisfies(exchange -> {
                 DeliveryAttempt deliveryAttempt = exchange.getMessage().getBody(DeliveryAttempt.class);
                 Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(priorAttempts + 1);
                 Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(gregor.avro.DeliveryOutcome.valueOf(deliveryOutcome.name()));
+                Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(deliveryFailureDetails);
                 Assertions.assertThat(deliveryAttempt.getHttpStatus()).isEqualTo(httpStatus);
                 Assertions.assertThat(deliveryAttempt.getRetryCount()).isEqualTo(retryCount);
                 Assertions.assertThat(deliveryAttempt.getReplayCount()).isEqualTo(replayCount);
@@ -387,7 +383,7 @@ class WebhookRouteTests {
         );
         byte[] framedValueBytes = WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(framedValueBytes)).thenReturn(webhookEvent);
-        Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenReturn(new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH, Map.of()));
+        Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenReturn(new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH, null));
         return framedValueBytes;
     }
 
@@ -436,6 +432,6 @@ class WebhookRouteTests {
     }
 
     private enum FailedPublication {
-        NONE, ATTEMPT_DETAILS, ATTEMPT, RETRY, DEAD_LETTER
+        NONE, ATTEMPT, RETRY, DEAD_LETTER
     }
 }

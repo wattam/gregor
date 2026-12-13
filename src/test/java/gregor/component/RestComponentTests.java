@@ -1,5 +1,7 @@
 package gregor.component;
 
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEvent;
 import gregor.config.WebhookPropertiesFixtures;
 import gregor.dto.DeliveryAttemptResult;
@@ -21,12 +23,14 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.client.response.MockRestResponseCreators;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
@@ -81,7 +85,7 @@ class RestComponentTests {
         fixture.mockRestServiceServer().verify();
         Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(DeliveryOutcome.SUCCEEDED);
         Assertions.assertThat(deliveryAttemptResult.httpStatus()).isEqualTo(204);
-        Assertions.assertThat(deliveryAttemptResult.details()).isEmpty();
+        Assertions.assertThat(deliveryAttemptResult.details()).isNull();
         Assertions.assertThat(deliveryAttemptResult.attemptedAt()).isEqualTo(attemptedAt);
         Assertions.assertThat(deliveryAttemptResult.completedAt()).isEqualTo(completedAt);
         Assertions.assertThat(payloadByteBuffer.position()).isEqualTo(1);
@@ -99,6 +103,7 @@ class RestComponentTests {
             "429, RETRYABLE_FAILURE",
             "499, PERMANENT_FAILURE",
             "500, RETRYABLE_FAILURE",
+            "503, RETRYABLE_FAILURE",
             "599, RETRYABLE_FAILURE"
     })
     void classifiesHttpStatuses(int status, DeliveryOutcome expectedDeliveryOutcome) {
@@ -109,16 +114,16 @@ class RestComponentTests {
 
         Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(expectedDeliveryOutcome);
         Assertions.assertThat(deliveryAttemptResult.httpStatus()).isEqualTo(status);
-        Map<String, String> details = Objects.equals(expectedDeliveryOutcome, DeliveryOutcome.SUCCEEDED) ? Map.of() : Map.of("type", "HTTP_FAILURE");
-        Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(details);
+        DeliveryFailureDetails expectedDeliveryFailureDetails = Objects.equals(expectedDeliveryOutcome, DeliveryOutcome.SUCCEEDED) ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);
+        Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(expectedDeliveryFailureDetails);
     }
 
     @Test
     void classifiesTransportFailuresAndOmitsRawExceptionMessages() {
-        Map<IOException, String> failures = Map.of(
-                new HttpTimeoutException("upstream timed out"), "TIMEOUT",
-                new ProtocolException("malformed response"), "INVALID_RESPONSE",
-                new IOException("Failed https://user:password@example.test/path?token=secret Authorization: Bearer header-secret\n\tat example.Stack.method(Stack.java:1)"), "CONNECTION_FAILURE"
+        Map<IOException, DeliveryFailureType> failures = Map.of(
+                new HttpTimeoutException("upstream timed out"), DeliveryFailureType.TIMEOUT,
+                new ProtocolException("malformed response"), DeliveryFailureType.INVALID_RESPONSE,
+                new IOException("Failed https://user:password@example.test/path?token=secret Authorization: Bearer header-secret\n\tat example.Stack.method(Stack.java:1)"), DeliveryFailureType.CONNECTION_FAILURE
         );
         Instant completedAt = Instant.EPOCH.plusSeconds(2);
         failures.forEach((exception, type) -> {
@@ -135,10 +140,42 @@ class RestComponentTests {
             Assertions.assertThat(deliveryAttemptResult.httpStatus()).isNull();
             Assertions.assertThat(deliveryAttemptResult.attemptedAt()).isEqualTo(Instant.EPOCH);
             Assertions.assertThat(deliveryAttemptResult.completedAt()).isEqualTo(completedAt);
-            Assertions.assertThat(deliveryAttemptResult.details()).containsEntry("type", type).containsEntry("exceptionClass", exception.getClass().getSimpleName()).containsOnlyKeys("type", "exceptionClass", "message");
-            Assertions.assertThat(deliveryAttemptResult.details().get("message")).doesNotContain(exception.getMessage(), "password", "token=secret", "header-secret", "Stack.java");
+            Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(new DeliveryFailureDetails(type, exception.getClass().getSimpleName()));
         });
     }
+
+    @Test
+    void selectsTheFirstSpecificCauseOrLastIoCauseOrOriginalClientFailure() {
+        HttpTimeoutException httpTimeoutException = new HttpTimeoutException("private");
+        httpTimeoutException.initCause(new ProtocolException());
+        ProtocolException protocolException = new ProtocolException();
+        protocolException.initCause(new HttpTimeoutException("private"));
+        assertTransport(new IOException(httpTimeoutException), DeliveryFailureType.TIMEOUT, "HttpTimeoutException");
+        assertTransport(new IOException(protocolException), DeliveryFailureType.INVALID_RESPONSE, "ProtocolException");
+        assertTransport(new IOException(new ConnectException()), DeliveryFailureType.CONNECTION_FAILURE, "ConnectException");
+        assertTransport(new IllegalStateException("private"), DeliveryFailureType.INVALID_RESPONSE, "RestClientException");
+    }
+
+    @Test
+    void keeps128CharactersAndOmitsOnlyTheLongerClassName() {
+        assertTransport(new XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX(), DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128));
+        assertTransport(new XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX(), DeliveryFailureType.CONNECTION_FAILURE, null);
+    }
+
+    private static void assertTransport(Throwable throwable, DeliveryFailureType deliveryFailureType, String exceptionClass) {
+        Fixture fixture = fixture();
+        fixture.mockRestServiceServer().expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI)).andRespond(_ -> {
+            throw new RestClientException("private", throwable);
+        });
+        DeliveryAttemptResult deliveryAttemptResult = fixture.restComponent().sendWebhook(event("{}"));
+        Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(DeliveryOutcome.RETRYABLE_FAILURE);
+        Assertions.assertThat(deliveryAttemptResult.httpStatus()).isNull();
+        Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(new DeliveryFailureDetails(deliveryFailureType, exceptionClass));
+    }
+
+    private static final class XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX extends IOException {}
+
+    private static final class XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX extends IOException {}
 
     @ParameterizedTest
     @ValueSource(ints = {4_095, 4_096})
@@ -174,11 +211,11 @@ class RestComponentTests {
         if (bytesBeforeFailure == 4_096) {
             Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(DeliveryOutcome.PERMANENT_FAILURE);
             Assertions.assertThat(deliveryAttemptResult.httpStatus()).isEqualTo(400);
-            Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(Map.of("type", "HTTP_FAILURE"));
+            Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
         } else {
             Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(DeliveryOutcome.RETRYABLE_FAILURE);
             Assertions.assertThat(deliveryAttemptResult.httpStatus()).isNull();
-            Assertions.assertThat(deliveryAttemptResult.details()).containsEntry("type", "CONNECTION_FAILURE");
+            Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "IOException"));
         }
     }
 
@@ -187,7 +224,8 @@ class RestComponentTests {
     void sendsOpaquePayloadBytesAndOmitsReceiverContentOnHttpFailure(String receiverText) {
         Fixture fixture = fixture();
         byte[] payloadBytes = {'i', 'd', '=', '4', '2', (byte) 0xFF};
-        fixture.mockRestServiceServer()
+        fixture
+                .mockRestServiceServer()
                 .expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI))
                 .andExpect(MockRestRequestMatchers.content().bytes(payloadBytes))
                 .andRespond(MockRestResponseCreators.withRawStatus(400).body(receiverText));
@@ -197,7 +235,7 @@ class RestComponentTests {
         fixture.mockRestServiceServer().verify();
         Assertions.assertThat(deliveryAttemptResult.outcome()).isEqualTo(DeliveryOutcome.PERMANENT_FAILURE);
         Assertions.assertThat(deliveryAttemptResult.httpStatus()).isEqualTo(400);
-        Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(Map.of("type", "HTTP_FAILURE"));
+        Assertions.assertThat(deliveryAttemptResult.details()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
     }
 
     @Test

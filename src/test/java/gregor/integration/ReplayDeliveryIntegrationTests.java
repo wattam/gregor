@@ -2,6 +2,8 @@ package gregor.integration;
 
 import com.sun.net.httpserver.HttpServer;
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.entity.DeadLetterOccurrence;
@@ -222,17 +224,17 @@ class ReplayDeliveryIntegrationTests {
     private static void verifyLongEventTypes(LiveReplayApplication application, AdminClient adminClient, int writerSchemaId, Instant deliveryStart, String sourceTopic, String auditTopic, String retryTopic) throws Exception {
         configureLongEventRoutes(application.get(CamelContext.class), sourceTopic, auditTopic, retryTopic);
         Map<TopicPartition, Long> inputOffsets = KafkaTestRecords.endOffsets(adminClient, sourceTopic, auditTopic, retryTopic);
-        for (int eventTypeLength : List.of(1_049_030, 1_049_280)) {
-            WebhookEvent rejectedEvent = longTypeEvent(eventTypeLength);
-            DeadLetterOccurrence rejectedSource = ReplayTestStore.persist(application, rejectedEvent, deliveryStart, writerSchemaId);
-            Assertions.assertThat(application.post(rejectedSource.occurrenceId()).getStatus()).isEqualTo(503);
-            Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), rejectedSource.occurrenceId())).isEmpty();
-        }
+        WebhookEvent rejectedEvent = longTypeEvent(1_049_155);
+        DeadLetterOccurrence rejectedSource = ReplayTestStore.persist(application, rejectedEvent, deliveryStart, writerSchemaId);
+        Assertions.assertThat(rejectedSource.replayDatumSize()).isEqualTo(1_049_472);
+        Assertions.assertThat(application.post(rejectedSource.occurrenceId()).getStatus()).isEqualTo(503);
+        Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), rejectedSource.occurrenceId())).isEmpty();
         application.get(ReplayRelayService.class).relayPending();
         Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, sourceTopic, auditTopic, retryTopic)).isEqualTo(inputOffsets);
 
-        WebhookEvent sourceEvent = longTypeEvent(1_049_029);
+        WebhookEvent sourceEvent = longTypeEvent(1_049_154);
         DeadLetterOccurrence source = ReplayTestStore.persist(application, sourceEvent, deliveryStart, writerSchemaId);
+        Assertions.assertThat(source.replayDatumSize()).isEqualTo(1_049_471);
         Assertions.assertThat(application.post(source.occurrenceId()).getStatus()).isEqualTo(202);
 
         try (
@@ -250,7 +252,7 @@ class ReplayDeliveryIntegrationTests {
             Assertions.assertThat(attempt.getAttemptNumber()).isEqualTo(5);
             Assertions.assertThat(attempt.getOutcome()).isEqualTo(gregor.avro.DeliveryOutcome.RETRYABLE_FAILURE);
             Assertions.assertThat(attempt.getHttpStatus()).isNull();
-            Assertions.assertThat(new ObjectMapper().readTree(attempt.getDetails().array()).get("type").asString()).isEqualTo("CONNECTION_FAILURE");
+            Assertions.assertThat(attempt.getDetails()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "IOException"));
             Assertions.assertThat(retry.getEventType()).isEqualTo(sourceEvent.getEventType());
             Assertions.assertThat(retry.getPayload()).isEqualTo(ByteBuffer.wrap(new byte[]{0x20}));
             Assertions.assertThat(retry.getRetryCount()).isEqualTo(1);
@@ -361,6 +363,7 @@ class ReplayDeliveryIntegrationTests {
         Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(attemptNumber);
         Assertions.assertThat(deliveryAttempt.getRetryCount()).isEqualTo(retryCount);
         Assertions.assertThat(deliveryAttempt.getHttpStatus()).isEqualTo(503);
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
         Assertions.assertThat(deliveryAttempt.getDeadLettered()).isEqualTo(deadLettered);
     }
 

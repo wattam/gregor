@@ -123,15 +123,14 @@ class ReplayRelayIntegrationTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"1048440, 202", "1048577, 202", "1049424, 202", "1049425, 503"})
-    void publishesLargeReplaysWithinTheReservedKafkaBudgetOrRejectsWithoutWriting(int datumSize, int expectedStatus) throws Exception {
+    @CsvSource({"1048302, 1048440, 1048487, 202", "1048439, 1048577, 1048624, 202", "1049285, 1049424, 1049471, 202", "1049286, 1049425, 1049472, 503"})
+    void publishesLargeReplaysWithinTheReservedKafkaBudgetOrRejectsWithoutWriting(int payloadSize, int datumSize, int reservedSize, int expectedStatus) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        WebhookEvent initialEvent = WebhookEvent.newBuilder(sourceEvent()).setNextEligibleAt(null).setPayload(ByteBuffer.allocate(datumSize - 256)).build();
-        int fixedSize = WebhookEnvelopeFixtures.writeDatum(initialEvent).length - initialEvent.getPayload().remaining();
-        byte[] payloadBytes = new byte[datumSize - fixedSize];
+        // The other fields occupy 135 bytes. The payload length takes three bytes below 1,048,576 and four above it.
+        byte[] payloadBytes = new byte[payloadSize];
         payloadBytes[0] = (byte) 0xff;
         payloadBytes[payloadBytes.length - 1] = 0x20;
-        WebhookEvent sourceEvent = WebhookEvent.newBuilder(initialEvent).setPayload(ByteBuffer.wrap(payloadBytes)).build();
+        WebhookEvent sourceEvent = WebhookEvent.newBuilder(sourceEvent()).setNextEligibleAt(null).setPayload(ByteBuffer.wrap(payloadBytes)).build();
         Assertions.assertThat(WebhookEnvelopeFixtures.writeDatum(sourceEvent)).hasSize(datumSize);
         Instant timestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         try (
@@ -142,7 +141,7 @@ class ReplayRelayIntegrationTests {
             ReplayTestStore.ensureSourceTopic(adminClient);
             Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, TOPIC);
             DeadLetterOccurrence source = ReplayTestStore.persist(application, sourceEvent, timestamp, writerSchemaId);
-            Assertions.assertThat(source.replayDatumSize()).isEqualTo(datumSize + 47);
+            Assertions.assertThat(source.replayDatumSize()).isEqualTo(reservedSize);
             MockHttpServletResponse response = application.post(source.occurrenceId());
             Assertions.assertThat(response.getStatus()).isEqualTo(expectedStatus);
 

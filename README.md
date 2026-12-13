@@ -171,13 +171,13 @@ WHERE tenant_id = 00000000-0000-0000-0000-000000000001
   AND endpoint_id = 00000000-0000-0000-0000-000000000002 AND replay_count = 0;'
 ```
 
-Cassandra stores typed audit fields and a frozen map of text values in `details`. HTTP failures have `{"type":"HTTP_FAILURE"}` with the status and outcome in separate columns. Transport failures use a null status and record a failure category, exception class, and fixed message. If the audit details exceed 256 bytes when encoded as JSON, Gregor records an empty details object and keeps the outcome and status. Gregor stores neither the request payload nor the receiver body in the audit. Attempt rows have no TTL.
+Each Avro delivery attempt carries nullable typed failure details. Cassandra stores them as a frozen map of text values in `details`. Success has null details and an empty map. HTTP failures store only `{"type":"HTTP_FAILURE"}`. Transport failures have a null status. Their maps contain the failure type, a fixed message derived locally from the type, and an optional simple exception class name. Gregor omits names longer than 128 characters and retains the failure type. Status and outcome have separate columns. Gregor stores neither the request payload nor the receiver body in the audit. Attempt rows have no TTL.
 
 ## Kafka and schema registry
 
 The bundled Kafka budget is 1,049,600 bytes, including the endpoint key and Confluent and Kafka framing. Gregor rejects a producer request limit below this budget at startup. `CAMEL_COMPONENT_KAFKA_MAX_REQUEST_SIZE` can raise the producer limit but does not raise the replay budget. Keep broker `message.max.bytes` and any webhook topic `max.message.bytes` override at or above the bundled budget. The producer defaults to `acks=all`. Gregor rejects an effective `acks=0` setting, including through Kafka additional properties.
 
-The registry stores its schemas in the one-partition, compacted `_schemas` topic on the Kafka volume. Gregor publishes Confluent Avro values with magic byte `0`, a numeric writer schema ID, and binary datum bytes, using `<topic>-value` subjects. Decoding uses the exact writer ID and any pinned reference versions, not the latest schema. Keep those schema IDs and versions available for as long as records, stored occurrences, or pending replay commands need decoding. Gregor adds only its generated `WebhookEvent`, `DeliveryAttempt`, and `DeliveryOutcome` classes to Avro's default trust policy.
+The registry stores its schemas in the one-partition, compacted `_schemas` topic on the Kafka volume. Gregor publishes Confluent Avro values with magic byte `0`, a numeric writer schema ID, and binary datum bytes, using `<topic>-value` subjects. Decoding uses the exact writer ID and any pinned reference versions, not the latest schema. Keep those schema IDs and versions available for as long as records, stored occurrences, or pending replay commands need decoding. Gregor adds only its generated `WebhookEvent`, `DeliveryAttempt`, `DeliveryOutcome`, `DeliveryFailureDetails`, and `DeliveryFailureType` classes to Avro's default trust policy.
 
 ```bash
 curl -fsS http://localhost:${SCHEMA_REGISTRY_PORT:-8081}/subjects

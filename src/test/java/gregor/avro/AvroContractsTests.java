@@ -13,6 +13,7 @@ import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -32,7 +33,7 @@ import java.util.Objects;
 class AvroContractsTests {
 
     private static final int UNKNOWN_WRITER_SCHEMA_ID = 0x01020305;
-    private static final String DATUM_MARKER = "{\"type\":\"HTTP_FAILURE\"}";
+    private static final String DATUM_MARKER = "PrivateDatumMarker";
 
     @Autowired
     private ConfluentAvroValueReader confluentAvroValueReader;
@@ -41,6 +42,9 @@ class AvroContractsTests {
 
     @Test
     void rejectsClassesOutsideTheAllowlist() {
+        for (Class<?> trustedClass : List.of(WebhookEvent.class, DeliveryAttempt.class, DeliveryOutcome.class, DeliveryFailureDetails.class, DeliveryFailureType.class)) {
+            Assertions.assertThatCode(() -> ClassSecurityValidator.validate(trustedClass)).doesNotThrowAnyException();
+        }
         Assertions.assertThatThrownBy(() -> ClassSecurityValidator.validate(AvroContractsTests.class)).isInstanceOf(SecurityException.class);
     }
 
@@ -71,6 +75,46 @@ class AvroContractsTests {
     }
 
     @Test
+    void declaresNullableTypedDetailsWithoutAWireMessage() {
+        Schema.Field detailsField = DeliveryAttempt.getClassSchema().getField("details");
+        Assertions.assertThat(detailsField.hasDefaultValue()).isTrue();
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 2, null);
+        Assertions.assertThat(DeliveryAttempt.newBuilder(deliveryAttempt).clearDetails().build().getDetails()).isNull();
+        Assertions.assertThat(detailsField.schema().getTypes()).containsExactly(Schema.create(Schema.Type.NULL), DeliveryFailureDetails.getClassSchema());
+        Schema detailsSchema = DeliveryFailureDetails.getClassSchema();
+        Assertions.assertThat(detailsSchema.getFields()).extracting(Schema.Field::name).containsExactly("type", "exceptionClass");
+        Assertions.assertThat(detailsSchema.getField("type").schema()).isEqualTo(DeliveryFailureType.getClassSchema());
+        Assertions.assertThat(DeliveryFailureType.getClassSchema().getEnumSymbols()).containsExactly("HTTP_FAILURE", "TIMEOUT", "INVALID_RESPONSE", "CONNECTION_FAILURE");
+        Schema.Field exceptionClassField = detailsSchema.getField("exceptionClass");
+        Assertions.assertThat(exceptionClassField.hasDefaultValue()).isTrue();
+        Assertions.assertThat(exceptionClassField.schema().getTypes()).extracting(Schema::getType).containsExactly(Schema.Type.NULL, Schema.Type.STRING);
+        Assertions.assertThat(DeliveryFailureDetails.newBuilder().setType(DeliveryFailureType.TIMEOUT).build().getExceptionClass()).isNull();
+    }
+
+    @NullSource
+    @ParameterizedTest
+    @EnumSource(DeliveryFailureType.class)
+    void readsCurrentFramedAttempts(DeliveryFailureType deliveryFailureType) throws Exception {
+        this.registeredSchema(24, DeliveryAttempt.getClassSchema());
+        String exceptionClass = Objects.equals(deliveryFailureType, DeliveryFailureType.HTTP_FAILURE) ? null : "X".repeat(128);
+        DeliveryFailureDetails deliveryFailureDetails = Objects.isNull(deliveryFailureType) ? null : new DeliveryFailureDetails(deliveryFailureType, exceptionClass);
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 2, deliveryFailureDetails);
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(24, WebhookEnvelopeFixtures.writeDatum(deliveryAttempt));
+
+        Assertions.assertThat(this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).isEqualTo(deliveryAttempt);
+    }
+
+    @Test
+    void readsNoncanonicalDeadLetterBooleanAsFalse() throws Exception {
+        this.registeredSchema(25, DeliveryAttempt.getClassSchema());
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 2, null);
+        byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(deliveryAttempt);
+        // Only the single-byte generation start follows deadLettered.
+        datumBytes[datumBytes.length - 2] = 2;
+        Assertions.assertThat(this.confluentAvroValueReader.readDeliveryAttempt(WebhookEnvelopeFixtures.frame(25, datumBytes)).getDeadLettered()).isFalse();
+    }
+
+    @Test
     void defaultsTheCurrentWireRecordsToNoReplayCommandAndZeroGenerationStart() {
         for (Schema schema : List.of(WebhookEvent.getClassSchema(), DeliveryAttempt.getClassSchema())) {
             Schema.Field generationStart = schema.getField("generationStartAttemptCount");
@@ -91,12 +135,13 @@ class AvroContractsTests {
         Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Delivery attempt writer schema is incompatible").withNoCause();
     }
 
-    @Test
-    void rejectsTrailingBytesAfterADeliveryAttemptDatum() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 1})
+    void rejectsTruncatedAndTrailingAttemptBytes(int lengthDelta) throws Exception {
         this.registeredSchema(20, DeliveryAttempt.getClassSchema());
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000020", WebhookEnvelopeFixtures.EVENT_ID, 2, "{}");
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000020", WebhookEnvelopeFixtures.EVENT_ID, 2, null);
         byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(deliveryAttempt);
-        byte[] valueBytes = WebhookEnvelopeFixtures.frame(20, Arrays.copyOf(datumBytes, datumBytes.length + 1));
+        byte[] valueBytes = WebhookEnvelopeFixtures.frame(20, Arrays.copyOf(datumBytes, datumBytes.length + lengthDelta));
 
         Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes)).withMessage("Delivery attempt datum is malformed").withNoCause();
     }
@@ -114,7 +159,7 @@ class AvroContractsTests {
 
     @Test
     void rejectsUnknownDeliveryAttemptSchemaId() throws Exception {
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000021", WebhookEnvelopeFixtures.EVENT_ID, 2, DATUM_MARKER);
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt("00000000-0000-0000-0000-000000000021", WebhookEnvelopeFixtures.EVENT_ID, 2, new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, DATUM_MARKER));
         byte[] valueBytes = WebhookEnvelopeFixtures.frame(UNKNOWN_WRITER_SCHEMA_ID, WebhookEnvelopeFixtures.writeDatum(deliveryAttempt));
 
         this.assertUnknownSchemaId(() -> this.confluentAvroValueReader.readDeliveryAttempt(valueBytes));

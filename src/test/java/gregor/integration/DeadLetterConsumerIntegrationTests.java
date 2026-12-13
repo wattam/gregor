@@ -10,6 +10,8 @@ import com.datastax.oss.driver.api.core.cql.Statement;
 import com.datastax.oss.driver.api.core.session.Request;
 import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.entity.DeadLetterOccurrence;
@@ -342,11 +344,34 @@ class DeadLetterConsumerIntegrationTests {
     }
 
     @Test
+    void persistsMaximumClassBeforeCommittingAndStopsAtInvalidDetails() throws Exception {
+        try (Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
+            UUID eventId = UUID.randomUUID();
+            UUID rejectedEventId = UUID.randomUUID();
+            String exceptionClass = "X".repeat(128);
+            DeliveryFailureDetails validDeliveryFailureDetails = new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, exceptionClass);
+            DeliveryFailureDetails invalidDeliveryFailureDetails = new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException");
+            RecordMetadata accepted = input.sendAttempt(0, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, validDeliveryFailureDetails));
+            RecordMetadata rejected = input.sendAttempt(0, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), rejectedEventId.toString(), 1, invalidDeliveryFailureDetails));
+            input.start(applicationContext);
+
+            assertSuccess(input.next(), accepted);
+            input.awaitCommit(accepted);
+            Assertions.assertThat(LiveTestApplication.rows(applicationContext).attempts(eventId.toString(), "details"))
+                    .containsExactly(Map.of("details", Map.of("type", "CONNECTION_FAILURE", "exceptionClass", exceptionClass, "message", "Webhook connection failed.")));
+            assertFailure(input.next(), rejected, "Delivery attempt details are invalid");
+            assertFailure(input.next(), rejected, "Delivery attempt details are invalid");
+            Assertions.assertThat(input.committed(partition(rejected))).isEqualTo(rejected.offset());
+            assertMissing(applicationContext, StreamKind.ATTEMPT, rejectedEventId);
+        }
+    }
+
+    @Test
     void invalidRetainedAttemptBlocksItsPartitionWithoutCommitting() throws Exception {
         try (Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
             UUID eventId = UUID.randomUUID();
             UUID followerId = UUID.randomUUID();
-            DeliveryAttempt invalidAttempt = DeliveryAttemptFixtures.attempt(PAYLOAD_MARKER, eventId.toString(), 1, "{}");
+            DeliveryAttempt invalidAttempt = DeliveryAttemptFixtures.attempt(PAYLOAD_MARKER, eventId.toString(), 1, null);
             RecordMetadata rejected = input.sendAttempt(0, invalidAttempt);
             input.send(followerId, 0);
             input.start(applicationContext);
@@ -863,7 +888,7 @@ class DeadLetterConsumerIntegrationTests {
 
         RecordMetadata send(UUID eventId, int partition) throws Exception {
             if (this.streamKind == StreamKind.ATTEMPT) {
-                return this.sendAttempt(partition, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, "{}"));
+                return this.sendAttempt(partition, DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, null));
             }
             return this.send(eventId, partition, Instant.now().truncatedTo(ChronoUnit.MILLIS), this.value(eventId), new RecordHeaders());
         }
@@ -874,7 +899,7 @@ class DeadLetterConsumerIntegrationTests {
 
         RecordMetadata sendDuplicate(UUID eventId, RecordMetadata recordMetadata) throws Exception {
             if (this.streamKind == StreamKind.ATTEMPT) {
-                return this.sendAttempt(recordMetadata.partition(), DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, "{\"type\":\"TIMEOUT\"}"));
+                return this.sendAttempt(recordMetadata.partition(), DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null)));
             }
             GenericRecord duplicate = DeadLetterTestRecords.terminalDatum(eventId.toString(), 0, null);
             byte[] valueBytes = WebhookEnvelopeFixtures.frame(this.writerSchemaId, WebhookEnvelopeFixtures.writeDatum(duplicate));

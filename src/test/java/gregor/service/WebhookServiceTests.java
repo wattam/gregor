@@ -1,6 +1,8 @@
 package gregor.service;
 
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEvent;
 import gregor.component.RestComponent;
 import gregor.component.WebhookEventPublisher;
@@ -25,7 +27,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.ByteBuffer;
@@ -57,7 +58,7 @@ class WebhookServiceTests {
                 Clock.systemUTC()
         );
         WebhookEvent webhookEvent = event(2, 1, 3);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH.plusSeconds(2), Map.of());
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH.plusSeconds(2), null);
         WebhookRouteMessage inputWebhookRouteMessage = new WebhookRouteMessage(webhookEvent, null);
         Mockito.when(restComponent.sendWebhook(webhookEvent)).thenReturn(deliveryAttemptResult);
 
@@ -79,7 +80,7 @@ class WebhookServiceTests {
                 37L,
                 Instant.parse("2026-07-10T12:00:00Z"),
                 Instant.parse("2026-07-10T12:00:02Z"),
-                Map.of("type", "HTTP_FAILURE")
+                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)
         );
 
         WebhookRouteMessage inputWebhookRouteMessage = new WebhookRouteMessage(webhookEvent, deliveryAttemptResult);
@@ -98,12 +99,11 @@ class WebhookServiceTests {
         Assertions.assertThat(deliveryAttempt.getRetryCount()).isEqualTo(5);
         Assertions.assertThat(deliveryAttempt.getReplayCount()).isEqualTo(3);
         Assertions.assertThat(deliveryAttempt.getDeadLettered()).isTrue();
-        JsonNode detailsJsonNode = objectMapper.readTree(bytes(deliveryAttempt.getDetails()));
-        Assertions.assertThat(detailsJsonNode).isEqualTo(objectMapper.readTree("{\"type\":\"HTTP_FAILURE\"}"));
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
     }
 
     @Test
-    void writesValidAuditJsonWhenTransportDetailsExceedTheByteBudget() {
+    void preservesMaximumLengthTransportDetails() {
         WebhookService webhookService = service(new ObjectMapper());
         DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
                 DeliveryOutcome.RETRYABLE_FAILURE,
@@ -111,14 +111,14 @@ class WebhookServiceTests {
                 1L,
                 Instant.EPOCH,
                 Instant.EPOCH,
-                Map.of("type", "CONNECTION_FAILURE", "exceptionClass", "X".repeat(256), "message", RestComponent.CONNECTION_FAILURE_MESSAGE)
+                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128))
         );
 
         DeliveryAttempt deliveryAttempt = webhookService.createAttempt(new WebhookRouteMessage(event(1), deliveryAttemptResult));
 
         Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(gregor.avro.DeliveryOutcome.RETRYABLE_FAILURE);
         Assertions.assertThat(deliveryAttempt.getHttpStatus()).isNull();
-        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(ByteBuffer.wrap(new byte[]{'{', '}'}));
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128)));
     }
 
     @Test
@@ -133,26 +133,13 @@ class WebhookServiceTests {
 
         List<DeliveryAttempt> deliveryAttempts = new ArrayList<>();
         outcomes.forEach((inputDeliveryOutcome, expectedDeliveryOutcome) -> {
-            DeliveryAttempt deliveryAttempt = webhookService.createAttempt(new WebhookRouteMessage(webhookEvent, new DeliveryAttemptResult(inputDeliveryOutcome, null, 1L, Instant.EPOCH, Instant.EPOCH, Map.of())));
+            DeliveryAttempt deliveryAttempt = webhookService.createAttempt(new WebhookRouteMessage(webhookEvent, new DeliveryAttemptResult(inputDeliveryOutcome, null, 1L, Instant.EPOCH, Instant.EPOCH, null)));
             Assertions.assertThat(deliveryAttempt.getOutcome()).as("mapping for %s", inputDeliveryOutcome).isEqualTo(expectedDeliveryOutcome);
             deliveryAttempts.add(deliveryAttempt);
         });
 
         Assertions.assertThat(deliveryAttempts).extracting(DeliveryAttempt::getAttemptId).doesNotHaveDuplicates();
         Assertions.assertThat(deliveryAttempts).extracting(DeliveryAttempt::getHttpStatus).containsOnlyNulls();
-    }
-
-    @Test
-    void propagatesAttemptDetailsSerializationFailure() {
-        ObjectMapper objectMapper = Mockito.mock(ObjectMapper.class);
-        WebhookService webhookService = service(objectMapper);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH.plusSeconds(2), Map.of());
-        IllegalStateException serializationException = new IllegalStateException("serialization failed");
-        Mockito.when(objectMapper.writeValueAsBytes(deliveryAttemptResult.details())).thenThrow(serializationException);
-
-        WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(event(1), deliveryAttemptResult);
-
-        Assertions.assertThatThrownBy(() -> webhookService.createAttempt(webhookRouteMessage)).isSameAs(serializationException);
     }
 
     @Test
@@ -186,10 +173,17 @@ class WebhookServiceTests {
 
     @ParameterizedTest
     @CsvSource({"TIMEOUT, 4, false", "TIMEOUT, 2, false", "CONNECTION_FAILURE, 2, false", "INVALID_RESPONSE, 2, false", "TIMEOUT, 1, true", "CONNECTION_FAILURE, 1, true", "INVALID_RESPONSE, 1, true"})
-    void appliesTheAttemptBudgetToTransportFailuresWithoutAnHttpStatus(String failureType, int maximumAttempts, boolean terminal) {
+    void appliesTheAttemptBudgetToTransportFailuresWithoutAnHttpStatus(DeliveryFailureType deliveryFailureType, int maximumAttempts, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
         WebhookEvent inputWebhookEvent = event(1);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, 1_000L, Instant.parse("2026-07-10T11:59:59Z"), Instant.parse("2026-07-10T12:00:00Z"), Map.of("type", failureType));
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
+                DeliveryOutcome.RETRYABLE_FAILURE,
+                null,
+                1_000L,
+                Instant.parse("2026-07-10T11:59:59Z"),
+                Instant.parse("2026-07-10T12:00:00Z"),
+                new DeliveryFailureDetails(deliveryFailureType, null)
+        );
         WebhookEvent expectedWebhookEvent = webhookEvent(1, 1, 0, Instant.parse("2026-07-10T12:01:00Z"));
 
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(inputWebhookEvent, deliveryAttemptResult);
@@ -200,6 +194,7 @@ class WebhookServiceTests {
             Assertions.assertThat(webhookService.planRetry(webhookRouteMessage)).contains(new RetryPublication("webhook-events-retry-1m", expectedWebhookEvent));
         }
         DeliveryAttempt deliveryAttempt = webhookService.createAttempt(webhookRouteMessage);
+        Assertions.assertThat(deliveryAttempt.getDetails()).isEqualTo(new DeliveryFailureDetails(deliveryFailureType, null));
         Assertions.assertThat(deliveryAttempt.getDeadLettered()).isEqualTo(terminal);
         Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(gregor.avro.DeliveryOutcome.RETRYABLE_FAILURE);
         Assertions.assertThat(deliveryAttempt.getHttpStatus()).isNull();
@@ -220,7 +215,7 @@ class WebhookServiceTests {
     })
     void distinguishesSuccessFromFailuresWithoutASuccessor(int maximumAttempts, DeliveryOutcome deliveryOutcome, int httpStatus, int attempt, int retries, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
-        WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(event(attempt, retries, 0), new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, Map.of()));
+        WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(event(attempt, retries, 0), new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, null));
 
         Assertions.assertThat(webhookService.planRetry(webhookRouteMessage)).isEmpty();
         Assertions.assertThat(webhookService.requiresDeadLetter(webhookRouteMessage)).isEqualTo(terminal);
@@ -282,7 +277,14 @@ class WebhookServiceTests {
     }
 
     private static DeliveryAttemptResult retryableResult() {
-        return new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, 503, 2_123L, Instant.parse("2026-07-10T12:00:00Z"), Instant.parse("2026-07-10T12:00:02.123456789Z"), Map.of());
+        return new DeliveryAttemptResult(
+                DeliveryOutcome.RETRYABLE_FAILURE,
+                503,
+                2_123L,
+                Instant.parse("2026-07-10T12:00:00Z"),
+                Instant.parse("2026-07-10T12:00:02.123456789Z"),
+                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)
+        );
     }
 
     @Test

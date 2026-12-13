@@ -210,6 +210,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(1);
             Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(DeliveryOutcome.SUCCEEDED);
             Assertions.assertThat(deliveryAttempt.getHttpStatus()).isEqualTo(204);
+            Assertions.assertThat(deliveryAttempt.getDetails()).isNull();
             Assertions.assertThat(deliveryAttempt.getLatencyMs()).isNotNegative();
             Assertions.assertThat(deliveryAttempt.getAttemptedAt()).isEqualTo(eventTime);
             Assertions.assertThat(deliveryAttempt.getRetryCount()).isZero();
@@ -410,9 +411,16 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         Assertions.assertThat(attemptColumns.get("details")).isInstanceOfSatisfying(
                 Map.class,
                 details -> {
-                    Assertions.assertThat(details.get("type")).isIn(timeout ? List.of("TIMEOUT") : List.of("CONNECTION_FAILURE", "INVALID_RESPONSE"));
+                    String failureType = (String) details.get("type");
+                    Assertions.assertThat(failureType).isIn(timeout ? List.of("TIMEOUT") : List.of("CONNECTION_FAILURE", "INVALID_RESPONSE"));
                     Assertions.assertThat(details.get("exceptionClass")).isInstanceOf(String.class);
-                    Assertions.assertThat(details.get("message")).isIn("Webhook request timed out.", "Webhook connection failed.", "Webhook response was invalid.");
+                    Map<String, String> messages = Map.of(
+                            "TIMEOUT", "Webhook request timed out.",
+                            "CONNECTION_FAILURE", "Webhook connection failed.",
+                            "INVALID_RESPONSE", "Webhook response was invalid."
+                    );
+                    Assertions.assertThat(details.get("message")).isEqualTo(messages.get(failureType));
+                    Assertions.assertThat(details.size()).isEqualTo(3);
                 }
         );
     }

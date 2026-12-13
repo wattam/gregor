@@ -2,9 +2,12 @@ package gregor.route;
 
 import gregor.avro.ConfluentAvroValueReader;
 import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryAttemptFixtures;
+import gregor.avro.DeliveryFailureDetails;
+import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.config.OfflineKafkaTest;
 import gregor.exception.InvalidWebhookEnvelopeException;
-import gregor.service.DeliveryAttemptPersistenceService;
+import gregor.repository.DeliveryAttemptRepository;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -48,7 +52,7 @@ class DeliveryAttemptPersistenceRouteTests {
     @MockitoBean
     private ConfluentAvroValueReader confluentAvroValueReader;
     @MockitoBean
-    private DeliveryAttemptPersistenceService deliveryAttemptPersistenceService;
+    private DeliveryAttemptRepository deliveryAttemptRepository;
 
     private final KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
     private final byte[] valueBytes = {0, 0, 0, 0, 23, 1};
@@ -72,14 +76,14 @@ class DeliveryAttemptPersistenceRouteTests {
 
     @Test
     void decodesAndPersistsBeforeCommitting() {
-        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        DeliveryAttempt deliveryAttempt = attempt(null);
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
 
         this.send();
 
-        InOrder inOrder = Mockito.inOrder(this.confluentAvroValueReader, this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
+        InOrder inOrder = Mockito.inOrder(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.kafkaManualCommit);
         inOrder.verify(this.confluentAvroValueReader).readDeliveryAttempt(this.valueBytes);
-        inOrder.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
         inOrder.verify(this.kafkaManualCommit).commit();
     }
 
@@ -91,7 +95,7 @@ class DeliveryAttemptPersistenceRouteTests {
         Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, headers))
                 .hasRootCauseInstanceOf(IllegalStateException.class)
                 .hasRootCauseMessage("Delivery attempt Kafka manual commit is missing");
-        Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
+        Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.kafkaManualCommit);
     }
 
     @Test
@@ -100,15 +104,28 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenThrow(exception);
 
         Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
-        Mockito.verifyNoInteractions(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+    }
+
+    @ParameterizedTest
+    @MethodSource("gregor.avro.DeliveryAttemptFixtures#invalidDetails")
+    void leavesInvalidDetailsUncommitted(DeliveryFailureDetails deliveryFailureDetails) {
+        Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(attempt(deliveryFailureDetails));
+
+        Assertions.assertThatThrownBy(this::send).hasRootCauseInstanceOf(IllegalArgumentException.class).hasRootCauseMessage("Delivery attempt details are invalid");
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+    }
+
+    private static DeliveryAttempt attempt(DeliveryFailureDetails deliveryFailureDetails) {
+        return DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 3, deliveryFailureDetails);
     }
 
     @Test
     void doesNotCommitUnconfirmedPersistence() {
-        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        DeliveryAttempt deliveryAttempt = attempt(null);
         IllegalStateException exception = new IllegalStateException("Delivery attempt persistence not confirmed");
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
-        Mockito.doThrow(exception).when(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        Mockito.doThrow(exception).when(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
 
         Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
         Mockito.verifyNoInteractions(this.kafkaManualCommit);
@@ -117,7 +134,7 @@ class DeliveryAttemptPersistenceRouteTests {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void failsPersistenceCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) {
-        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        DeliveryAttempt deliveryAttempt = attempt(null);
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
         this.beforeCommit = exchange -> {
             if (wrongType) {
@@ -128,14 +145,14 @@ class DeliveryAttemptPersistenceRouteTests {
         };
 
         Assertions.assertThatThrownBy(this::send).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
-        Mockito.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        Mockito.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
         Mockito.verifyNoInteractions(this.kafkaManualCommit);
     }
 
     @ParameterizedTest
     @CsvSource({"JAVA, true", "KAFKA, true", "OTHER, false"})
     void restoresInterruptAndSanitizesPersistenceCommitFailure(String fault, boolean expectedInterrupt) {
-        DeliveryAttempt deliveryAttempt = new DeliveryAttempt();
+        DeliveryAttempt deliveryAttempt = attempt(null);
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
         // Kafka's exception constructor sets the flag. Inject the type without setting it.
         Throwable interruption = switch (fault) {
@@ -155,10 +172,10 @@ class DeliveryAttemptPersistenceRouteTests {
 
         Assertions.assertThat(interrupted).isEqualTo(expectedInterrupt);
         Assertions.assertThat(failure).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
-        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
-        inOrder.verify(this.deliveryAttemptPersistenceService).persist(deliveryAttempt);
+        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.kafkaManualCommit);
+        inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
         inOrder.verify(this.kafkaManualCommit).commit();
-        Mockito.verifyNoMoreInteractions(this.deliveryAttemptPersistenceService, this.kafkaManualCommit);
+        Mockito.verifyNoMoreInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
     }
 
     private void send() {
