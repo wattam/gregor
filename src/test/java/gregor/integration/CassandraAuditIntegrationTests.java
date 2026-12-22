@@ -37,11 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 class CassandraAuditIntegrationTests {
@@ -74,7 +69,7 @@ class CassandraAuditIntegrationTests {
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             Assertions.assertThat(cassandraTestRows.attemptCount(eventId.toString())).isZero();
             DeliveryAttemptPersistenceService service = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
-            overlap(() -> service.persist(first), () -> service.persist(second));
+            ConcurrentWrites.overlap(() -> service.persist(first), () -> service.persist(second));
 
             Map<String, Object> retained = cassandraTestRows.attempts(eventId.toString(), "*").getFirst();
             Assertions.assertThat(retained).containsEntry("event_id", eventId).containsEntry("attempt_number", 3);
@@ -230,7 +225,7 @@ class CassandraAuditIntegrationTests {
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
             DeadLetterOccurrenceService service = applicationContext.getBean(DeadLetterOccurrenceService.class);
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            overlap(() -> service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli()), () -> service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli()));
+            ConcurrentWrites.overlap(() -> service.persistKafkaRecord(firstValueBytes, firstTime.toEpochMilli()), () -> service.persistKafkaRecord(secondValueBytes, secondTime.toEpochMilli()));
 
             DeadLetterOccurrence retained = repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
             Assertions.assertThat(retained.occurrenceId()).isNotEqualTo(eventId);
@@ -411,34 +406,5 @@ class CassandraAuditIntegrationTests {
                 .query("SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?", keyspace, table)
                 .stream()
                 .collect(Collectors.toMap(row -> row.getString("column_name"), row -> row.getString("type")));
-    }
-
-    private static void overlap(Runnable first, Runnable second) throws Exception {
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        try (ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<?>> futures = List.of(executorService.submit(gated(first, ready, start)), executorService.submit(gated(second, ready, start)));
-            try {
-                Assertions.assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
-            } finally {
-                start.countDown();
-            }
-            for (Future<?> future : futures) {
-                future.get(20, TimeUnit.SECONDS);
-            }
-        }
-    }
-
-    private static Runnable gated(Runnable write, CountDownLatch ready, CountDownLatch start) {
-        return () -> {
-            ready.countDown();
-            try {
-                Assertions.assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted before concurrent write", exception);
-            }
-            write.run();
-        };
     }
 }

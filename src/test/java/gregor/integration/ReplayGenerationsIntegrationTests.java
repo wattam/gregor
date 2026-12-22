@@ -1,11 +1,19 @@
 package gregor.integration;
 
 import com.sun.net.httpserver.HttpServer;
+import gregor.avro.DeliveryAttempt;
+import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.dto.DeliveryKey;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.entity.EndpointHealth;
+import gregor.entity.EndpointHealthFixtures;
+import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointHealthSignal;
+import gregor.entity.EndpointHealthState;
 import gregor.repository.DeadLetterOccurrenceRepository;
+import gregor.repository.EndpointHealthRepository;
 import gregor.route.WebhookRoute;
 import gregor.service.ReplayRelayService;
 import org.apache.camel.CamelContext;
@@ -23,8 +31,9 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.JsonNode;
@@ -47,6 +56,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -63,8 +73,8 @@ class ReplayGenerationsIntegrationTests {
     private static final int GENERATIONS = 3;
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 4})
-    void auditsRepeatedExhaustionAndReplayAcrossThreeGenerations(int maximumAttempts) throws Exception {
+    @CsvSource({"1,", "4,", "4, HEALTHY", "4, DEGRADED", "4, UNHEALTHY"})
+    void auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealth(int maximumAttempts, @Nullable EndpointHealthState storedEndpointHealthState) throws Exception {
         String eventId = UUID.randomUUID().toString();
         DeliveryKey deliveryKey = CassandraTestRows.deliveryKey(UUID.fromString(eventId));
         WebhookEvent sourceEvent = WebhookEvent
@@ -78,7 +88,8 @@ class ReplayGenerationsIntegrationTests {
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenAnswer(_ -> currentInstantReference.get());
         BlockingQueue<ReceivedRequest> receivedRequests = new LinkedBlockingQueue<>();
-        HttpServer httpServer = createReceiver(receivedRequests);
+        AtomicInteger responseStatus = new AtomicInteger(503);
+        HttpServer httpServer = createReceiver(receivedRequests, responseStatus);
         try (ReplayTestStore replayTestStore = new ReplayTestStore(); AdminClient adminClient = KafkaTestRecords.adminClient()) {
             try (
                     LiveReplayApplication application = new LiveReplayApplication(
@@ -92,6 +103,12 @@ class ReplayGenerationsIntegrationTests {
                             "--gregor.webhook.receiver-url=http://127.0.0.1:" + httpServer.getAddress().getPort()
                     )
             ) {
+                EndpointHealthRepository endpointHealthRepository = application.get(EndpointHealthRepository.class);
+                EndpointHealthKey endpointHealthKey = new EndpointHealthKey(deliveryKey.tenantId(), deliveryKey.endpointId());
+                EndpointHealth seededEndpointHealth = Objects.isNull(storedEndpointHealthState) ? null : fixedHealth(endpointHealthKey, storedEndpointHealthState, currentInstantReference.get());
+                if (Objects.nonNull(seededEndpointHealth)) {
+                    Assertions.assertThat(endpointHealthRepository.insertIfAbsent(seededEndpointHealth)).isTrue();
+                }
                 Map<TopicPartition, Long> inputOffsets = KafkaTestRecords.endOffsets(adminClient, DeadLetterTestRecords.APPLICATION_TOPICS.toArray(String[]::new));
                 String groupPrefix = "it-replay-generations-" + UUID.randomUUID() + "-";
                 isolateConsumerGroups(application, groupPrefix, inputOffsets);
@@ -147,7 +164,7 @@ class ReplayGenerationsIntegrationTests {
                     }
 
                     Assertions.assertThat(replayCommandIds).hasSize(2).doesNotHaveDuplicates();
-                    Assertions.assertThat(application.rows().attempts(deliveryKey, "replay_count, attempt_number, generation_start_attempt_count, dead_lettered"))
+                    Assertions.assertThat(application.rows().attempts(deliveryKey, "replay_count, attempt_number, generation_start_attempt_count, dead_lettered, outcome, http_status"))
                             .containsExactlyElementsOf(
                                     IntStream
                                             .range(0, GENERATIONS * maximumAttempts)
@@ -155,7 +172,9 @@ class ReplayGenerationsIntegrationTests {
                                                     "replay_count", attemptIndex / maximumAttempts,
                                                     "attempt_number", attemptIndex + 1,
                                                     "generation_start_attempt_count", attemptIndex / maximumAttempts * maximumAttempts,
-                                                    "dead_lettered", (attemptIndex + 1) % maximumAttempts == 0
+                                                    "dead_lettered", (attemptIndex + 1) % maximumAttempts == 0,
+                                                    "outcome", "RETRYABLE_FAILURE",
+                                                    "http_status", 503
                                             ))
                                             .toList()
                             );
@@ -176,6 +195,23 @@ class ReplayGenerationsIntegrationTests {
                     }
                     application.get(ReplayRelayService.class).relayPending();
                     Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, SOURCE_TOPIC)).isEqualTo(sourceOffsets);
+
+                    responseStatus.set(204);
+                    currentInstantReference.updateAndGet(instant -> instant.plusSeconds(1));
+                    assertSuccessfulReplay(application, generationRun, sourceConsumer, deadLetterOccurrences.getLast());
+
+                    EndpointHealth endpointHealth = endpointHealthRepository.findByKey(endpointHealthKey).orElseThrow();
+                    if (Objects.nonNull(seededEndpointHealth)) {
+                        Assertions.assertThat(endpointHealth).isEqualTo(seededEndpointHealth);
+                    } else {
+                        Assertions.assertThat(endpointHealth.revision()).isEqualTo((long) GENERATIONS * maximumAttempts + 1L);
+                        Assertions.assertThat(endpointHealth.state()).isEqualTo(EndpointHealthState.DEGRADED);
+                        Assertions.assertThat(endpointHealth.consecutiveFailures()).isZero();
+                        Assertions.assertThat(endpointHealth.consecutiveSuccesses()).isEqualTo(1);
+                        Assertions.assertThat(endpointHealth.signals())
+                                .extracting(EndpointHealthSignal::replayCount, EndpointHealthSignal::attemptNumber)
+                                .containsExactlyElementsOf(IntStream.rangeClosed(0, GENERATIONS * maximumAttempts).mapToObj(attemptIndex -> Assertions.tuple(attemptIndex / maximumAttempts, attemptIndex + 1)).toList());
+                    }
                 }
             }
         } finally {
@@ -183,12 +219,55 @@ class ReplayGenerationsIntegrationTests {
         }
 
         List<ReceivedRequest> eventRequests = receivedRequests.stream().filter(receivedRequest -> Objects.equals(receivedRequest.webhookId(), eventId)).toList();
-        Assertions.assertThat(eventRequests).hasSize(GENERATIONS * maximumAttempts);
+        Assertions.assertThat(eventRequests).hasSize(GENERATIONS * maximumAttempts + 1);
         Assertions.assertThat(eventRequests).extracting(ReceivedRequest::webhookTimestamp).doesNotContainNull().doesNotHaveDuplicates();
         for (ReceivedRequest eventRequest : eventRequests) {
             Assertions.assertThat(eventRequest.payloadBytes()).containsExactly(PAYLOAD_BYTES);
             Assertions.assertThat(eventRequest.webhookSignature()).isEqualTo(WebhookSignatureFixtures.expectedSignature(SIGNING_SECRET, eventId, eventRequest.webhookTimestamp(), PAYLOAD_BYTES));
         }
+    }
+
+    // Signals dated beyond the test clock keep the state fixed. The projection drops every attempt under test.
+    private static EndpointHealth fixedHealth(EndpointHealthKey endpointHealthKey, EndpointHealthState endpointHealthState, Instant now) {
+        String outcomes = switch (endpointHealthState) {
+            case HEALTHY -> "S";
+            case DEGRADED -> "F";
+            case UNHEALTHY -> "FFFFF";
+        };
+        List<EndpointHealthSignal> endpointHealthSignals = EndpointHealthFixtures.signals(outcomes, now.plus(Duration.ofDays(3)));
+        boolean healthy = Objects.equals(endpointHealthState, EndpointHealthState.HEALTHY);
+        return EndpointHealthFixtures.health(endpointHealthKey, 1L, endpointHealthState, endpointHealthSignals.getLast().attemptedAt(), healthy ? 0 : outcomes.length(), healthy ? 1 : 0, endpointHealthSignals);
+    }
+
+    private static void assertSuccessfulReplay(LiveReplayApplication application, GenerationRun generationRun, KafkaConsumer<String, Object> sourceConsumer, DeadLetterOccurrence deadLetterOccurrence) throws Exception {
+        DeliveryKey deliveryKey = generationRun.deliveryKey();
+        String eventId = deliveryKey.eventId().toString();
+        int previousAttempts = GENERATIONS * generationRun.maximumAttempts();
+        Map<TopicPartition, Long> retryOffsets = KafkaTestRecords.retryEndOffsets(generationRun.adminClient());
+        Map<TopicPartition, Long> deadLetterOffsets = KafkaTestRecords.endOffsets(generationRun.adminClient(), DEAD_LETTER_TOPIC);
+        Assertions.assertThat(application.post(deadLetterOccurrence.occurrenceId()).getStatus()).isEqualTo(202);
+        application.get(ReplayRelayService.class).relayPending();
+
+        ConsumerRecord<String, Object> replay = KafkaTestRecords.awaitRecord(sourceConsumer, eventId);
+        WebhookEvent replayEvent = (WebhookEvent) replay.value();
+        Assertions.assertThat(replayEvent.getReplayCount()).isEqualTo(GENERATIONS);
+        Assertions.assertThat(replayEvent.getDeliveryAttemptCount()).isEqualTo(previousAttempts);
+        ConsumerRecord<String, Object> audit = KafkaTestRecords.awaitRecord(generationRun.auditConsumer(), eventId);
+        DeliveryAttempt deliveryAttempt = (DeliveryAttempt) audit.value();
+        Assertions.assertThat(deliveryAttempt.getReplayCount()).isEqualTo(GENERATIONS);
+        Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(previousAttempts + 1);
+        Assertions.assertThat(deliveryAttempt.getOutcome()).isEqualTo(DeliveryOutcome.SUCCEEDED);
+        Assertions.assertThat(deliveryAttempt.getHttpStatus()).isEqualTo(204);
+        Assertions.assertThat(deliveryAttempt.getDeadLettered()).isFalse();
+        awaitCommit(generationRun, audit);
+        awaitCommit(generationRun, replay);
+        Assertions.assertThat(application.rows().attempts(deliveryKey, "replay_count, attempt_number, outcome, http_status, dead_lettered"))
+                .hasSize(previousAttempts + 1)
+                .last()
+                .isEqualTo(Map.of("replay_count", GENERATIONS, "attempt_number", previousAttempts + 1, "outcome", "SUCCEEDED", "http_status", 204, "dead_lettered", false));
+        Assertions.assertThat(KafkaTestRecords.retryEndOffsets(generationRun.adminClient())).isEqualTo(retryOffsets);
+        Assertions.assertThat(KafkaTestRecords.endOffsets(generationRun.adminClient(), DEAD_LETTER_TOPIC)).isEqualTo(deadLetterOffsets);
+        Assertions.assertThat(generationRun.deadLetterOccurrenceRepository().findByDeliveryKeyAndReplayCount(deliveryKey, GENERATIONS)).isEmpty();
     }
 
     private static DeadLetterOccurrence exhaustGeneration(GenerationRun generationRun, int replayCount, ConsumerRecord<String, Object> generationStart) throws Exception {
@@ -271,7 +350,7 @@ class ReplayGenerationsIntegrationTests {
         throw new AssertionError("Replay generation record was not committed on " + topicPartition + " at " + consumerRecord.offset());
     }
 
-    private static HttpServer createReceiver(BlockingQueue<ReceivedRequest> receivedRequests) throws Exception {
+    private static HttpServer createReceiver(BlockingQueue<ReceivedRequest> receivedRequests, AtomicInteger responseStatus) throws Exception {
         HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         httpServer.createContext(
                 "/", httpExchange -> {
@@ -282,7 +361,7 @@ class ReplayGenerationsIntegrationTests {
                                 httpExchange.getRequestHeaders().getFirst("webhook-signature"),
                                 httpExchange.getRequestBody().readAllBytes()
                         ));
-                        httpExchange.sendResponseHeaders(503, -1);
+                        httpExchange.sendResponseHeaders(responseStatus.get(), -1);
                     }
                 }
         );

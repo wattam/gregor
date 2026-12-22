@@ -12,10 +12,16 @@ import gregor.avro.DeliveryAttempt;
 import gregor.avro.DeliveryAttemptFixtures;
 import gregor.avro.DeliveryFailureDetails;
 import gregor.avro.DeliveryFailureType;
+import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.entity.EndpointHealth;
+import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointHealthSignal;
+import gregor.entity.EndpointHealthState;
 import gregor.repository.DeadLetterOccurrenceRepository;
+import gregor.repository.EndpointHealthRepository;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
@@ -39,6 +45,7 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.header.Headers;
@@ -80,6 +87,8 @@ import java.util.function.Consumer;
 
 class DeadLetterConsumerIntegrationTests {
 
+    private static final EndpointHealthKey ENDPOINT_HEALTH_KEY = new EndpointHealthKey(CassandraTestRows.TENANT_ID, CassandraTestRows.ENDPOINT_ID);
+    private static final String HEALTH_FAILURE_MESSAGE = "Endpoint health persistence not confirmed";
     private static final String PAYLOAD_MARKER = "private-payload-marker";
     private static final String SCHEMA_MARKER = "private-raw-schema-marker";
     private static final String SIGNING_MARKER = "whsec_private_header_marker";
@@ -381,6 +390,132 @@ class DeadLetterConsumerIntegrationTests {
             Assertions.assertThat(input.committed(partition(rejected))).isEqualTo(-1L);
             assertMissing(applicationContext, StreamKind.ATTEMPT, eventId, followerId);
         }
+    }
+
+    @Test
+    void holdsTheOffsetAndLaterRecordsUntilTheHealthUpdateIsConfirmed() throws Exception {
+        AtomicBoolean failHealthWrites = new AtomicBoolean(true);
+        try (
+                ReplayTestStore replayTestStore = new ReplayTestStore();
+                Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME);
+                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failHealthWrites(bean, failHealthWrites), replayTestStore.option())
+        ) {
+            UUID pendingId = UUID.randomUUID();
+            UUID followerId = UUID.randomUUID();
+            RecordMetadata pending = input.send(pendingId, 0);
+            RecordMetadata follower = input.send(followerId, 0);
+            input.start(applicationContext);
+
+            assertFailure(input.next(), pending, HEALTH_FAILURE_MESSAGE);
+            assertFailure(input.next(), pending, HEALTH_FAILURE_MESSAGE);
+            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+            Assertions.assertThat(input.committed(partition(pending))).isEqualTo(-1L);
+            Assertions.assertThat(cassandraTestRows.attemptCount(pendingId.toString())).isEqualTo(1);
+            Assertions.assertThat(cassandraTestRows.healthRows(ENDPOINT_HEALTH_KEY)).isEmpty();
+            assertMissing(applicationContext, StreamKind.ATTEMPT, followerId);
+
+            failHealthWrites.set(false);
+            Instant deadline = Instant.now().plusSeconds(20);
+            Observation observation = input.next();
+            while (Objects.nonNull(observation.failure()) && Instant.now().isBefore(deadline)) {
+                assertFailure(observation, pending, HEALTH_FAILURE_MESSAGE);
+                observation = input.next();
+            }
+            Assertions.assertThat(observation.failure()).as("health update confirmed before the recovery deadline").isNull();
+            assertSuccess(observation, pending);
+            assertSuccess(input.next(), follower);
+            input.awaitCommit(follower);
+            EndpointHealth endpointHealth = applicationContext.getBean(EndpointHealthRepository.class).findByKey(ENDPOINT_HEALTH_KEY).orElseThrow();
+            Assertions.assertThat(endpointHealth.revision()).isEqualTo(2L);
+            Assertions.assertThat(endpointHealth.signals()).extracting(EndpointHealthSignal::eventId).containsExactlyInAnyOrder(pendingId, followerId);
+        }
+    }
+
+    private static Object failHealthWrites(Object bean, AtomicBoolean failHealthWrites) {
+        if (!(bean instanceof CqlSession cqlSession)) {
+            return bean;
+        }
+        CqlSession faultingSession = Mockito.spy(cqlSession);
+        Mockito.doAnswer(invocation -> {
+            if (failHealthWrites.get()) {
+                throw new DriverTimeoutException("private Cassandra detail " + PAYLOAD_MARKER);
+            }
+            return invocation.callRealMethod();
+        }).when(faultingSession).execute(Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && CassandraTestRows.isHealthWrite(statement)), Mockito.any());
+        return faultingSession;
+    }
+
+    @Test
+    void continuesHealthAfterRestartAndRebuildsAnUnreadableRecordThatBlocksItsPartition() throws Exception {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME)) {
+            List<UUID> eventIds = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+            Instant attemptedAt = Instant.parse("2026-01-01T12:00:00.123Z");
+            RecordMetadata first = input.sendAttempt(0, healthAttempt(eventIds.get(0), attemptedAt, DeliveryOutcome.RETRYABLE_FAILURE));
+            RecordMetadata second = input.sendAttempt(0, healthAttempt(eventIds.get(1), attemptedAt.plusSeconds(60), DeliveryOutcome.SUCCEEDED));
+            try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
+                input.start(applicationContext);
+                assertSuccess(input.next(), first);
+                assertSuccess(input.next(), second);
+                input.awaitCommit(second);
+            }
+
+            RecordMetadata third = input.sendAttempt(0, healthAttempt(eventIds.get(2), attemptedAt.plusSeconds(120), DeliveryOutcome.PERMANENT_FAILURE));
+            RecordMetadata blocked;
+            List<List<Map<String, Object>>> auditRows;
+            try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
+                input.start(applicationContext);
+                assertSuccess(input.next(), third);
+                input.awaitCommit(third);
+                assertProjectedHealth(applicationContext, eventIds);
+                CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+                auditRows = eventIds.stream().map(eventId -> cassandraTestRows.attempts(eventId.toString(), "*")).toList();
+
+                cassandraTestRows.mutateHealth(ENDPOINT_HEALTH_KEY, "state = 'UNKNOWN'");
+                Map<String, Object> unreadableRow = cassandraTestRows.healthRow(ENDPOINT_HEALTH_KEY);
+                blocked = input.sendAttempt(0, healthAttempt(eventIds.get(2), attemptedAt.plusSeconds(180), DeliveryOutcome.SUCCEEDED));
+                assertFailure(input.next(), blocked, HEALTH_FAILURE_MESSAGE);
+                assertFailure(input.next(), blocked, HEALTH_FAILURE_MESSAGE);
+                Assertions.assertThat(input.committed(partition(blocked))).isEqualTo(blocked.offset());
+                Assertions.assertThat(cassandraTestRows.healthRow(ENDPOINT_HEALTH_KEY)).isEqualTo(unreadableRow);
+            }
+
+            input.awaitEmptyGroup();
+            input.observations.clear();
+            replayTestStore.truncate("endpoint_health");
+            input.seed(partition(first), first.offset());
+            try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
+                Assertions.assertThat(LiveTestApplication.rows(applicationContext).healthRows(ENDPOINT_HEALTH_KEY)).isEmpty();
+                input.start(applicationContext);
+                for (RecordMetadata recordMetadata : List.of(first, second, third, blocked)) {
+                    assertSuccess(input.next(), recordMetadata);
+                }
+                input.awaitCommit(blocked);
+                assertProjectedHealth(applicationContext, eventIds);
+                CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+                Assertions.assertThat(eventIds.stream().map(eventId -> cassandraTestRows.attempts(eventId.toString(), "*")).toList()).isEqualTo(auditRows);
+            }
+        }
+    }
+
+    private static ConfigurableApplicationContext startWithStore(ReplayTestStore replayTestStore) {
+        return LiveTestApplication.start("30d", Clock.systemUTC(), bean -> bean, replayTestStore.option());
+    }
+
+    private static DeliveryAttempt healthAttempt(UUID eventId, Instant attemptedAt, DeliveryOutcome deliveryOutcome) {
+        return DeliveryAttempt.newBuilder(DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, null)).setAttemptedAt(attemptedAt).setOutcome(deliveryOutcome).build();
+    }
+
+    private static void assertProjectedHealth(ConfigurableApplicationContext applicationContext, List<UUID> eventIds) {
+        EndpointHealth endpointHealth = applicationContext.getBean(EndpointHealthRepository.class).findByKey(ENDPOINT_HEALTH_KEY).orElseThrow();
+        Assertions.assertThat(endpointHealth.revision()).isEqualTo(3L);
+        Assertions.assertThat(endpointHealth.state()).isEqualTo(EndpointHealthState.DEGRADED);
+        Assertions.assertThat(endpointHealth.consecutiveFailures()).isEqualTo(1);
+        Assertions.assertThat(endpointHealth.consecutiveSuccesses()).isZero();
+        Assertions.assertThat(endpointHealth.signals()).containsExactly(
+                new EndpointHealthSignal(eventIds.get(0), 1, 1, Instant.parse("2026-01-01T12:00:00.123Z"), gregor.dto.DeliveryOutcome.RETRYABLE_FAILURE, null, null),
+                new EndpointHealthSignal(eventIds.get(1), 1, 1, Instant.parse("2026-01-01T12:01:00.123Z"), gregor.dto.DeliveryOutcome.SUCCEEDED, null, null),
+                new EndpointHealthSignal(eventIds.get(2), 1, 1, Instant.parse("2026-01-01T12:02:00.123Z"), gregor.dto.DeliveryOutcome.PERMANENT_FAILURE, null, null)
+        );
     }
 
     @ParameterizedTest
@@ -920,6 +1055,18 @@ class DeadLetterConsumerIntegrationTests {
 
         void seed(TopicPartition topicPartition, long offset) throws Exception {
             this.adminClient.alterConsumerGroupOffsets(this.topic, Map.of(topicPartition, new OffsetAndMetadata(offset))).all().get(10, TimeUnit.SECONDS);
+        }
+
+        void awaitEmptyGroup() throws Exception {
+            Instant deadline = Instant.now().plusSeconds(60);
+            while (Instant.now().isBefore(deadline)) {
+                GroupState groupState = this.adminClient.describeConsumerGroups(List.of(this.topic)).all().get(5, TimeUnit.SECONDS).get(this.topic).groupState();
+                if (Objects.equals(groupState, GroupState.EMPTY)) {
+                    return;
+                }
+                Thread.sleep(50);
+            }
+            throw new AssertionError("Consumer group did not become empty: " + this.topic);
         }
 
         void trimBefore(RecordMetadata recordMetadata) throws Exception {

@@ -15,15 +15,20 @@ import gregor.dto.StoredWebhookEnvelope;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.entity.DeliveryAttempt;
 import gregor.entity.DeliveryAttemptKey;
+import gregor.entity.EndpointHealth;
+import gregor.entity.EndpointHealthFixtures;
+import gregor.entity.EndpointHealthState;
 import gregor.repository.CassandraStore;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.repository.DeliveryAttemptRepository;
+import gregor.repository.EndpointHealthRepository;
 import gregor.repository.ReplayCommandRepository;
 import gregor.service.DeadLetterRetention;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.cassandra.autoconfigure.CassandraAutoConfiguration;
 import org.springframework.boot.cassandra.autoconfigure.health.CassandraHealthContributorAutoConfiguration;
@@ -67,6 +72,26 @@ class CassandraConfigurationTests {
                 Thread.interrupted();
             }
         });
+    }
+
+    @Test
+    void restoresInterruptionAndReportsHealthStorageFailuresWithoutDriverDetails() {
+        ObjectProvider<CassandraStore> cassandraStores = Mockito.mock();
+        IllegalStateException exception = new IllegalStateException("private driver detail", new InterruptedException());
+        exception.addSuppressed(new IllegalStateException("private bound value"));
+        Mockito.when(cassandraStores.getObject()).thenThrow(exception);
+        EndpointHealthRepository endpointHealthRepository = new EndpointHealthRepository(cassandraStores);
+        EndpointHealth endpointHealth = EndpointHealthFixtures.health(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, 2L, EndpointHealthState.HEALTHY, EndpointHealthFixtures.FIRST_ATTEMPTED_AT, 0, 1, EndpointHealthFixtures.signals("S"));
+        try {
+            assertSafeFailure(() -> endpointHealthRepository.findByKey(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY), "Endpoint health persistence not confirmed");
+            Assertions.assertThat(Thread.interrupted()).isTrue();
+            Assertions.assertThat(endpointHealthRepository.insertIfAbsent(endpointHealth)).isFalse();
+            Assertions.assertThat(Thread.interrupted()).isTrue();
+            Assertions.assertThat(endpointHealthRepository.replace(endpointHealth, 1L)).isFalse();
+            Assertions.assertThat(Thread.interrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

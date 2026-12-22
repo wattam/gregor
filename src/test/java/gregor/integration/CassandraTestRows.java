@@ -11,9 +11,11 @@ import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.dto.DeliveryKey;
+import gregor.entity.EndpointHealthKey;
 import gregor.repository.CassandraStore;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Strings;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.Instant;
@@ -113,6 +115,24 @@ final class CassandraTestRows {
         );
     }
 
+    Map<String, Object> healthRow(EndpointHealthKey endpointHealthKey) {
+        return this.healthRows(endpointHealthKey).getFirst();
+    }
+
+    List<Map<String, Object>> healthRows(EndpointHealthKey endpointHealthKey) {
+        String cql = "SELECT revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_health")
+                + " WHERE tenant_id = ? AND endpoint_id = ?";
+        return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
+    }
+
+    void mutateHealth(EndpointHealthKey endpointHealthKey, String assignment) {
+        // A conditional update is ordered after the conditional write that it corrupts.
+        Row row = this.query("UPDATE " + this.table("endpoint_health") + " SET " + assignment + " WHERE tenant_id = ? AND endpoint_id = ? IF EXISTS", endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).getFirst();
+        if (!row.getBoolean("[applied]")) {
+            throw new AssertionError("Health fixture was not changed: " + assignment);
+        }
+    }
+
     List<Row> query(String cql, Object... values) {
         this.cassandraStores.getObject();
         return this.cqlSession.execute(SimpleStatement.newInstance(cql, values).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)).all();
@@ -132,6 +152,24 @@ final class CassandraTestRows {
 
     static boolean isSelect(Statement<?> statement) {
         return Strings.CI.startsWith(cql(statement), "SELECT");
+    }
+
+    static boolean isHealthSelect(Statement<?> statement) {
+        return isSelect(statement) && Strings.CS.contains(cql(statement), ".endpoint_health");
+    }
+
+    static boolean isHealthWrite(Statement<?> statement) {
+        return Strings.CI.startsWithAny(cql(statement), "INSERT", "UPDATE") && Strings.CS.contains(cql(statement), ".endpoint_health");
+    }
+
+    static List<Statement<?>> observedStatements(CqlSession cqlSession) {
+        return Mockito
+                .mockingDetails(cqlSession)
+                .getInvocations()
+                .stream()
+                .filter(invocation -> Objects.equals(invocation.getMethod().getName(), "execute") && invocation.getArguments().length == 2 && invocation.getArgument(0) instanceof Statement<?>)
+                .<Statement<?>>map(invocation -> invocation.getArgument(0))
+                .toList();
     }
 
     private static Map<String, Object> columns(Row row) {

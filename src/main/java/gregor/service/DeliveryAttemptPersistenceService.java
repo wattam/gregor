@@ -24,6 +24,7 @@ public class DeliveryAttemptPersistenceService {
     private static final Pattern SIMPLE_CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
 
     private final DeliveryAttemptRepository deliveryAttemptRepository;
+    private final EndpointHealthService endpointHealthService;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
         DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(
@@ -33,7 +34,7 @@ public class DeliveryAttemptPersistenceService {
                 deliveryAttempt.getReplayCount(),
                 deliveryAttempt.getAttemptNumber()
         );
-        this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(
+        gregor.entity.DeliveryAttempt storedDeliveryAttempt = this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(
                 deliveryAttemptKey,
                 parseId(deliveryAttempt.getAttemptId()),
                 deliveryAttempt.getEventType(),
@@ -46,6 +47,7 @@ public class DeliveryAttemptPersistenceService {
                 deliveryAttempt.getGenerationStartAttemptCount(),
                 deliveryAttempt.getDeadLettered()
         ));
+        this.endpointHealthService.project(storedDeliveryAttempt);
     }
 
     private static UUID parseId(String id) {

@@ -6,13 +6,16 @@ import gregor.avro.DeliveryFailureDetails;
 import gregor.avro.DeliveryFailureType;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttemptKey;
+import gregor.entity.EndpointHealthFixtures;
 import gregor.repository.DeliveryAttemptRepository;
 import org.assertj.core.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.time.Instant;
@@ -26,12 +29,14 @@ class DeliveryAttemptPersistenceServiceTests {
     private static final UUID EVENT_ID = UUID.fromString("00000000-0000-0000-0000-000000000010");
 
     private final DeliveryAttemptRepository deliveryAttemptRepository = Mockito.mock(DeliveryAttemptRepository.class);
-    private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = new DeliveryAttemptPersistenceService(this.deliveryAttemptRepository);
+    private final EndpointHealthService endpointHealthService = Mockito.mock(EndpointHealthService.class);
+    private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = new DeliveryAttemptPersistenceService(this.deliveryAttemptRepository, this.endpointHealthService);
 
     @ParameterizedTest
     @MethodSource("validDetails")
     void mapsTypedAuditFieldsIncludingNullStatus(DeliveryFailureDetails deliveryFailureDetails, Map<String, String> expectedDetails) {
         DeliveryAttempt deliveryAttempt = DeliveryAttempt.newBuilder(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails)).setRetryCount(0).build();
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenAnswer(invocation -> invocation.getArgument(0));
         this.deliveryAttemptPersistenceService.persist(deliveryAttempt);
 
         ArgumentCaptor<gregor.entity.DeliveryAttempt> deliveryAttemptCaptor = ArgumentCaptor.forClass(gregor.entity.DeliveryAttempt.class);
@@ -60,7 +65,7 @@ class DeliveryAttemptPersistenceServiceTests {
         deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField(fieldName).pos(), "1-2-3-4-5");
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt IDs must be UUIDs").withNoCause();
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService);
     }
 
     @ParameterizedTest
@@ -69,7 +74,7 @@ class DeliveryAttemptPersistenceServiceTests {
         DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails);
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt details are invalid").withNoCause();
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService);
     }
 
     private static Stream<DeliveryFailureDetails> invalidDetails() {
@@ -82,6 +87,42 @@ class DeliveryAttemptPersistenceServiceTests {
                 new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException"),
                 new DeliveryFailureDetails()
         );
+    }
+
+    @Test
+    void projectsTheStoredRowInsteadOfTheReceivedCandidate() {
+        gregor.entity.DeliveryAttempt storedDeliveryAttempt = storedAttempt();
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(storedDeliveryAttempt);
+
+        this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null));
+
+        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.endpointHealthService);
+        inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any());
+        inOrder.verify(this.endpointHealthService).project(Mockito.same(storedDeliveryAttempt));
+        inOrder.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void doesNotProjectAnUnconfirmedAudit() {
+        IllegalStateException exception = new IllegalStateException("Delivery attempt persistence not confirmed");
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenThrow(exception);
+
+        Assertions.assertThatThrownBy(() -> this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null))).isSameAs(exception);
+        Mockito.verifyNoInteractions(this.endpointHealthService);
+    }
+
+    @Test
+    void propagatesAnUnconfirmedHealthUpdate() {
+        IllegalStateException exception = new IllegalStateException("Endpoint health persistence not confirmed");
+        gregor.entity.DeliveryAttempt storedDeliveryAttempt = storedAttempt();
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(storedDeliveryAttempt);
+        Mockito.doThrow(exception).when(this.endpointHealthService).project(storedDeliveryAttempt);
+
+        Assertions.assertThatThrownBy(() -> this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null))).isSameAs(exception);
+    }
+
+    private static gregor.entity.DeliveryAttempt storedAttempt() {
+        return EndpointHealthFixtures.storedAttempt(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, EndpointHealthFixtures.signals("S").getFirst(), Map.of());
     }
 
     private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt, Map<String, String> expectedDetails) {

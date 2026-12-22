@@ -7,8 +7,10 @@ import gregor.avro.DeliveryFailureDetails;
 import gregor.avro.DeliveryFailureType;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.config.OfflineKafkaTest;
+import gregor.entity.EndpointHealthFixtures;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import gregor.repository.DeliveryAttemptRepository;
+import gregor.service.EndpointHealthService;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
@@ -53,14 +55,18 @@ class DeliveryAttemptPersistenceRouteTests {
     private ConfluentAvroValueReader confluentAvroValueReader;
     @MockitoBean
     private DeliveryAttemptRepository deliveryAttemptRepository;
+    @MockitoBean
+    private EndpointHealthService endpointHealthService;
 
     private final KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+    private final gregor.entity.DeliveryAttempt storedDeliveryAttempt = EndpointHealthFixtures.storedAttempt(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, EndpointHealthFixtures.signals("S").getFirst(), Map.of());
     private final byte[] valueBytes = {0, 0, 0, 0, 23, 1};
     private Consumer<Exchange> beforeCommit = _ -> {
     };
 
     @BeforeEach
     void startOnlyThePersistenceRoute() throws Exception {
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(this.storedDeliveryAttempt);
         AdviceWith.adviceWith(
                 this.camelContext,
                 ROUTE_ID,
@@ -75,15 +81,16 @@ class DeliveryAttemptPersistenceRouteTests {
     }
 
     @Test
-    void decodesAndPersistsBeforeCommitting() {
+    void decodesPersistsAndProjectsBeforeCommitting() {
         DeliveryAttempt deliveryAttempt = attempt(null);
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
 
         this.send();
 
-        InOrder inOrder = Mockito.inOrder(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.kafkaManualCommit);
+        InOrder inOrder = Mockito.inOrder(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
         inOrder.verify(this.confluentAvroValueReader).readDeliveryAttempt(this.valueBytes);
         inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
+        inOrder.verify(this.endpointHealthService).project(this.storedDeliveryAttempt);
         inOrder.verify(this.kafkaManualCommit).commit();
     }
 
@@ -95,7 +102,7 @@ class DeliveryAttemptPersistenceRouteTests {
         Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, headers))
                 .hasRootCauseInstanceOf(IllegalStateException.class)
                 .hasRootCauseMessage("Delivery attempt Kafka manual commit is missing");
-        Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.kafkaManualCommit);
+        Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
     }
 
     @Test
@@ -104,7 +111,7 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenThrow(exception);
 
         Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
     }
 
     @Test
@@ -113,7 +120,7 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(attempt(deliveryFailureDetails));
 
         Assertions.assertThatThrownBy(this::send).hasRootCauseInstanceOf(IllegalArgumentException.class).hasRootCauseMessage("Delivery attempt details are invalid");
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
     }
 
     @Test
@@ -124,6 +131,18 @@ class DeliveryAttemptPersistenceRouteTests {
         Mockito.doThrow(exception).when(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
 
         Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
+        Mockito.verifyNoInteractions(this.endpointHealthService, this.kafkaManualCommit);
+    }
+
+    @Test
+    void doesNotCommitAnUnconfirmedHealthUpdate() {
+        DeliveryAttempt deliveryAttempt = attempt(null);
+        IllegalStateException exception = new IllegalStateException("Endpoint health persistence not confirmed");
+        Mockito.when(this.confluentAvroValueReader.readDeliveryAttempt(this.valueBytes)).thenReturn(deliveryAttempt);
+        Mockito.doThrow(exception).when(this.endpointHealthService).project(this.storedDeliveryAttempt);
+
+        Assertions.assertThatThrownBy(this::send).hasRootCause(exception);
+        Mockito.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
         Mockito.verifyNoInteractions(this.kafkaManualCommit);
     }
 
@@ -168,10 +187,11 @@ class DeliveryAttemptPersistenceRouteTests {
 
         Assertions.assertThat(interrupted).isEqualTo(expectedInterrupt);
         Assertions.assertThat(failure).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Kafka persistence offset commit failed").hasNoCause();
-        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.kafkaManualCommit);
+        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
         inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any(gregor.entity.DeliveryAttempt.class));
+        inOrder.verify(this.endpointHealthService).project(this.storedDeliveryAttempt);
         inOrder.verify(this.kafkaManualCommit).commit();
-        Mockito.verifyNoMoreInteractions(this.deliveryAttemptRepository, this.kafkaManualCommit);
+        Mockito.verifyNoMoreInteractions(this.deliveryAttemptRepository, this.endpointHealthService, this.kafkaManualCommit);
     }
 
     private static DeliveryAttempt attempt(DeliveryFailureDetails deliveryFailureDetails) {

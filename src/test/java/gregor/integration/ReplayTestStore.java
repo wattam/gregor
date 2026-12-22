@@ -2,6 +2,7 @@ package gregor.integration;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.component.DeadLetterOccurrenceIds;
@@ -48,6 +49,12 @@ final class ReplayTestStore implements AutoCloseable {
             if (!(executionException.getCause() instanceof TopicExistsException)) {
                 throw executionException;
             }
+        }
+    }
+
+    void truncate(String table) {
+        try (CqlSession cqlSession = LiveTestApplication.directSession()) {
+            cqlSession.execute(SimpleStatement.newInstance("TRUNCATE " + this.keyspace + "." + table).setTimeout(Duration.ofSeconds(30)));
         }
     }
 

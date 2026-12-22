@@ -21,7 +21,7 @@ public class DeliveryAttemptRepository {
 
     private final CassandraTemplate cassandraTemplate;
 
-    public void insertIfAbsent(DeliveryAttempt deliveryAttempt) {
+    public DeliveryAttempt insertIfAbsent(DeliveryAttempt deliveryAttempt) {
         Assert.notNull(deliveryAttempt, "Entity must not be null");
         if (!isComplete(deliveryAttempt)) {
             throw new IllegalArgumentException("Invalid delivery attempt candidate");
@@ -31,7 +31,7 @@ public class DeliveryAttemptRepository {
             UUID expectedAttemptId = expectedAttemptId(entityWriteResult, deliveryAttempt.attemptId());
             DeliveryAttempt storedAttempt = this.cassandraTemplate.selectOneById(deliveryAttempt.deliveryAttemptKey(), DeliveryAttempt.class);
             if (Objects.nonNull(storedAttempt) && isComplete(storedAttempt) && Objects.equals(expectedAttemptId, storedAttempt.attemptId())) {
-                return;
+                return storedAttempt;
             }
         } catch (RuntimeException exception) {
             throw notConfirmed();

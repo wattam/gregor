@@ -6,7 +6,7 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Statement;
 
-public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements) {
+public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements, EndpointHealthStatements endpointHealthStatements) {
 
     ResultSet execute(Statement<?> statement) {
         // Spring manages the shared session's lifecycle.
@@ -43,7 +43,8 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
                         ) IF NOT EXISTS USING TTL :ttl_seconds
                         """.formatted(occurrences)
                 ),
-                ReplayCommandStatements.prepare(cqlSession, occurrences)
+                ReplayCommandStatements.prepare(cqlSession, occurrences),
+                EndpointHealthStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_health")
         );
     }
 
@@ -67,6 +68,24 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
                     PRIMARY KEY ((tenant_id, event_id, endpoint_id), replay_count, attempt_number)
                 )
                 """.formatted(attempts)
+        );
+        cqlSession.execute(
+                """
+                CREATE TYPE IF NOT EXISTS %s.endpoint_health_signal (
+                    event_id uuid, replay_count int, attempt_number int, attempted_at timestamp,
+                    outcome text, http_status int, failure_type text
+                )
+                """.formatted(qualifiedKeyspace)
+        );
+        cqlSession.execute(
+                """
+                CREATE TABLE IF NOT EXISTS %s.endpoint_health (
+                    tenant_id uuid, endpoint_id uuid, revision bigint, state text, transitioned_at timestamp,
+                    newest_attempted_at timestamp, consecutive_failures int, consecutive_successes int,
+                    signals frozen<list<frozen<endpoint_health_signal>>>,
+                    PRIMARY KEY ((tenant_id, endpoint_id))
+                )
+                """.formatted(qualifiedKeyspace)
         );
         cqlSession.execute(
                 """

@@ -1,6 +1,6 @@
 # Gregor
 
-Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, dead-letter occurrences, and replay commands.
+Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, dead-letter occurrences, and replay commands.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ docker compose up -d --wait
 bash ./gradlew bootRun
 ```
 
-Gregor creates the Cassandra keyspace, tables, and replay index on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
+Gregor creates the Cassandra keyspace, tables, health signal type, and replay index on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
 
 | Environment variable | Default |
 |---|---|
@@ -141,7 +141,7 @@ For source and retry records, publication and commit order depend on the HTTP re
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
 
-Two separate consumers persist attempts and dead-letter occurrences in Cassandra. Delivery offset commits do not wait for either database write.
+Two separate consumers write to Cassandra. One persists attempts and updates endpoint health. The other persists dead-letter occurrences. Delivery offset commits do not wait for these writes.
 
 A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same tenant, event, endpoint, and replay generation.
 
@@ -174,6 +174,63 @@ WHERE tenant_id = 00000000-0000-0000-0000-000000000001
 
 Each Avro delivery attempt carries nullable typed failure details. Cassandra stores them as a frozen map of text values in `details`. Success has null details and an empty map. HTTP failures store only `{"type":"HTTP_FAILURE"}`. Transport failures have a null status. Their maps contain the failure type, a fixed message derived locally from the type, and an optional simple exception class name. Gregor omits names longer than 128 characters and retains the failure type. Status and outcome have separate columns. Gregor stores neither the request payload nor the receiver body in the audit. Attempt rows have no TTL.
 
+## Endpoint health projection
+
+Gregor keeps one health record for each tenant and endpoint in the Cassandra table `endpoint_health`. The table is the only authority for health. The `persist-delivery-attempt` consumer owns it. No delivery decision, API, metric, or log reads or exposes health. An endpoint without a record has unknown health.
+
+Each stored attempt row is one signal, identified by event ID, replay count, and attempt number. The signal comes from the stored first write, so a duplicate record with a different result does not change health. `SUCCEEDED` is a success. `RETRYABLE_FAILURE` and `PERMANENT_FAILURE` are failures.
+
+Signals are ordered by `attemptedAt`, event ID text, replay count, and attempt number. Arrival order does not matter. The window covers the 24 hours up to and including the newest `attemptedAt`, not the wall clock. It keeps at most the newest 100 signals. The consecutive counters count only retained signals, so they stop at 100.
+
+| Order | State | First matching rule |
+|---:|---|---|
+| 1 | `UNHEALTHY` | At least 5 consecutive failures |
+| 2 | `HEALTHY` | No retained failure, or at least 3 consecutive successes |
+| 3 | `DEGRADED` | Any other case |
+
+State does not change with time alone. Use `newest_attempted_at` to judge how old a record is. `transitioned_at` is the newest retained `attemptedAt` when the state was first stored or last changed. It depends on arrival order and can differ after out-of-order arrival or a rebuild.
+
+Recent failures are the newest 10 failures among the retained signals. They stay visible after recovery until their signals are dropped. Each contains the event ID, replay count, attempt number, `attemptedAt`, outcome, and optional HTTP status and failure type. The health table stores no payload, receiver body, signing data, receiver URL, event type, exception class, or message text. Records have no TTL.
+
+`attemptedAt` comes from the Gregor worker clock. A future-dated attempt can push valid signals out of the window. Keep clocks synchronized within one second.
+
+The consumer confirms the attempt row, then the health update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. Webhook delivery does not wait.
+
+A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild the table to recover.
+
+Inspect one record:
+
+```bash
+docker compose exec -T cassandra cqlsh -e 'SELECT * FROM gregor.endpoint_health
+WHERE tenant_id = 00000000-0000-0000-0000-000000000001
+  AND endpoint_id = 00000000-0000-0000-0000-000000000002;'
+```
+
+### Rebuild endpoint health
+
+A rebuild deletes the health of every endpoint and recreates it from the attempts still in the `persist-delivery-attempt` topic. **Health that depends on attempts older than the topic retention is lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update.
+
+1. Stop Gregor.
+2. Wait until the consumer group state is `Empty`:
+
+    ```bash
+    docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --state --group persist-delivery-attempt
+    ```
+
+3. Clear only the health table. Replace `gregor` if `CASSANDRA_KEYSPACE` is set:
+
+    ```bash
+    docker compose exec -T cassandra cqlsh -e 'TRUNCATE gregor.endpoint_health;'
+    ```
+
+4. Reset the group to the earliest offsets:
+
+    ```bash
+    docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --group persist-delivery-attempt --topic persist-delivery-attempt --reset-offsets --to-earliest --execute
+    ```
+
+5. Start Gregor.
+
 ## Kafka and schema registry
 
 The bundled Kafka budget is 1,049,600 bytes, including the endpoint key and Confluent and Kafka framing. Gregor rejects a producer request limit below this budget at startup. `CAMEL_COMPONENT_KAFKA_MAX_REQUEST_SIZE` can raise the producer limit but does not raise the replay budget. Keep broker `message.max.bytes` and any webhook topic `max.message.bytes` override at or above the bundled budget. The producer defaults to `acks=all`. Gregor rejects an effective `acks=0` setting, including through Kafka additional properties.
@@ -191,7 +248,7 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 | Topic | Retention at creation | Producer | Consumer group |
 |---|---|---|---|
 | `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
-| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence (`persist-delivery-attempt`) |
+| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence and endpoint health (`persist-delivery-attempt`) |
 | `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
 | `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
 | `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
@@ -207,7 +264,7 @@ The canonical occurrence stores the Kafka record's metadata timestamp at millise
 
 A replay command (kind `2`) uses the locator's address apart from the row kind. Its existence records acceptance. Admission atomically checks the exact canonical row and locator and inserts a TTL-free command without rewriting or extending those source cells. The pending payload lives independently of the source. After acknowledgement and Cassandra confirmation, the command retains metadata and publication time, but not the schema ID or datum bytes.
 
-Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
+Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. The attempt consumer also requires a confirmed endpoint health update. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
 
 On reconnect or resume, each persistence consumer retries the pending record before later records on the partition. A process restart uses broker commits or the earliest retained offset if the commit is missing or out of range. A persistently invalid record blocks its partition while retained. Gregor does not skip or quarantine failed records.
 
@@ -244,7 +301,7 @@ bash ./gradlew clean test
 Run the focused offline checks without Kafka, Registry, or Cassandra. Offline fixtures pin the broker addresses and disable route auto-start and Kafka topic creation:
 
 ```bash
-bash ./gradlew test --tests 'gregor.avro.*' --tests 'gregor.component.*' --tests 'gregor.config.*' --tests 'gregor.controller.*' --tests 'gregor.route.*' --tests 'gregor.service.*'
+bash ./gradlew test --tests 'gregor.avro.*' --tests 'gregor.component.*' --tests 'gregor.config.*' --tests 'gregor.controller.*' --tests 'gregor.entity.*' --tests 'gregor.route.*' --tests 'gregor.service.*'
 ```
 
 Run just the integration checks after the same destructive reset. Live fixtures use the same `KAFKA_BOOTSTRAP_SERVERS` (or `KAFKA_PORT` fallback) for Gregor and test clients:

@@ -105,7 +105,7 @@ class CassandraRepositoryIntegrationTests {
                 Assertions.assertThat(deadLetterOccurrenceRepository.findById(occurrenceId)).isEmpty();
 
                 Assertions.assertThat(applicationContext.getBean(CqlSession.class).getKeyspace()).isEmpty();
-                Assertions.assertThat(tablesIn(cqlSession, keyspace)).containsExactlyInAnyOrder("delivery_attempt", "dead_letter_occurrence");
+                Assertions.assertThat(tablesIn(cqlSession, keyspace)).containsExactlyInAnyOrder("delivery_attempt", "dead_letter_occurrence", "endpoint_health");
                 CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
                 Row keyspaceRow = cassandraTestRows.query("SELECT durable_writes, replication FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).getFirst();
                 Assertions.assertThat(keyspaceRow.getBoolean("durable_writes")).isTrue();
@@ -133,6 +133,14 @@ class CassandraRepositoryIntegrationTests {
                         "key_endpoint_id:clustering:3:asc",
                         "replay_count:clustering:4:desc"
                 );
+                assertKeys(cassandraTestRows, keyspace, "endpoint_health", "tenant_id:partition_key:0:none", "endpoint_id:partition_key:1:none");
+                Assertions.assertThat(cassandraTestRows.query("SELECT column_name FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace))
+                        .extracting(row -> row.getString("column_name"))
+                        .containsExactlyInAnyOrder("tenant_id", "endpoint_id", "revision", "state", "transitioned_at", "newest_attempted_at", "consecutive_failures", "consecutive_successes", "signals");
+                Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace)).singleElement().satisfies(row -> {
+                    Assertions.assertThat(row.getString("type_name")).isEqualTo("endpoint_health_signal");
+                    Assertions.assertThat(row.getList("field_names", String.class)).containsExactly("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type");
+                });
                 cassandraTestRows.query(
                         "INSERT INTO " + cassandraTestRows.table("delivery_attempt")
                                 + " (event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered, generation_start_attempt_count)"
@@ -195,10 +203,10 @@ class CassandraRepositoryIntegrationTests {
                     true
             );
 
-            deliveryAttemptRepository.insertIfAbsent(first);
+            Assertions.assertThat(deliveryAttemptRepository.insertIfAbsent(first)).isEqualTo(expected);
             Map<String, WrittenCell> originalCells = auditCells(cassandraTestRows, eventId);
             Assertions.assertThat(originalCells.values()).allSatisfy(cell -> Assertions.assertThat(cell.ttl()).isNull());
-            deliveryAttemptRepository.insertIfAbsent(duplicate);
+            Assertions.assertThat(deliveryAttemptRepository.insertIfAbsent(duplicate)).isEqualTo(expected);
             Assertions.assertThat(cassandraTestRows.attemptCount(eventId.toString())).isEqualTo(1);
             Assertions.assertThat(auditCells(cassandraTestRows, eventId)).isEqualTo(originalCells);
             CassandraTemplate cassandraTemplate = applicationContext.getBean(CassandraTemplate.class);
@@ -220,7 +228,7 @@ class CassandraRepositoryIntegrationTests {
             Map<String, WrittenCell> originalCanonicalCells = canonicalCells(cassandraTestRows, first.deliveryKey().eventId());
             Map<String, WrittenCell> originalLocatorCells = locatorCells(cassandraTestRows, first.occurrenceId());
             CqlSession cqlSession = applicationContext.getBean(CqlSession.class);
-            BatchStatement firstBatch = observedStatements(cqlSession).stream().filter(BatchStatement.class::isInstance).map(BatchStatement.class::cast).findFirst().orElseThrow();
+            BatchStatement firstBatch = CassandraTestRows.observedStatements(cqlSession).stream().filter(BatchStatement.class::isInstance).map(BatchStatement.class::cast).findFirst().orElseThrow();
             Assertions.assertThat(firstBatch.getBatchType()).isEqualTo(DefaultBatchType.LOGGED);
             Assertions.assertThat(firstBatch).hasSize(2).allSatisfy(statement -> {
                 BoundStatement boundStatement = (BoundStatement) statement;
@@ -328,14 +336,14 @@ class CassandraRepositoryIntegrationTests {
                     eventId
             );
             CqlSession cqlSession = applicationContext.getBean(CqlSession.class);
-            long readsBefore = observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count();
+            long readsBefore = CassandraTestRows.observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count();
 
             DeliveryAttempt duplicateAttempt = audit(UUID.randomUUID(), eventId, TENANT_ID, STORED_TIME.plusSeconds(1));
             DeadLetterOccurrence duplicateOccurrence = occurrence(eventId, STORED_TIME.plusSeconds(1), DEADLINE.plusSeconds(1), false);
             assertPersistenceFailure(() -> deliveryAttemptRepository.insertIfAbsent(duplicateAttempt), "Delivery attempt");
             assertPersistenceFailure(() -> deadLetterOccurrenceRepository.insertIfAbsent(duplicateOccurrence), "Dead-letter occurrence");
 
-            Assertions.assertThat(observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count()).isEqualTo(readsBefore);
+            Assertions.assertThat(CassandraTestRows.observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count()).isEqualTo(readsBefore);
             Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "attempt_id")).singleElement().satisfies(columns -> Assertions.assertThat(columns).containsEntry("attempt_id", null));
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).singleElement().satisfies(row -> Assertions.assertThat(row.isNull("occurrence_id")).isTrue());
             Assertions.assertThat(cassandraTestRows.locatorRows(first.occurrenceId())).hasSize(1);
@@ -425,14 +433,14 @@ class CassandraRepositoryIntegrationTests {
             DeadLetterOccurrence first = occurrence(eventId, STORED_TIME, DEADLINE, false);
             repository.insertIfAbsent(first);
             DeadLetterOccurrence duplicate = occurrence(eventId, STORED_TIME.plusSeconds(1), DEADLINE, false);
-            long readsBefore = observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count();
+            long readsBefore = CassandraTestRows.observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count();
 
             corruptBucket.set(true);
             assertPersistenceFailure(() -> repository.insertIfAbsent(duplicate), "Dead-letter occurrence");
             cassandraTestRows.insertLocator(duplicate.occurrenceId(), eventId, 3, 600);
 
             assertPersistenceFailure(() -> repository.insertIfAbsent(duplicate), "Dead-letter occurrence");
-            Assertions.assertThat(observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count()).isEqualTo(readsBefore);
+            Assertions.assertThat(CassandraTestRows.observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count()).isEqualTo(readsBefore);
             Assertions.assertThat(repository.findById(first.occurrenceId())).contains(first);
         }
     }
@@ -449,7 +457,7 @@ class CassandraRepositoryIntegrationTests {
             Assertions.assertThat(deadLetterOccurrenceRepository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId))).contains(occurrence);
 
             CqlSession cqlSession = applicationContext.getBean(CqlSession.class);
-            List<Statement<?>> statements = observedStatements(cqlSession);
+            List<Statement<?>> statements = CassandraTestRows.observedStatements(cqlSession);
             List<Statement<?>> conditionalWrites = statements.stream().filter(CassandraRepositoryIntegrationTests::isConditionalWrite).toList();
             Assertions.assertThat(conditionalWrites).hasSize(2).allSatisfy(statement -> {
                 Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
@@ -491,7 +499,7 @@ class CassandraRepositoryIntegrationTests {
             deliveryAttemptRepository.insertIfAbsent(withoutHttpStatus);
             deliveryAttemptRepository.insertIfAbsent(withHttpStatus);
 
-            List<String> attemptInserts = observedStatements(applicationContext.getBean(CqlSession.class)).stream().filter(CassandraRepositoryIntegrationTests::isConditionalWrite).map(CassandraTestRows::cql).toList();
+            List<String> attemptInserts = CassandraTestRows.observedStatements(applicationContext.getBean(CqlSession.class)).stream().filter(CassandraRepositoryIntegrationTests::isConditionalWrite).map(CassandraTestRows::cql).toList();
             Assertions.assertThat(attemptInserts)
                     .hasSize(2)
                     .allSatisfy(cql -> Assertions.assertThat(cql).startsWith("INSERT INTO " + cassandraTestRows.table("delivery_attempt") + " (").endsWith(" IF NOT EXISTS").doesNotContain("USING TTL"));
@@ -517,16 +525,6 @@ class CassandraRepositoryIntegrationTests {
                 .hasMessage(subject + " persistence not confirmed")
                 .hasNoCause()
                 .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
-    }
-
-    private static List<Statement<?>> observedStatements(CqlSession cqlSession) {
-        return Mockito
-                .mockingDetails(cqlSession)
-                .getInvocations()
-                .stream()
-                .filter(invocation -> Objects.equals(invocation.getMethod().getName(), "execute") && invocation.getArguments().length == 2 && invocation.getArgument(0) instanceof Statement<?>)
-                .<Statement<?>>map(invocation -> invocation.getArgument(0))
-                .toList();
     }
 
     private static List<String> tablesIn(CqlSession cqlSession, String keyspace) {

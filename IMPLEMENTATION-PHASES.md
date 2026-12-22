@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1 and Phases 2A through 2J are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phase 3A are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -20,7 +20,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2H            | Implemented                        | Phase 2G                                                            |
 | Phase 2I            | Implemented                        | Phase 2H                                                            |
 | Phase 2J            | Implemented                        | Phase 2I                                                            |
-| Phase 3A through 3J | Planned                            | Phase 2; subphases in listed order                                  |
+| Phase 3A            | Implemented                        | Phase 2                                                             |
+| Phase 3B through 3J | Planned                            | Phase 3A; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -356,32 +357,44 @@ replay acceptance, and all Phase 2 acceptance criteria pass.
 - Replay admission writes no attempt row. Replayed attempts continue the cumulative numbering in the normal attempt stream. `ReplayDeliveryIntegrationTests.deliversAFullFreshBudgetWithCumulativeAuditsAndRejectsAnExhaustedReplayOnTheSourceTopic` covers one replay generation.
 - Duplicate dead-letter publications and replay command resends are covered by `CassandraAuditIntegrationTests.overlappingOccurrencesKeepOneWholeFirstWriteAndOnlyOneLocator` and `ReplayRelayIntegrationTests.recoversFromUnconfirmedPublicationUsingTheDurableMarker`.
 - `RestComponent.sendWebhook` reads the clock and signs on every call with `webhook-id` set to the event ID. `RestComponentTests.keepsTheWebhookIdAndSignsEachPhysicalRequestForItsOwnTimestamp` sends one envelope twice and then a later attempt, with a real `SignatureComponent` and a clock that advances by at least one whole second between requests. Every request keeps `webhook-id`, and each carries its own timestamp and a signature that verifies only against that timestamp.
-- `ReplayGenerationsIntegrationTests.auditsRepeatedExhaustionAndReplayAcrossThreeGenerations` exhausts a source record, replays the generation-0 occurrence through the API, exhausts again, replays the generation-1 occurrence through the API, and exhausts generation 2. It verifies independent attempt histories and dead-letter occurrences per generation, `409` without publication on repeated replay requests, and stable `webhook-id` with distinct timestamps and matching signatures on every physical request.
+- `ReplayGenerationsIntegrationTests.auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealth` exhausts a source record, replays the generation-0 occurrence through the API, exhausts again, replays the generation-1 occurrence through the API, exhausts generation 2, and replays the generation-2 occurrence successfully. It runs with an absent, `HEALTHY`, `DEGRADED`, and `UNHEALTHY` health record. It verifies independent attempt histories and dead-letter occurrences per generation, `409` without publication on repeated replay requests, and stable `webhook-id` with distinct timestamps and matching signatures on every physical request.
 - The `README.md` section "Logical attempts and physical requests" separates logical attempt rows from physical HTTP requests.
 
-## Phase 3: Endpoint Health and Delivery Protection (PLANNED)
+## Phase 3: Endpoint Health and Delivery Protection (PARTIALLY IMPLEMENTED)
 
 Phase 3 is split so that every protection mechanism gets a durable state model before it is allowed to change delivery decisions. This order
 avoids implementing circuit breakers, disablement, or rate limits before there is trustworthy endpoint state to support them. Plan endpoint state and projections in Cassandra. Use conditional transitions and fencing wherever workers coordinate ownership or act on a state revision.
 
-### Phase 3A: Endpoint health state model and projection
+### Phase 3A: Endpoint health state model and projection (IMPLEMENTED)
 
 **Goal:** Build a reliable endpoint-health projection from delivery results before allowing it to affect routing.
 
 #### Tasks
 
-- [ ] Define endpoint health states, the result signals that affect them, rolling windows, consecutive-failure counters, and recovery rules.
-- [ ] Decide whether Cassandra alone is authoritative or a compacted Kafka state topic is also required. Document ownership and recovery for either choice.
-- [ ] Add a durable endpoint operational-state model that is separate from immutable attempt history.
-- [ ] Update Cassandra health state idempotently with conditional writes from attempt events, including duplicates, retries, replay generations, and out-of-order persistence.
-- [ ] Define the meaning and bounds of recent-failure information, and keep it free of payloads and signing secrets.
-- [ ] Keep the projection non-authoritative: no delivery decision reads it in this increment.
-- [ ] Test state transitions, duplicate attempt events, concurrent updates, restart recovery, stale events, and tenant/endpoint key
+- [x] Define endpoint health states, the result signals that affect them, rolling windows, consecutive-failure counters, and recovery rules.
+- [x] Decide whether Cassandra alone is authoritative or a compacted Kafka state topic is also required. Document ownership and recovery for either choice.
+- [x] Add a durable endpoint operational-state model that is separate from immutable attempt history.
+- [x] Update Cassandra health state idempotently with conditional writes from attempt events, including duplicates, retries, replay generations, and out-of-order persistence.
+- [x] Define the meaning and bounds of recent-failure information, and keep it free of payloads and signing secrets.
+- [x] Keep the projection non-authoritative: no delivery decision reads it in this increment.
+- [x] Test state transitions, duplicate attempt events, concurrent updates, restart recovery, stale events, and tenant/endpoint key
   correctness.
 
 #### Completion gate
 
 A durable, idempotent health projection exists and is verified against the attempt stream, while no routing decision and no API reads it.
+
+#### Status notes
+
+- Signals come from the stored first-write attempt row. Their identity within an endpoint is event ID, replay count, and attempt number.
+- The window is 24 hours back from the newest signal, inclusive, with at most 100 signals. It does not use the wall clock.
+- `UNHEALTHY` needs 5 consecutive failures. `HEALTHY` needs no retained failure or 3 consecutive successes. Any other case is `DEGRADED`.
+- The transition time is the newest retained signal time when the state changes. It depends on arrival order.
+- Recent failures are the newest 10 failures, derived from the retained signals and not stored separately.
+- Cassandra alone is authoritative. There is no Kafka health-state topic. The `persist-delivery-attempt` consumer owns the `endpoint_health` table.
+- Each update is a serial read followed by a conditional write on the record revision, for at most 10 cycles. An unconfirmed update leaves the Kafka offset uncommitted.
+- Recovery is a rebuild: clear the health table and reprocess the retained attempt topic. `README.md` contains the procedure.
+- No delivery decision, API, metric, or log reads the projection.
 
 ### Phase 3B: Endpoint health API and observability
 
