@@ -55,6 +55,8 @@ dependencies {
     implementation "io.confluent:kafka-avro-serializer:${confluentVersion}"
     implementation "io.confluent:kafka-schema-serializer:${confluentVersion}"
     implementation "io.confluent:kafka-schema-registry-client:${confluentVersion}"
+    implementation "io.micrometer:micrometer-commons"
+    implementation "io.micrometer:micrometer-core"
     implementation "jakarta.validation:jakarta.validation-api"
     implementation "org.apache.avro:avro:${avroVersion}"
     implementation "org.apache.camel:camel-api"

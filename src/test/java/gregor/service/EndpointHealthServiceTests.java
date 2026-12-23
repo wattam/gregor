@@ -1,5 +1,7 @@
 package gregor.service;
 
+import gregor.component.EndpointHealthTransitionRecorder;
+import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttempt;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthFixtures;
@@ -7,12 +9,14 @@ import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
 import gregor.repository.EndpointHealthRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,7 +30,8 @@ class EndpointHealthServiceTests {
     private static final EndpointHealth UPDATED_ENDPOINT_HEALTH = degraded(8L, ENDPOINT_HEALTH_SIGNALS.subList(0, 2));
 
     private final EndpointHealthRepository endpointHealthRepository = Mockito.mock(EndpointHealthRepository.class);
-    private final EndpointHealthService endpointHealthService = new EndpointHealthService(this.endpointHealthRepository);
+    private final EndpointHealthTransitionRecorder endpointHealthTransitionRecorder = Mockito.mock(EndpointHealthTransitionRecorder.class);
+    private final EndpointHealthService endpointHealthService = new EndpointHealthService(this.endpointHealthRepository, this.endpointHealthTransitionRecorder);
 
     @Test
     void insertsTheFirstRecord() {
@@ -37,6 +42,8 @@ class EndpointHealthServiceTests {
 
         this.verifyCalls(1, 1, 0);
         Mockito.verify(this.endpointHealthRepository).insertIfAbsent(FIRST_ENDPOINT_HEALTH);
+        Mockito.verify(this.endpointHealthTransitionRecorder).recordTransition(null, FIRST_ENDPOINT_HEALTH);
+        Mockito.verifyNoMoreInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test
@@ -48,6 +55,8 @@ class EndpointHealthServiceTests {
 
         this.verifyCalls(1, 0, 1);
         Mockito.verify(this.endpointHealthRepository).replace(UPDATED_ENDPOINT_HEALTH, 7L);
+        Mockito.verify(this.endpointHealthTransitionRecorder).recordTransition(STORED_ENDPOINT_HEALTH, UPDATED_ENDPOINT_HEALTH);
+        Mockito.verifyNoMoreInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test
@@ -57,6 +66,35 @@ class EndpointHealthServiceTests {
         this.endpointHealthService.project(attempt(0));
 
         this.verifyCalls(1, 0, 0);
+        Mockito.verifyNoInteractions(this.endpointHealthTransitionRecorder);
+    }
+
+    @Test
+    void recordsNoTransitionForADroppedSignal() {
+        EndpointHealthSignal droppedEndpointHealthSignal = EndpointHealthFixtures.signal(9, EndpointHealthFixtures.FIRST_ATTEMPTED_AT.minus(Duration.ofHours(25)), DeliveryOutcome.SUCCEEDED);
+        Mockito.when(this.endpointHealthRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(STORED_ENDPOINT_HEALTH));
+
+        this.endpointHealthService.project(EndpointHealthFixtures.storedAttempt(ENDPOINT_HEALTH_KEY, droppedEndpointHealthSignal, Map.of()));
+
+        this.verifyCalls(1, 0, 0);
+        Mockito.verifyNoInteractions(this.endpointHealthTransitionRecorder);
+    }
+
+    @Test
+    void completesTheProjectionWhenTheMetricFails() {
+        MeterRegistry failingMeterRegistry = Mockito.mock(
+                MeterRegistry.class,
+                _ -> {
+                    throw new IllegalStateException("private metric detail");
+                }
+        );
+        EndpointHealthService failingMetricEndpointHealthService = new EndpointHealthService(this.endpointHealthRepository, new EndpointHealthTransitionRecorder(failingMeterRegistry));
+        Mockito.when(this.endpointHealthRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.empty());
+        Mockito.when(this.endpointHealthRepository.insertIfAbsent(FIRST_ENDPOINT_HEALTH)).thenReturn(true);
+
+        failingMetricEndpointHealthService.project(attempt(0));
+
+        this.verifyCalls(1, 1, 0);
     }
 
     @Test
@@ -66,6 +104,7 @@ class EndpointHealthServiceTests {
         this.endpointHealthService.project(attempt(0));
 
         this.verifyCalls(2, 1, 0);
+        Mockito.verifyNoInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test
@@ -75,6 +114,7 @@ class EndpointHealthServiceTests {
         this.endpointHealthService.project(attempt(1));
 
         this.verifyCalls(2, 0, 1);
+        Mockito.verifyNoInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test
@@ -87,6 +127,8 @@ class EndpointHealthServiceTests {
 
         this.verifyCalls(2, 0, 2);
         Mockito.verify(this.endpointHealthRepository).replace(mergedEndpointHealth, 8L);
+        Mockito.verify(this.endpointHealthTransitionRecorder).recordTransition(UPDATED_ENDPOINT_HEALTH, mergedEndpointHealth);
+        Mockito.verifyNoMoreInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test
@@ -96,6 +138,7 @@ class EndpointHealthServiceTests {
         assertNotConfirmed(Assertions.catchThrowable(() -> this.endpointHealthService.project(attempt(0))));
 
         this.verifyCalls(10, 10, 0);
+        Mockito.verifyNoInteractions(this.endpointHealthTransitionRecorder);
     }
 
     @Test

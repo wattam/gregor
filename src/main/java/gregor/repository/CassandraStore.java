@@ -89,6 +89,16 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
         );
         cqlSession.execute(
                 """
+                CREATE CUSTOM INDEX IF NOT EXISTS endpoint_health_tenant_id_idx ON %s.endpoint_health (tenant_id) USING 'StorageAttachedIndex'
+                """.formatted(qualifiedKeyspace)
+        );
+        cqlSession.execute(
+                """
+                CREATE CUSTOM INDEX IF NOT EXISTS endpoint_health_state_idx ON %s.endpoint_health (state) USING 'StorageAttachedIndex'
+                """.formatted(qualifiedKeyspace)
+        );
+        cqlSession.execute(
+                """
                 CREATE TABLE IF NOT EXISTS %s (
                     bucket int, row_kind tinyint, row_id uuid, key_tenant_id uuid, key_endpoint_id uuid, replay_count int,
                     occurrence_id uuid, target_tenant_id uuid, target_event_id uuid, target_endpoint_id uuid, target_replay_count int,

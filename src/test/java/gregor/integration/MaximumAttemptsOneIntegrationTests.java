@@ -115,7 +115,7 @@ class MaximumAttemptsOneIntegrationTests {
     }
 
     @Test
-    void exposesOnlyTheIngestReplayAndMockReceiverHttpEndpoints() {
+    void exposesOnlyTheIngestReplayEndpointHealthAndMockReceiverHttpEndpoints() {
         List<RequestMappingInfo> requestMappingInfos = this.requestMappingHandlerMapping
                 .getHandlerMethods()
                 .entrySet()
@@ -128,6 +128,8 @@ class MaximumAttemptsOneIntegrationTests {
                 .containsExactlyInAnyOrder(
                         Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)),
                         Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)),
+                        Assertions.tuple(Set.of("/api/endpoint-health"), Set.of(RequestMethod.GET)),
+                        Assertions.tuple(Set.of("/api/endpoint-health/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)),
                         Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST))
                 );
     }

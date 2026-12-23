@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phase 3A are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A and 3B are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -21,7 +21,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2I            | Implemented                        | Phase 2H                                                            |
 | Phase 2J            | Implemented                        | Phase 2I                                                            |
 | Phase 3A            | Implemented                        | Phase 2                                                             |
-| Phase 3B through 3J | Planned                            | Phase 3A; subphases in listed order                                 |
+| Phase 3B            | Implemented                        | Phase 3A                                                            |
+| Phase 3C through 3J | Planned                            | Phase 3B; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -394,23 +395,34 @@ A durable, idempotent health projection exists and is verified against the attem
 - Cassandra alone is authoritative. There is no Kafka health-state topic. The `persist-delivery-attempt` consumer owns the `endpoint_health` table.
 - Each update is a serial read followed by a conditional write on the record revision, for at most 10 cycles. An unconfirmed update leaves the Kafka offset uncommitted.
 - Recovery is a rebuild: clear the health table and reprocess the retained attempt topic. `README.md` contains the procedure.
-- No delivery decision, API, metric, or log reads the projection.
+- No delivery decision reads the projection.
 
-### Phase 3B: Endpoint health API and observability
+### Phase 3B: Endpoint health API and observability (IMPLEMENTED)
 
 **Goal:** Let operators inspect endpoint health without changing delivery behavior.
 
 #### Tasks
 
-- [ ] Expose a read-only endpoint-health API with current state, transition time, and sanitized recent-failure information.
-- [ ] Define pagination, filtering, and response stability for many endpoints.
-- [ ] Add health transition metrics and logs with bounded cardinality and without endpoint secrets or payloads.
-- [ ] Document the trusted-local exposure boundary until Phase 5A adds authentication.
-- [ ] Test API responses against the projection, redaction, unknown endpoints, pagination stability, and metric emission.
+- [x] Expose a read-only endpoint-health API with current state, transition time, and sanitized recent-failure information.
+- [x] Define pagination, filtering, and response stability for many endpoints.
+- [x] Add health transition metrics and logs with bounded cardinality and without endpoint secrets or payloads.
+- [x] Document the trusted-local exposure boundary until Phase 5A adds authentication.
+- [x] Test API responses against the projection, redaction, unknown endpoints, pagination stability, and metric emission.
 
 #### Completion gate
 
 Operators can inspect trustworthy endpoint health, but health state does not yet suppress or delay delivery.
+
+#### Status notes
+
+- `GET /api/endpoint-health/{tenantId}/{endpointId}` returns one record with its recent failures. `GET /api/endpoint-health` lists records with exact `tenantId` and `state` filters.
+- Both paths read at `LOCAL_QUORUM` and never change a record. The projector keeps its `LOCAL_SERIAL` read.
+- The storage-attached indexes `endpoint_health_tenant_id_idx` and `endpoint_health_state_idx` are additive. The table key `((tenant_id, endpoint_id))` and existing rows do not change.
+- A cursor holds the partition token, tenant ID, and endpoint ID of the last returned item. The next page starts at the same token and skips rows with that token only at or before the cursor key.
+- An invalid record returns `503` from the single read. The list returns it as an item with only its two IDs and `invalid: true`, and the traversal continues.
+- The counter `gregor.endpoint.health.transitions` and one `INFO` line record each confirmed transition. Recording is best effort. A failure does not fail or repeat the projection.
+- `/actuator/metrics` is the only exposed actuator endpoint.
+- Webhook client metrics do not contain the receiver host. The `client.name` tag is always `none`.
 
 ### Phase 3C: Circuit-breaker state machine and coordination
 

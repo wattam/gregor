@@ -4,6 +4,7 @@ import gregor.config.properties.WebhookProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.observation.ClientRequestObservationConvention;
 import org.springframework.web.client.RestClient;
 
 import java.net.http.HttpClient;
@@ -17,5 +18,10 @@ public class RestClientConfiguration {
         JdkClientHttpRequestFactory jdkClientHttpRequestFactory = new JdkClientHttpRequestFactory(httpClient);
         jdkClientHttpRequestFactory.setReadTimeout(webhookProperties.responseTimeout());
         return restClientBuilder.requestFactory(jdkClientHttpRequestFactory).build();
+    }
+
+    @Bean
+    public ClientRequestObservationConvention clientRequestObservationConvention() {
+        return new WebhookClientRequestObservationConvention();
     }
 }

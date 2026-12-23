@@ -62,12 +62,17 @@ management:
     health:
         cassandra:
             enabled: false
+    endpoint:
+        metrics:
+            access: read-only
     endpoints:
         access:
             default: none
         web:
             discovery:
                 enabled: false
+            exposure:
+                include: metrics
 
 spring:
     jackson:

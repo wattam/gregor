@@ -11,7 +11,7 @@ docker compose up -d --wait
 bash ./gradlew bootRun
 ```
 
-Gregor creates the Cassandra keyspace, tables, health signal type, and replay index on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
+Gregor creates the Cassandra keyspace, tables, health signal type, replay index, and two endpoint health indexes on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
 
 | Environment variable | Default |
 |---|---|
@@ -176,7 +176,7 @@ Each Avro delivery attempt carries nullable typed failure details. Cassandra sto
 
 ## Endpoint health projection
 
-Gregor keeps one health record for each tenant and endpoint in the Cassandra table `endpoint_health`. The table is the only authority for health. The `persist-delivery-attempt` consumer owns it. No delivery decision, API, metric, or log reads or exposes health. An endpoint without a record has unknown health.
+Gregor keeps one health record for each tenant and endpoint in the Cassandra table `endpoint_health`. The table is the only authority for health. The `persist-delivery-attempt` consumer owns it. No delivery decision reads health. An endpoint without a record has unknown health.
 
 Each stored attempt row is one signal, identified by event ID, replay count, and attempt number. The signal comes from the stored first write, so a duplicate record with a different result does not change health. `SUCCEEDED` is a success. `RETRYABLE_FAILURE` and `PERMANENT_FAILURE` are failures.
 
@@ -205,6 +205,116 @@ docker compose exec -T cassandra cqlsh -e 'SELECT * FROM gregor.endpoint_health
 WHERE tenant_id = 00000000-0000-0000-0000-000000000001
   AND endpoint_id = 00000000-0000-0000-0000-000000000002;'
 ```
+
+### Endpoint health API
+
+The API reads health records from Cassandra at `LOCAL_QUORUM`. It never changes a record.
+
+Get one record:
+
+```bash
+curl http://localhost:8080/api/endpoint-health/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002
+```
+
+```json
+{
+  "tenantId": "00000000-0000-0000-0000-000000000001",
+  "endpointId": "00000000-0000-0000-0000-000000000002",
+  "state": "DEGRADED",
+  "transitionedAt": "2026-01-01T12:04:00Z",
+  "newestAttemptedAt": "2026-01-01T12:04:00Z",
+  "consecutiveFailures": 1,
+  "consecutiveSuccesses": 0,
+  "recentFailures": [
+    {
+      "eventId": "00000000-0000-0000-0000-000000000005",
+      "replayCount": 0,
+      "attemptNumber": 1,
+      "attemptedAt": "2026-01-01T12:04:00Z",
+      "outcome": "RETRYABLE_FAILURE",
+      "httpStatus": 503,
+      "failureType": "HTTP_FAILURE"
+    }
+  ]
+}
+```
+
+`recentFailures` contains at most 10 failures, newest first. It is `[]` when there are none. `httpStatus` and `failureType` are omitted when they are absent. An unknown stored failure type is also omitted.
+
+List records:
+
+```bash
+curl 'http://localhost:8080/api/endpoint-health?tenantId=00000000-0000-0000-0000-000000000001&limit=2'
+```
+
+```json
+{
+  "items": [
+    {
+      "tenantId": "00000000-0000-0000-0000-000000000001",
+      "endpointId": "00000000-0000-0000-0000-000000000003",
+      "state": "HEALTHY",
+      "transitionedAt": "2026-01-01T12:00:00Z",
+      "newestAttemptedAt": "2026-01-01T12:10:00Z",
+      "consecutiveFailures": 0,
+      "consecutiveSuccesses": 11
+    },
+    {
+      "tenantId": "00000000-0000-0000-0000-000000000001",
+      "endpointId": "00000000-0000-0000-0000-000000000004",
+      "invalid": true
+    }
+  ],
+  "nextCursor": "AAAAAAAAAAcAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAABA"
+}
+```
+
+An item with `invalid: true` is a record that also blocks the projection. Rebuild the table to recover.
+
+| Status | Title | Cause |
+|---:|---|---|
+| `200` | None | The record was found, or the page was read. `items` is `[]` when nothing matches. |
+| `400` | `Invalid request` | A path or query parameter is invalid. Gregor does not read storage. |
+| `404` | `Endpoint health not found` | The endpoint has no health record. Only the single read returns this status. |
+| `503` | `Endpoint health unavailable` | Cassandra could not be read, or the single read found an invalid record. The list returns an invalid record as an `invalid` item instead. |
+
+| Query parameter | Rule |
+|---|---|
+| `tenantId` | Exact filter. A canonical UUID in either case. Without it, the list covers all tenants. |
+| `state` | Exact filter. `HEALTHY`, `DEGRADED`, or `UNHEALTHY`. Case-sensitive. An invalid record matches by its stored state. |
+| `limit` | Maximum items per page, `1` through `100`. The default is `50`. |
+| `cursor` | The `nextCursor` value of the previous page. |
+
+An empty or repeated known parameter returns `400`. Unknown parameters are ignored.
+
+Follow `nextCursor` until it is absent. Keep the same filters during a traversal. Changed filters can give incomplete results. The order has no meaning. There is no snapshot and no total count. An endpoint that is added or changes state during a traversal may or may not appear. Cursors do not expire and survive a restart.
+
+`state` does not change with time alone. `newestAttemptedAt` shows how old a record is.
+
+The filters use the indexes `endpoint_health_tenant_id_idx` and `endpoint_health_state_idx`. The indexes are additive. The table key and existing rows do not change. If the table already has rows, filtered requests can return `503` until Cassandra finishes building the indexes.
+
+### Endpoint health metric and log
+
+The counter `gregor.endpoint.health.transitions` counts confirmed state transitions:
+
+| Tag | Values |
+|---|---|
+| `from` | `NONE` for the first record of an endpoint, or `HEALTHY`, `DEGRADED`, `UNHEALTHY` |
+| `to` | `HEALTHY`, `DEGRADED`, `UNHEALTHY` |
+
+```bash
+curl http://localhost:8080/actuator/metrics/gregor.endpoint.health.transitions
+```
+
+The path returns `404` before the first transition since startup.
+
+Each transition also writes one `INFO` line:
+
+```text
+Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=DEGRADED] [to=UNHEALTHY] [transitionedAt=2026-01-01T12:04:00Z]
+```
+
+Metrics and logs are best effort. The API is the authority. An unconfirmed write or a crash can lose a transition. A rebuild records its transitions again.
 
 ### Rebuild endpoint health
 
@@ -301,7 +411,7 @@ bash ./gradlew clean test
 Run the focused offline checks without Kafka, Registry, or Cassandra. Offline fixtures pin the broker addresses and disable route auto-start and Kafka topic creation:
 
 ```bash
-bash ./gradlew test --tests 'gregor.avro.*' --tests 'gregor.component.*' --tests 'gregor.config.*' --tests 'gregor.controller.*' --tests 'gregor.entity.*' --tests 'gregor.route.*' --tests 'gregor.service.*'
+bash ./gradlew test --tests 'gregor.avro.*' --tests 'gregor.component.*' --tests 'gregor.config.*' --tests 'gregor.controller.*' --tests 'gregor.dto.*' --tests 'gregor.entity.*' --tests 'gregor.repository.*' --tests 'gregor.route.*' --tests 'gregor.service.*'
 ```
 
 Run just the integration checks after the same destructive reset. Live fixtures use the same `KAFKA_BOOTSTRAP_SERVERS` (or `KAFKA_PORT` fallback) for Gregor and test clients:
@@ -318,6 +428,6 @@ empty `401 Unauthorized` response. The default timestamp tolerance is five minut
 
 ## Safety boundaries
 
-The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
+The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. The endpoint health API is unauthenticated, covers all tenants, and is for trusted local use only. `/actuator/metrics` exposes standard JVM and HTTP metrics without authentication on the application port. All other actuator endpoints are unavailable. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
 
 Restrict access to the Kafka and Cassandra payload stores to trusted local operators. Keep exchange body and message history body logging off. Do not trace payloads, raw registry responses, bound CQL values, or database and Kafka protocol traffic.

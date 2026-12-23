@@ -10,14 +10,19 @@ import com.datastax.oss.driver.api.core.type.ListType;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import gregor.component.Interrupts;
 import gregor.dto.DeliveryOutcome;
+import gregor.dto.EndpointHealthCursor;
+import gregor.dto.EndpointHealthQuery;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
+import gregor.entity.StoredEndpointHealth;
+import gregor.repository.EndpointHealthStatements.ListFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -50,6 +55,46 @@ public class EndpointHealthRepository {
         }
     }
 
+    public Optional<StoredEndpointHealth> findStoredByKey(EndpointHealthKey endpointHealthKey) {
+        try {
+            CassandraStore cassandraStore = this.cassandraStores.getObject();
+            BoundStatementBuilder boundStatementBuilder = cassandraStore
+                    .endpointHealthStatements()
+                    .selectStored()
+                    .boundStatementBuilder()
+                    .setUuid("tenant_id", endpointHealthKey.tenantId())
+                    .setUuid("endpoint_id", endpointHealthKey.endpointId());
+            Row row = cassandraStore.execute(buildStoredRead(boundStatementBuilder)).one();
+            return Objects.isNull(row) ? Optional.empty() : Optional.of(readStored(row));
+        } catch (RuntimeException exception) {
+            throw readFailure(exception);
+        }
+    }
+
+    public List<StoredEndpointHealth> findStored(EndpointHealthQuery endpointHealthQuery, int maximumRecords) {
+        try {
+            CassandraStore cassandraStore = this.cassandraStores.getObject();
+            // The extra row leaves room for the cursor row.
+            BoundStatementBuilder boundStatementBuilder = bindQuery(cassandraStore.endpointHealthStatements(), endpointHealthQuery).setPageSize(maximumRecords + 1);
+            EndpointHealthCursor endpointHealthCursor = endpointHealthQuery.endpointHealthCursor();
+            List<StoredEndpointHealth> storedEndpointHealths = new ArrayList<>();
+            for (Row row : cassandraStore.execute(buildStoredRead(boundStatementBuilder))) {
+                StoredEndpointHealth storedEndpointHealth = readStored(row);
+                if (Objects.nonNull(endpointHealthCursor) && endpointHealthCursor.covers(storedEndpointHealth.token(), storedEndpointHealth.endpointHealthKey())) {
+                    continue;
+                }
+                storedEndpointHealths.add(storedEndpointHealth);
+                // Advancing the iterator again could fetch another driver page.
+                if (storedEndpointHealths.size() == maximumRecords) {
+                    break;
+                }
+            }
+            return storedEndpointHealths;
+        } catch (RuntimeException exception) {
+            throw readFailure(exception);
+        }
+    }
+
     public boolean insertIfAbsent(EndpointHealth endpointHealth) {
         try {
             CassandraStore cassandraStore = this.cassandraStores.getObject();
@@ -68,6 +113,29 @@ public class EndpointHealthRepository {
             Interrupts.restoreIfNeeded(exception);
             return false;
         }
+    }
+
+    private static BoundStatementBuilder bindQuery(EndpointHealthStatements endpointHealthStatements, EndpointHealthQuery endpointHealthQuery) {
+        BoundStatementBuilder boundStatementBuilder = endpointHealthStatements.selectList().get(ListFilter.of(endpointHealthQuery)).boundStatementBuilder();
+        if (Objects.nonNull(endpointHealthQuery.tenantId())) {
+            boundStatementBuilder = boundStatementBuilder.setUuid("tenant_id", endpointHealthQuery.tenantId());
+        }
+        if (Objects.nonNull(endpointHealthQuery.state())) {
+            boundStatementBuilder = boundStatementBuilder.setString("state", endpointHealthQuery.state().name());
+        }
+        if (Objects.nonNull(endpointHealthQuery.endpointHealthCursor())) {
+            boundStatementBuilder = boundStatementBuilder.setLong("partition_token", endpointHealthQuery.endpointHealthCursor().token());
+        }
+        return boundStatementBuilder;
+    }
+
+    private static BoundStatement buildStoredRead(BoundStatementBuilder boundStatementBuilder) {
+        return boundStatementBuilder.setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM).setTracing(false).setIdempotence(false).build();
+    }
+
+    private static IllegalStateException readFailure(RuntimeException exception) {
+        Interrupts.restoreIfNeeded(exception);
+        return new IllegalStateException("Endpoint health read failed");
     }
 
     private static boolean write(CassandraStore cassandraStore, BoundStatementBuilder boundStatementBuilder) {
@@ -102,6 +170,18 @@ public class EndpointHealthRepository {
                 .setString("outcome", endpointHealthSignal.outcome().name())
                 .set("http_status", endpointHealthSignal.httpStatus(), Integer.class)
                 .setString("failure_type", endpointHealthSignal.failureType());
+    }
+
+    private static StoredEndpointHealth readStored(Row row) {
+        EndpointHealthKey endpointHealthKey = new EndpointHealthKey(row.getUuid("tenant_id"), row.getUuid("endpoint_id"));
+        long token = row.getLong("partition_token");
+        EndpointHealth endpointHealth;
+        try {
+            endpointHealth = readHealth(row, endpointHealthKey);
+        } catch (RuntimeException exception) {
+            endpointHealth = null;
+        }
+        return new StoredEndpointHealth(endpointHealthKey, token, endpointHealth);
     }
 
     private static EndpointHealth readHealth(Row row, EndpointHealthKey endpointHealthKey) {

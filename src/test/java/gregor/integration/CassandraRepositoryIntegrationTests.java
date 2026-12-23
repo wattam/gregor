@@ -137,6 +137,12 @@ class CassandraRepositoryIntegrationTests {
                 Assertions.assertThat(cassandraTestRows.query("SELECT column_name FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace))
                         .extracting(row -> row.getString("column_name"))
                         .containsExactlyInAnyOrder("tenant_id", "endpoint_id", "revision", "state", "transitioned_at", "newest_attempted_at", "consecutive_failures", "consecutive_successes", "signals");
+                Assertions.assertThat(cassandraTestRows.query("SELECT index_name, options FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace))
+                        .extracting(row -> row.getString("index_name"), row -> row.getMap("options", String.class, String.class))
+                        .containsExactlyInAnyOrder(
+                                Assertions.tuple("endpoint_health_tenant_id_idx", Map.of("class_name", "StorageAttachedIndex", "target", "tenant_id")),
+                                Assertions.tuple("endpoint_health_state_idx", Map.of("class_name", "StorageAttachedIndex", "target", "state"))
+                        );
                 Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace)).singleElement().satisfies(row -> {
                     Assertions.assertThat(row.getString("type_name")).isEqualTo("endpoint_health_signal");
                     Assertions.assertThat(row.getList("field_names", String.class)).containsExactly("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type");

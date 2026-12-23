@@ -1,5 +1,6 @@
 package gregor.service;
 
+import gregor.component.EndpointHealthTransitionRecorder;
 import gregor.entity.DeliveryAttempt;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthKey;
@@ -19,6 +20,7 @@ public class EndpointHealthService {
     public static final int MAXIMUM_UPDATE_ATTEMPTS = 10;
 
     private final EndpointHealthRepository endpointHealthRepository;
+    private final EndpointHealthTransitionRecorder endpointHealthTransitionRecorder;
 
     public void project(DeliveryAttempt storedDeliveryAttempt) {
         EndpointHealthKey endpointHealthKey = new EndpointHealthKey(storedDeliveryAttempt.tenantId(), storedDeliveryAttempt.endpointId());
@@ -29,7 +31,11 @@ public class EndpointHealthService {
                 throw notConfirmed();
             }
             Optional<EndpointHealth> updatedEndpointHealth = EndpointHealthPolicy.apply(storedEndpointHealth, endpointHealthKey, endpointHealthSignal);
-            if (updatedEndpointHealth.isEmpty() || this.write(updatedEndpointHealth.get(), storedEndpointHealth)) {
+            if (updatedEndpointHealth.isEmpty()) {
+                return;
+            }
+            if (this.write(updatedEndpointHealth.get(), storedEndpointHealth)) {
+                this.endpointHealthTransitionRecorder.recordTransition(storedEndpointHealth, updatedEndpointHealth.get());
                 return;
             }
         }

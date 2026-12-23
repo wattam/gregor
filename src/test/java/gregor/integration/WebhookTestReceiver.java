@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 final class WebhookTestReceiver implements AutoCloseable {
 
+    private final String host;
     private final HttpServer httpServer;
     private final ExecutorService executorService;
     private final Responder defaultResponder;
@@ -28,10 +29,14 @@ final class WebhookTestReceiver implements AutoCloseable {
     }
 
     static WebhookTestReceiver start(Responder defaultResponder) {
+        return start("localhost", defaultResponder);
+    }
+
+    static WebhookTestReceiver start(String host, Responder defaultResponder) {
         try {
-            HttpServer httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+            HttpServer httpServer = HttpServer.create(new InetSocketAddress(host, 0), 0);
             ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-            WebhookTestReceiver webhookTestReceiver = new WebhookTestReceiver(httpServer, executorService, defaultResponder);
+            WebhookTestReceiver webhookTestReceiver = new WebhookTestReceiver(host, httpServer, executorService, defaultResponder);
             webhookTestReceiver.responder = defaultResponder;
             httpServer.createContext("/webhook", webhookTestReceiver::handle);
             httpServer.setExecutor(executorService);
@@ -43,7 +48,7 @@ final class WebhookTestReceiver implements AutoCloseable {
     }
 
     String uri() {
-        return "http://localhost:" + this.httpServer.getAddress().getPort() + "/webhook";
+        return "http://" + this.host + ":" + this.httpServer.getAddress().getPort() + "/webhook";
     }
 
     void respondWith(Responder responder) {
