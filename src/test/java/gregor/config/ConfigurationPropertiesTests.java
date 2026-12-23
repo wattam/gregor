@@ -1,6 +1,7 @@
 package gregor.config;
 
 import gregor.config.properties.CassandraStoreProperties;
+import gregor.config.properties.CircuitBreakerProperties;
 import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.KafkaTopicProperties;
@@ -62,6 +63,7 @@ class ConfigurationPropertiesTests {
         this.applicationContextRunner.run(assertableApplicationContext -> {
             Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
             Assertions.assertThat(assertableApplicationContext.getBean(WebhookProperties.class).maximumAttempts()).isEqualTo(4);
+            Assertions.assertThat(assertableApplicationContext.getBean(CircuitBreakerProperties.class)).isEqualTo(new CircuitBreakerProperties(5, Duration.ofHours(24), Duration.ofMinutes(1), 1, 1));
             KafkaConsumerProperties kafkaConsumerProperties = assertableApplicationContext.getBean(KafkaConsumerProperties.class);
             Assertions.assertThat(kafkaConsumerProperties.maxPollIntervalMs()).isEqualTo(4_500_000);
             Assertions.assertThat(kafkaConsumerProperties.maximumPermittedWait()).isEqualTo(Duration.ofMinutes(70));
@@ -144,6 +146,75 @@ class ConfigurationPropertiesTests {
                     Map<String, String> serdeProperties = Binder.get(environment).bind("camel.component.kafka.additional-properties", Bindable.mapOf(String.class, String.class)).get();
                     Assertions.assertThat(serdeProperties).containsEntry("schema.registry.url", "http://localhost:18081");
                 });
+    }
+
+    @Test
+    void bindsCircuitBreakerEnvironmentOverrides() {
+        this.applicationContextRunner
+                .withInitializer(context -> addEnvironmentOverrides(
+                        context.getEnvironment(),
+                        Map.of(
+                                "WEBHOOK_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "7",
+                                "WEBHOOK_CIRCUIT_BREAKER_FAILURE_WINDOW", "2h",
+                                "WEBHOOK_CIRCUIT_BREAKER_COOLDOWN", "30s",
+                                "WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD", "3",
+                                "WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES", "4"
+                        )
+                ))
+                .run(context -> Assertions.assertThat(context.getBean(CircuitBreakerProperties.class)).isEqualTo(new CircuitBreakerProperties(7, Duration.ofHours(2), Duration.ofSeconds(30), 3, 4)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 1ms, PT0.001S", "100, 24h, PT24H"})
+    void acceptsCircuitBreakerSettingsAtTheirBounds(int count, String duration, Duration expectedDuration) {
+        this.applicationContextRunner
+                .withPropertyValues(
+                        "gregor.webhook.circuit-breaker.failure-threshold=" + count,
+                        "gregor.webhook.circuit-breaker.failure-window=" + duration,
+                        "gregor.webhook.circuit-breaker.cooldown=" + duration,
+                        "gregor.webhook.circuit-breaker.half-open-success-threshold=" + count,
+                        "gregor.webhook.circuit-breaker.half-open-maximum-probes=" + count
+                )
+                .run(context -> Assertions.assertThat(context.getBean(CircuitBreakerProperties.class)).isEqualTo(new CircuitBreakerProperties(count, expectedDuration, expectedDuration, count, count)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "failure-threshold, 0, failureThreshold",
+            "failure-threshold, 101, failureThreshold",
+            "failure-window, 0ms, failureWindow",
+            "failure-window, 86400001ms, failureWindow",
+            "failure-window, PT0.0015S, failureWindowInWholeMilliseconds",
+            "cooldown, 0ms, cooldown",
+            "cooldown, 86400001ms, cooldown",
+            "cooldown, PT0.0015S, cooldownInWholeMilliseconds",
+            "half-open-success-threshold, 0, halfOpenSuccessThreshold",
+            "half-open-success-threshold, 101, halfOpenSuccessThreshold",
+            "half-open-success-threshold, 2, maximumProbesSufficient",
+            "half-open-maximum-probes, 0, halfOpenMaximumProbes",
+            "half-open-maximum-probes, 101, halfOpenMaximumProbes"
+    })
+    void rejectsInvalidCircuitBreakerSettings(String property, String value, String field) {
+        this.invalidPropertiesApplicationContextRunner.withPropertyValues("gregor.webhook.circuit-breaker." + property + "=" + value).run(context -> assertInvalidField(context.getStartupFailure(), field));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "failure-threshold, failureThreshold",
+            "failure-window, failureWindow",
+            "cooldown, cooldown",
+            "half-open-success-threshold, halfOpenSuccessThreshold",
+            "half-open-maximum-probes, halfOpenMaximumProbes"
+    })
+    void requiresEveryCircuitBreakerSetting(String missingProperty, String field) {
+        Map<String, String> settings = Map.of("failure-threshold", "5", "failure-window", "24h", "cooldown", "1m", "half-open-success-threshold", "1", "half-open-maximum-probes", "1");
+        String[] properties = settings.entrySet().stream().filter(entry -> !Objects.equals(entry.getKey(), missingProperty)).map(entry -> "gregor.webhook.circuit-breaker." + entry.getKey() + "=" + entry.getValue()).toArray(String[]::new);
+        new ApplicationContextRunner(ExpectedStartupFailureContext::new)
+                .withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment"))
+                .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class))
+                .withUserConfiguration(CircuitBreakerPropertiesConfiguration.class)
+                .withPropertyValues(properties)
+                .run(context -> assertInvalidField(context.getStartupFailure(), field));
     }
 
     @Test
@@ -252,9 +323,7 @@ class ConfigurationPropertiesTests {
     @ParameterizedTest
     @CsvSource({"signing-secret, '   ', signingSecret", "connection-timeout, 0s, connectionTimeout", "connection-timeout, -1ns, connectionTimeout", "receiver-timestamp-tolerance, -1ns, receiverTimestampTolerance"})
     void rejectsInvalidWebhookSettingsDuringBinding(String property, String value, String field) {
-        this.invalidPropertiesApplicationContextRunner
-                .withPropertyValues("gregor.webhook." + property + "=" + value)
-                .run(context -> assertInvalidField(context.getStartupFailure(), field));
+        this.invalidPropertiesApplicationContextRunner.withPropertyValues("gregor.webhook." + property + "=" + value).run(context -> assertInvalidField(context.getStartupFailure(), field));
     }
 
     @Test
@@ -307,9 +376,7 @@ class ConfigurationPropertiesTests {
     @ParameterizedTest
     @ValueSource(ints = {0, 5})
     void rejectsMaximumAttemptsOutsideOneThroughFour(int maximumAttempts) {
-        this.invalidPropertiesApplicationContextRunner
-                .withPropertyValues("gregor.webhook.maximum-attempts=" + maximumAttempts)
-                .run(context -> assertInvalidField(context.getStartupFailure(), "maximumAttempts"));
+        this.invalidPropertiesApplicationContextRunner.withPropertyValues("gregor.webhook.maximum-attempts=" + maximumAttempts).run(context -> assertInvalidField(context.getStartupFailure(), "maximumAttempts"));
     }
 
     @ParameterizedTest
@@ -328,16 +395,13 @@ class ConfigurationPropertiesTests {
     @ParameterizedTest
     @ValueSource(strings = {"-1ms", "0ms", "1h"})
     void rejectsRetryRetentionAtOrBelowOneHour(String retryRetention) {
-        this.invalidPropertiesApplicationContextRunner
-                .withPropertyValues("gregor.kafka.topics.retry-retention=" + retryRetention)
-                .run(context -> assertInvalidField(context.getStartupFailure(), "retryRetention"));
+        this.invalidPropertiesApplicationContextRunner.withPropertyValues("gregor.kafka.topics.retry-retention=" + retryRetention).run(context -> assertInvalidField(context.getStartupFailure(), "retryRetention"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"-1ns", "0ns", "999999ns"})
     void rejectsDeadLetterRetentionBelowOneMillisecond(String deadLetterRetention) {
-        this.withInvalidEnvironmentOverride("KAFKA_DEAD_LETTER_TOPIC_RETENTION", deadLetterRetention)
-                .run(context -> assertInvalidField(context.getStartupFailure(), "deadLetterRetention"));
+        this.withInvalidEnvironmentOverride("KAFKA_DEAD_LETTER_TOPIC_RETENTION", deadLetterRetention).run(context -> assertInvalidField(context.getStartupFailure(), "deadLetterRetention"));
     }
 
     @ParameterizedTest
@@ -409,10 +473,14 @@ class ConfigurationPropertiesTests {
     private static class WebhookPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(CircuitBreakerProperties.class)
+    private static class CircuitBreakerPropertiesConfiguration {}
+
+    @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(KafkaTopicProperties.class)
     private static class KafkaTopicPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({WebhookProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
+    @EnableConfigurationProperties({WebhookProperties.class, CircuitBreakerProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
     private static class PropertiesConfiguration {}
 }

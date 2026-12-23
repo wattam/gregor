@@ -7,12 +7,15 @@ import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
 import gregor.dto.DeliveryKey;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.entity.EndpointCircuitBreaker;
+import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
 import gregor.repository.DeadLetterOccurrenceRepository;
+import gregor.repository.EndpointCircuitBreakerRepository;
 import gregor.repository.EndpointHealthRepository;
 import gregor.route.WebhookRoute;
 import gregor.service.ReplayRelayService;
@@ -73,8 +76,8 @@ class ReplayGenerationsIntegrationTests {
     private static final int GENERATIONS = 3;
 
     @ParameterizedTest
-    @CsvSource({"1,", "4,", "4, HEALTHY", "4, DEGRADED", "4, UNHEALTHY"})
-    void auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealth(int maximumAttempts, @Nullable EndpointHealthState storedEndpointHealthState) throws Exception {
+    @CsvSource({"1,, false", "4,, false", "4, HEALTHY, false", "4, DEGRADED, false", "4, UNHEALTHY, false", "1,, true", "4,, true"})
+    void auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealthAndCircuitBreaker(int maximumAttempts, @Nullable EndpointHealthState storedEndpointHealthState, boolean openBreaker) throws Exception {
         String eventId = UUID.randomUUID().toString();
         DeliveryKey deliveryKey = CassandraTestRows.deliveryKey(UUID.fromString(eventId));
         WebhookEvent sourceEvent = WebhookEvent
@@ -108,6 +111,13 @@ class ReplayGenerationsIntegrationTests {
                 EndpointHealth seededEndpointHealth = Objects.isNull(storedEndpointHealthState) ? null : fixedHealth(endpointHealthKey, storedEndpointHealthState, currentInstantReference.get());
                 if (Objects.nonNull(seededEndpointHealth)) {
                     Assertions.assertThat(endpointHealthRepository.insertIfAbsent(seededEndpointHealth)).isTrue();
+                }
+                EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = application.get(EndpointCircuitBreakerRepository.class);
+                // An opening beyond the test clock keeps the breaker open. The breaker ignores every attempt under test.
+                Instant openedAt = currentInstantReference.get().plus(Duration.ofDays(3));
+                EndpointCircuitBreaker openEndpointCircuitBreaker = EndpointCircuitBreakerFixtures.open(endpointHealthKey, 1L, openedAt, openedAt.plusSeconds(60));
+                if (openBreaker) {
+                    Assertions.assertThat(endpointCircuitBreakerRepository.insertIfAbsent(openEndpointCircuitBreaker)).isTrue();
                 }
                 Map<TopicPartition, Long> inputOffsets = KafkaTestRecords.endOffsets(adminClient, DeadLetterTestRecords.APPLICATION_TOPICS.toArray(String[]::new));
                 String groupPrefix = "it-replay-generations-" + UUID.randomUUID() + "-";
@@ -200,6 +210,9 @@ class ReplayGenerationsIntegrationTests {
                     currentInstantReference.updateAndGet(instant -> instant.plusSeconds(1));
                     assertSuccessfulReplay(application, generationRun, sourceConsumer, deadLetterOccurrences.getLast());
 
+                    if (openBreaker) {
+                        Assertions.assertThat(endpointCircuitBreakerRepository.findByKey(endpointHealthKey)).contains(openEndpointCircuitBreaker);
+                    }
                     EndpointHealth endpointHealth = endpointHealthRepository.findByKey(endpointHealthKey).orElseThrow();
                     if (Objects.nonNull(seededEndpointHealth)) {
                         Assertions.assertThat(endpointHealth).isEqualTo(seededEndpointHealth);

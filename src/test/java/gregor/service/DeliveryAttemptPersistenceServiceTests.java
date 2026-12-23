@@ -30,7 +30,8 @@ class DeliveryAttemptPersistenceServiceTests {
 
     private final DeliveryAttemptRepository deliveryAttemptRepository = Mockito.mock(DeliveryAttemptRepository.class);
     private final EndpointHealthService endpointHealthService = Mockito.mock(EndpointHealthService.class);
-    private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = new DeliveryAttemptPersistenceService(this.deliveryAttemptRepository, this.endpointHealthService);
+    private final EndpointCircuitBreakerService endpointCircuitBreakerService = Mockito.mock(EndpointCircuitBreakerService.class);
+    private final DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = new DeliveryAttemptPersistenceService(this.deliveryAttemptRepository, this.endpointHealthService, this.endpointCircuitBreakerService);
 
     @ParameterizedTest
     @MethodSource("validDetails")
@@ -65,7 +66,7 @@ class DeliveryAttemptPersistenceServiceTests {
         deliveryAttempt.put(DeliveryAttempt.getClassSchema().getField(fieldName).pos(), "1-2-3-4-5");
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt IDs must be UUIDs").withNoCause();
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService, this.endpointCircuitBreakerService);
     }
 
     @ParameterizedTest
@@ -74,7 +75,7 @@ class DeliveryAttemptPersistenceServiceTests {
         DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, deliveryFailureDetails);
 
         Assertions.assertThatIllegalArgumentException().isThrownBy(() -> this.deliveryAttemptPersistenceService.persist(deliveryAttempt)).withMessage("Delivery attempt details are invalid").withNoCause();
-        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService);
+        Mockito.verifyNoInteractions(this.deliveryAttemptRepository, this.endpointHealthService, this.endpointCircuitBreakerService);
     }
 
     private static Stream<DeliveryFailureDetails> invalidDetails() {
@@ -90,33 +91,44 @@ class DeliveryAttemptPersistenceServiceTests {
     }
 
     @Test
-    void projectsTheStoredRowInsteadOfTheReceivedCandidate() {
+    void projectsTheStoredRowThenEvaluatesTheBreaker() {
         gregor.entity.DeliveryAttempt storedDeliveryAttempt = storedAttempt();
         Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(storedDeliveryAttempt);
 
         this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null));
 
-        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.endpointHealthService);
+        InOrder inOrder = Mockito.inOrder(this.deliveryAttemptRepository, this.endpointHealthService, this.endpointCircuitBreakerService);
         inOrder.verify(this.deliveryAttemptRepository).insertIfAbsent(Mockito.any());
         inOrder.verify(this.endpointHealthService).project(Mockito.same(storedDeliveryAttempt));
+        inOrder.verify(this.endpointCircuitBreakerService).evaluate(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY);
         inOrder.verifyNoMoreInteractions();
     }
 
     @Test
-    void doesNotProjectAnUnconfirmedAudit() {
+    void doesNotProjectOrEvaluateAnUnconfirmedAudit() {
         IllegalStateException exception = new IllegalStateException("Delivery attempt persistence not confirmed");
         Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenThrow(exception);
 
         Assertions.assertThatThrownBy(() -> this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null))).isSameAs(exception);
-        Mockito.verifyNoInteractions(this.endpointHealthService);
+        Mockito.verifyNoInteractions(this.endpointHealthService, this.endpointCircuitBreakerService);
     }
 
     @Test
-    void propagatesAnUnconfirmedHealthUpdate() {
+    void propagatesAnUnconfirmedHealthUpdateWithoutEvaluatingTheBreaker() {
         IllegalStateException exception = new IllegalStateException("Endpoint health persistence not confirmed");
         gregor.entity.DeliveryAttempt storedDeliveryAttempt = storedAttempt();
         Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(storedDeliveryAttempt);
         Mockito.doThrow(exception).when(this.endpointHealthService).project(storedDeliveryAttempt);
+
+        Assertions.assertThatThrownBy(() -> this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null))).isSameAs(exception);
+        Mockito.verifyNoInteractions(this.endpointCircuitBreakerService);
+    }
+
+    @Test
+    void propagatesAnUnconfirmedBreakerUpdate() {
+        IllegalStateException exception = new IllegalStateException("Endpoint circuit breaker persistence not confirmed");
+        Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(storedAttempt());
+        Mockito.doThrow(exception).when(this.endpointCircuitBreakerService).evaluate(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY);
 
         Assertions.assertThatThrownBy(() -> this.deliveryAttemptPersistenceService.persist(DeliveryAttemptFixtures.attempt(ATTEMPT_ID.toString(), EVENT_ID.toString(), 3, null))).isSameAs(exception);
     }

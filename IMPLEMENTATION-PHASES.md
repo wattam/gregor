@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A and 3B are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3C are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -22,7 +22,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 2J            | Implemented                        | Phase 2I                                                            |
 | Phase 3A            | Implemented                        | Phase 2                                                             |
 | Phase 3B            | Implemented                        | Phase 3A                                                            |
-| Phase 3C through 3J | Planned                            | Phase 3B; subphases in listed order                                 |
+| Phase 3C            | Implemented                        | Phase 3B                                                            |
+| Phase 3D through 3J | Planned                            | Phase 3C; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -394,7 +395,7 @@ A durable, idempotent health projection exists and is verified against the attem
 - Recent failures are the newest 10 failures, derived from the retained signals and not stored separately.
 - Cassandra alone is authoritative. There is no Kafka health-state topic. The `persist-delivery-attempt` consumer owns the `endpoint_health` table.
 - Each update is a serial read followed by a conditional write on the record revision, for at most 10 cycles. An unconfirmed update leaves the Kafka offset uncommitted.
-- Recovery is a rebuild: clear the health table and reprocess the retained attempt topic. `README.md` contains the procedure.
+- Recovery is a rebuild of health and breaker state together. `README.md` contains the procedure.
 - No delivery decision reads the projection.
 
 ### Phase 3B: Endpoint health API and observability (IMPLEMENTED)
@@ -424,22 +425,34 @@ Operators can inspect trustworthy endpoint health, but health state does not yet
 - `/actuator/metrics` is the only exposed actuator endpoint.
 - Webhook client metrics do not contain the receiver host. The `client.name` tag is always `none`.
 
-### Phase 3C: Circuit-breaker state machine and coordination
+### Phase 3C: Circuit-breaker state machine and coordination (IMPLEMENTED)
 
 **Goal:** Make breaker state correct and shared before it can block a request.
 
 #### Tasks
 
-- [ ] Define configurable closed, open, and half-open thresholds, windows, cooldowns, and probe limits, and validate them at startup.
-- [ ] Derive breaker transitions from health signals with an explicit clock and documented time source.
-- [ ] Fence breaker ownership and conditionally apply Cassandra state transitions across worker instances, restarts, and Kafka rebalances.
-- [ ] Persist breaker state durably and document its relationship to the health projection.
-- [ ] Keep the breaker advisory: no delivery decision consults it in this increment.
-- [ ] Test threshold boundaries, concurrent writers, cooldown expiry, restart recovery, and clock movement.
+- [x] Define configurable closed, open, and half-open thresholds, windows, cooldowns, and probe limits, and validate them at startup.
+- [x] Derive breaker transitions from health signals with an explicit clock and documented time source.
+- [x] Fence breaker ownership and conditionally apply Cassandra state transitions across worker instances, restarts, and Kafka rebalances.
+- [x] Persist breaker state durably and document its relationship to the health projection.
+- [x] Keep the breaker advisory: no delivery decision consults it in this increment.
+- [x] Test threshold boundaries, concurrent writers, cooldown expiry, restart recovery, and clock movement.
 
 #### Completion gate
 
 Breaker state is durable, coordinated across workers, and verified by tests, while delivery behavior is unchanged.
+
+#### Status notes
+
+- The settings bind under `gregor.webhook.circuit-breaker`. Startup validates all five. `half-open-maximum-probes` has no effect in this increment.
+- The breaker uses the signals retained in `endpoint_health`, not the health state. Transitions use `attemptedAt` and stored times, never the wall clock.
+- Cassandra table `endpoint_circuit_breaker` is the only authority. It stores `CLOSED` and `OPEN`. `HALF_OPEN` is derived from `open_until`.
+- The first opening creates the row. An endpoint without a row is `CLOSED`. There is no backfill.
+- Each cycle reads the breaker and then health serially, then writes conditionally on the breaker revision, for at most 10 cycles.
+- The order is attempt row, health record, breaker, offset commit. An unconfirmed breaker update leaves the Kafka offset uncommitted.
+- The counter `gregor.endpoint.circuit.breaker.transitions` and one `INFO` line record each confirmed transition on a best-effort basis.
+- Recovery is a rebuild of health and breaker state together. `README.md` contains the procedure.
+- The effective-state read has no production caller. No delivery decision reads the breaker.
 
 ### Phase 3D: Circuit-breaker enforcement in delivery
 

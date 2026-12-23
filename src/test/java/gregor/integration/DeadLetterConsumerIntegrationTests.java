@@ -16,11 +16,13 @@ import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.component.DeadLetterOccurrenceIds;
 import gregor.entity.DeadLetterOccurrence;
+import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
 import gregor.repository.DeadLetterOccurrenceRepository;
+import gregor.repository.EndpointCircuitBreakerRepository;
 import gregor.repository.EndpointHealthRepository;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
@@ -89,6 +91,7 @@ class DeadLetterConsumerIntegrationTests {
 
     private static final EndpointHealthKey ENDPOINT_HEALTH_KEY = new EndpointHealthKey(CassandraTestRows.TENANT_ID, CassandraTestRows.ENDPOINT_ID);
     private static final String HEALTH_FAILURE_MESSAGE = "Endpoint health persistence not confirmed";
+    private static final String BREAKER_FAILURE_MESSAGE = "Endpoint circuit breaker persistence not confirmed";
     private static final String PAYLOAD_MARKER = "private-payload-marker";
     private static final String SCHEMA_MARKER = "private-raw-schema-marker";
     private static final String SIGNING_MARKER = "whsec_private_header_marker";
@@ -482,6 +485,7 @@ class DeadLetterConsumerIntegrationTests {
             input.awaitEmptyGroup();
             input.observations.clear();
             replayTestStore.truncate("endpoint_health");
+            replayTestStore.truncate("endpoint_circuit_breaker");
             input.seed(partition(first), first.offset());
             try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
                 Assertions.assertThat(LiveTestApplication.rows(applicationContext).healthRows(ENDPOINT_HEALTH_KEY)).isEmpty();
@@ -493,6 +497,57 @@ class DeadLetterConsumerIntegrationTests {
                 assertProjectedHealth(applicationContext, eventIds);
                 CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
                 Assertions.assertThat(eventIds.stream().map(eventId -> cassandraTestRows.attempts(eventId.toString(), "*")).toList()).isEqualTo(auditRows);
+            }
+        }
+    }
+
+    @Test
+    void holdsTheOffsetAndLaterRecordsForAnInvalidBreakerRowUntilHealthAndBreakersAreRebuilt() throws Exception {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME)) {
+            Instant attemptedAt = Instant.parse("2026-01-01T12:00:00Z");
+            List<RecordMetadata> failures = new ArrayList<>();
+            for (int minute = 0; minute < 5; minute++) {
+                failures.add(input.sendAttempt(0, healthAttempt(UUID.randomUUID(), attemptedAt.plus(Duration.ofMinutes(minute)), DeliveryOutcome.RETRYABLE_FAILURE)));
+            }
+            UUID blockedId = UUID.randomUUID();
+            UUID followerId = UUID.randomUUID();
+            RecordMetadata blocked;
+            RecordMetadata follower;
+            try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
+                input.start(applicationContext);
+                for (RecordMetadata failure : failures) {
+                    assertSuccess(input.next(), failure);
+                }
+                input.awaitCommit(failures.getLast());
+                CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+                cassandraTestRows.mutateCircuitBreaker(ENDPOINT_HEALTH_KEY, "state = 'UNKNOWN'");
+                Map<String, Object> invalidRow = cassandraTestRows.circuitBreakerRow(ENDPOINT_HEALTH_KEY);
+
+                blocked = input.sendAttempt(0, healthAttempt(blockedId, attemptedAt.plus(Duration.ofMinutes(5)), DeliveryOutcome.SUCCEEDED));
+                follower = input.sendAttempt(0, healthAttempt(followerId, attemptedAt.plus(Duration.ofMinutes(6)), DeliveryOutcome.SUCCEEDED));
+                assertFailure(input.next(), blocked, BREAKER_FAILURE_MESSAGE);
+                assertFailure(input.next(), blocked, BREAKER_FAILURE_MESSAGE);
+                Assertions.assertThat(input.committed(partition(blocked))).isEqualTo(blocked.offset());
+                Assertions.assertThat(cassandraTestRows.circuitBreakerRow(ENDPOINT_HEALTH_KEY)).isEqualTo(invalidRow);
+                Assertions.assertThat(cassandraTestRows.attemptCount(blockedId.toString())).isEqualTo(1);
+                assertMissing(applicationContext, StreamKind.ATTEMPT, followerId);
+            }
+
+            input.awaitEmptyGroup();
+            input.observations.clear();
+            replayTestStore.truncate("endpoint_health");
+            replayTestStore.truncate("endpoint_circuit_breaker");
+            input.seed(partition(blocked), failures.getFirst().offset());
+            try (ConfigurableApplicationContext applicationContext = startWithStore(replayTestStore)) {
+                input.start(applicationContext);
+                for (RecordMetadata recordMetadata : failures) {
+                    assertSuccess(input.next(), recordMetadata);
+                }
+                assertSuccess(input.next(), blocked);
+                assertSuccess(input.next(), follower);
+                input.awaitCommit(follower);
+                Assertions.assertThat(applicationContext.getBean(EndpointCircuitBreakerRepository.class).findByKey(ENDPOINT_HEALTH_KEY))
+                        .contains(EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 2L, Instant.parse("2026-01-01T12:05:00Z")));
             }
         }
     }

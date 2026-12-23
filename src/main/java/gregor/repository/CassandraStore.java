@@ -6,7 +6,14 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Statement;
 
-public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements, EndpointHealthStatements endpointHealthStatements) {
+public record CassandraStore(
+        CqlSession cqlSession,
+        PreparedStatement insertOccurrence,
+        PreparedStatement insertLocator,
+        ReplayCommandStatements replayCommandStatements,
+        EndpointHealthStatements endpointHealthStatements,
+        EndpointCircuitBreakerStatements endpointCircuitBreakerStatements
+) {
 
     ResultSet execute(Statement<?> statement) {
         // Spring manages the shared session's lifecycle.
@@ -44,7 +51,8 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
                         """.formatted(occurrences)
                 ),
                 ReplayCommandStatements.prepare(cqlSession, occurrences),
-                EndpointHealthStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_health")
+                EndpointHealthStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_health"),
+                EndpointCircuitBreakerStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_circuit_breaker")
         );
     }
 
@@ -95,6 +103,15 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
         cqlSession.execute(
                 """
                 CREATE CUSTOM INDEX IF NOT EXISTS endpoint_health_state_idx ON %s.endpoint_health (state) USING 'StorageAttachedIndex'
+                """.formatted(qualifiedKeyspace)
+        );
+        cqlSession.execute(
+                """
+                CREATE TABLE IF NOT EXISTS %s.endpoint_circuit_breaker (
+                    tenant_id uuid, endpoint_id uuid, revision bigint, state text,
+                    opened_at timestamp, open_until timestamp, closed_at timestamp,
+                    PRIMARY KEY ((tenant_id, endpoint_id))
+                )
                 """.formatted(qualifiedKeyspace)
         );
         cqlSession.execute(

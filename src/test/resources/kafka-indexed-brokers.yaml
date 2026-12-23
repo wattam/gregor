@@ -47,3 +47,9 @@ gregor:
         response-timeout: 5s
         receiver-timestamp-tolerance: 5m
         maximum-attempts: 4
+        circuit-breaker:
+            failure-threshold: 5
+            failure-window: 24h
+            cooldown: 1m
+            half-open-success-threshold: 1
+            half-open-maximum-probes: 1

@@ -126,10 +126,27 @@ final class CassandraTestRows {
     }
 
     void mutateHealth(EndpointHealthKey endpointHealthKey, String assignment) {
+        this.mutate("endpoint_health", endpointHealthKey, assignment);
+    }
+
+    Map<String, Object> circuitBreakerRow(EndpointHealthKey endpointHealthKey) {
+        return this.circuitBreakerRows(endpointHealthKey).getFirst();
+    }
+
+    List<Map<String, Object>> circuitBreakerRows(EndpointHealthKey endpointHealthKey) {
+        String cql = "SELECT revision, state, opened_at, open_until, closed_at, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_circuit_breaker") + " WHERE tenant_id = ? AND endpoint_id = ?";
+        return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
+    }
+
+    void mutateCircuitBreaker(EndpointHealthKey endpointHealthKey, String assignment) {
+        this.mutate("endpoint_circuit_breaker", endpointHealthKey, assignment);
+    }
+
+    private void mutate(String tableName, EndpointHealthKey endpointHealthKey, String assignment) {
         // A conditional update is ordered after the conditional write that it corrupts.
-        Row row = this.query("UPDATE " + this.table("endpoint_health") + " SET " + assignment + " WHERE tenant_id = ? AND endpoint_id = ? IF EXISTS", endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).getFirst();
+        Row row = this.query("UPDATE " + this.table(tableName) + " SET " + assignment + " WHERE tenant_id = ? AND endpoint_id = ? IF EXISTS", endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).getFirst();
         if (!row.getBoolean("[applied]")) {
-            throw new AssertionError("Health fixture was not changed: " + assignment);
+            throw new AssertionError("Fixture row was not changed in " + tableName + ": " + assignment);
         }
     }
 
@@ -159,7 +176,19 @@ final class CassandraTestRows {
     }
 
     static boolean isHealthWrite(Statement<?> statement) {
-        return Strings.CI.startsWithAny(cql(statement), "INSERT", "UPDATE") && Strings.CS.contains(cql(statement), ".endpoint_health");
+        return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_health");
+    }
+
+    static boolean isCircuitBreakerSelect(Statement<?> statement) {
+        return isSelect(statement) && Strings.CS.contains(cql(statement), ".endpoint_circuit_breaker");
+    }
+
+    static boolean isCircuitBreakerWrite(Statement<?> statement) {
+        return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_circuit_breaker");
+    }
+
+    private static boolean isWrite(Statement<?> statement) {
+        return Strings.CI.startsWithAny(cql(statement), "INSERT", "UPDATE");
     }
 
     static List<Statement<?>> observedStatements(CqlSession cqlSession) {

@@ -1,6 +1,6 @@
 # Gregor
 
-Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, dead-letter occurrences, and replay commands.
+Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, circuit breaker state, dead-letter occurrences, and replay commands.
 
 ## Run locally
 
@@ -30,6 +30,11 @@ Gregor creates the Cassandra keyspace, tables, health signal type, replay index,
 | `WEBHOOK_RESPONSE_TIMEOUT` | `5s` |
 | `WEBHOOK_RECEIVER_TIMESTAMP_TOLERANCE` | `5m` |
 | `WEBHOOK_MAXIMUM_ATTEMPTS` | `4` |
+| `WEBHOOK_CIRCUIT_BREAKER_FAILURE_THRESHOLD` | `5` |
+| `WEBHOOK_CIRCUIT_BREAKER_FAILURE_WINDOW` | `24h` |
+| `WEBHOOK_CIRCUIT_BREAKER_COOLDOWN` | `1m` |
+| `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD` | `1` |
+| `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES` | `1` |
 | `KAFKA_LISTENER_CONCURRENCY` | `1` |
 | `KAFKA_SOURCE_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
 | `KAFKA_RETRY_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
@@ -141,7 +146,7 @@ For source and retry records, publication and commit order depend on the HTTP re
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
 
-Two separate consumers write to Cassandra. One persists attempts and updates endpoint health. The other persists dead-letter occurrences. Delivery offset commits do not wait for these writes.
+Two separate consumers write to Cassandra. One persists attempts and updates endpoint health and the circuit breaker. The other persists dead-letter occurrences. Delivery offset commits do not wait for these writes.
 
 A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same tenant, event, endpoint, and replay generation.
 
@@ -194,9 +199,9 @@ Recent failures are the newest 10 failures among the retained signals. They stay
 
 `attemptedAt` comes from the Gregor worker clock. A future-dated attempt can push valid signals out of the window. Keep clocks synchronized within one second.
 
-The consumer confirms the attempt row, then the health update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. Webhook delivery does not wait.
+The consumer confirms the attempt row, then the health update, then the circuit breaker update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. Webhook delivery does not wait.
 
-A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild the table to recover.
+A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild endpoint health and circuit breakers to recover.
 
 Inspect one record:
 
@@ -269,7 +274,7 @@ curl 'http://localhost:8080/api/endpoint-health?tenantId=00000000-0000-0000-0000
 }
 ```
 
-An item with `invalid: true` is a record that also blocks the projection. Rebuild the table to recover.
+An item with `invalid: true` is a record that also blocks the projection. Rebuild endpoint health and circuit breakers to recover.
 
 | Status | Title | Cause |
 |---:|---|---|
@@ -316,9 +321,89 @@ Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endp
 
 Metrics and logs are best effort. The API is the authority. An unconfirmed write or a crash can lose a transition. A rebuild records its transitions again.
 
-### Rebuild endpoint health
+## Endpoint circuit breaker
 
-A rebuild deletes the health of every endpoint and recreates it from the attempts still in the `persist-delivery-attempt` topic. **Health that depends on attempts older than the topic retention is lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update.
+Gregor keeps circuit breaker state for each tenant and endpoint in the Cassandra table `endpoint_circuit_breaker`. The table is the only authority for breaker state. The breaker is advisory: no delivery decision reads it. HTTP requests, retries, dead letters, and delivery offset commits are the same in every breaker state.
+
+| Property under `gregor.webhook.circuit-breaker` | Valid values |
+|---|---|
+| `failure-threshold` | `1` through `100` |
+| `failure-window` | `1ms` through `24h` |
+| `cooldown` | `1ms` through `24h` |
+| `half-open-success-threshold` | `1` through `100` |
+| `half-open-maximum-probes` | `1` through `100`, and at least `half-open-success-threshold` |
+
+Durations must be whole milliseconds. Invalid configuration fails startup. `half-open-maximum-probes` is the maximum number of probes per cooldown window. It is validated and currently has no effect. A configuration change affects later transitions only. It never changes a stored `open_until`.
+
+### Breaker states
+
+| State | Meaning |
+|---|---|
+| `CLOSED` | No row, or a stored `CLOSED` row |
+| `OPEN` | A stored `OPEN` row before `open_until` |
+| `HALF_OPEN` | A stored `OPEN` row at or after `open_until`. This state is derived and never stored. |
+
+The breaker uses the signals retained in `endpoint_health`, in the same order. It does not use the health state. Signals that health no longer retains do not count.
+
+- **Opening:** the breaker opens when the newest unbroken run of failures reaches `failure-threshold`. Only failures within `failure-window` of the newest signal count, including a failure exactly at the limit. After a closing, only signals after `closed_at` count. `opened_at` is the time of the newest failure. `open_until` is `opened_at` plus `cooldown`.
+- **Cooldown:** signals before `open_until` are ignored, including successes.
+- **Recovery:** signals at or after `open_until` are processed oldest to newest. `half-open-success-threshold` consecutive successes close the breaker, and `closed_at` is the time of the last one. An earlier failure reopens it with a new cooldown from that failure.
+
+Late signals before `open_until`, or not after `closed_at`, never change the breaker. Health and the breaker can differ: health can be `HEALTHY` while the breaker is still `OPEN`.
+
+Transitions use `attemptedAt` and stored breaker times, never the wall clock. Only the derived `HALF_OPEN` state depends on the current time. `attemptedAt` comes from the Gregor worker clock. A future-dated attempt can extend the open period by the clock error.
+
+`PERMANENT_FAILURE` counts as a failure. Event-specific `4xx` responses can therefore open the breaker of an endpoint that accepts other events.
+
+### Breaker storage and failure behavior
+
+The table key is `((tenant_id, endpoint_id))`. Rows have a revision and no TTL. The first opening creates the row. An evaluation without a transition writes nothing. An existing endpoint is evaluated when its next attempt record is processed.
+
+Any `persist-delivery-attempt` consumer instance can write. Each cycle reads the breaker and then the health record at `LOCAL_SERIAL`. A write applies only if the row is still absent or still has the revision that was read. A lost or unknown write result starts a new cycle, for at most 10 cycles. An interrupted thread starts no further cycle.
+
+Every processed attempt record evaluates the breaker, including a duplicate. Redelivery after a crash between the health and breaker writes completes the missing update. After a restart, evaluation continues from the stored row, and a stored cooldown keeps its deadline.
+
+If a breaker update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait. Webhook delivery does not wait. A missing or invalid health record also makes the update unconfirmed.
+
+A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, or a missing required timestamp blocks its partition. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
+
+Inspect one row:
+
+```bash
+docker compose exec -T cassandra cqlsh -e 'SELECT * FROM gregor.endpoint_circuit_breaker
+WHERE tenant_id = 00000000-0000-0000-0000-000000000001
+  AND endpoint_id = 00000000-0000-0000-0000-000000000002;'
+```
+
+### Circuit breaker metric and log
+
+The counter `gregor.endpoint.circuit.breaker.transitions` counts confirmed transitions:
+
+| `from` | `to` |
+|---|---|
+| `CLOSED` | `OPEN` |
+| `HALF_OPEN` | `OPEN` |
+| `HALF_OPEN` | `CLOSED` |
+
+```bash
+curl http://localhost:8080/actuator/metrics/gregor.endpoint.circuit.breaker.transitions
+```
+
+The path returns `404` before the first transition since startup. One confirmed write records one transition, from the effective state at the signal times to the stored result.
+
+Each transition also writes one `INFO` line:
+
+```text
+Endpoint circuit breaker transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=CLOSED] [to=OPEN]
+```
+
+Metrics and logs are best effort. The table is the authority. An unconfirmed write or a crash can lose a transition. A rebuild records its transitions again.
+
+### Rebuild endpoint health and circuit breakers
+
+A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update.
+
+Rebuilt breaker state can differ from the earlier state, because late arrival and configuration changes affect which transitions occurred. A rebuild can store an `OPEN` breaker whose `open_until` is already in the past.
 
 1. Stop Gregor.
 2. Wait until the consumer group state is `Empty`:
@@ -327,10 +412,10 @@ A rebuild deletes the health of every endpoint and recreates it from the attempt
     docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --state --group persist-delivery-attempt
     ```
 
-3. Clear only the health table. Replace `gregor` if `CASSANDRA_KEYSPACE` is set:
+3. Clear the health and circuit breaker tables together. Replace `gregor` if `CASSANDRA_KEYSPACE` is set:
 
     ```bash
-    docker compose exec -T cassandra cqlsh -e 'TRUNCATE gregor.endpoint_health;'
+    docker compose exec -T cassandra cqlsh -e 'TRUNCATE gregor.endpoint_health; TRUNCATE gregor.endpoint_circuit_breaker;'
     ```
 
 4. Reset the group to the earliest offsets:
@@ -358,7 +443,7 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 | Topic | Retention at creation | Producer | Consumer group |
 |---|---|---|---|
 | `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
-| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence and endpoint health (`persist-delivery-attempt`) |
+| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence, endpoint health, and circuit breaker (`persist-delivery-attempt`) |
 | `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
 | `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
 | `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
@@ -374,7 +459,7 @@ The canonical occurrence stores the Kafka record's metadata timestamp at millise
 
 A replay command (kind `2`) uses the locator's address apart from the row kind. Its existence records acceptance. Admission atomically checks the exact canonical row and locator and inserts a TTL-free command without rewriting or extending those source cells. The pending payload lives independently of the source. After acknowledgement and Cassandra confirmation, the command retains metadata and publication time, but not the schema ID or datum bytes.
 
-Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. The attempt consumer also requires a confirmed endpoint health update. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
+Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. The attempt consumer also requires a confirmed endpoint health update and a confirmed circuit breaker update. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
 
 On reconnect or resume, each persistence consumer retries the pending record before later records on the partition. A process restart uses broker commits or the earliest retained offset if the commit is missing or out of range. A persistently invalid record blocks its partition while retained. Gregor does not skip or quarantine failed records.
 

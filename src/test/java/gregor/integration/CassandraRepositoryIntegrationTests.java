@@ -105,7 +105,7 @@ class CassandraRepositoryIntegrationTests {
                 Assertions.assertThat(deadLetterOccurrenceRepository.findById(occurrenceId)).isEmpty();
 
                 Assertions.assertThat(applicationContext.getBean(CqlSession.class).getKeyspace()).isEmpty();
-                Assertions.assertThat(tablesIn(cqlSession, keyspace)).containsExactlyInAnyOrder("delivery_attempt", "dead_letter_occurrence", "endpoint_health");
+                Assertions.assertThat(tablesIn(cqlSession, keyspace)).containsExactlyInAnyOrder("delivery_attempt", "dead_letter_occurrence", "endpoint_health", "endpoint_circuit_breaker");
                 CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
                 Row keyspaceRow = cassandraTestRows.query("SELECT durable_writes, replication FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).getFirst();
                 Assertions.assertThat(keyspaceRow.getBoolean("durable_writes")).isTrue();
@@ -142,6 +142,18 @@ class CassandraRepositoryIntegrationTests {
                         .containsExactlyInAnyOrder(
                                 Assertions.tuple("endpoint_health_tenant_id_idx", Map.of("class_name", "StorageAttachedIndex", "target", "tenant_id")),
                                 Assertions.tuple("endpoint_health_state_idx", Map.of("class_name", "StorageAttachedIndex", "target", "state"))
+                        );
+                assertKeys(cassandraTestRows, keyspace, "endpoint_circuit_breaker", "tenant_id:partition_key:0:none", "endpoint_id:partition_key:1:none");
+                Assertions.assertThat(cassandraTestRows.query("SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_circuit_breaker'", keyspace))
+                        .extracting(row -> row.getString("column_name"), row -> row.getString("type"))
+                        .containsExactlyInAnyOrder(
+                                Assertions.tuple("tenant_id", "uuid"),
+                                Assertions.tuple("endpoint_id", "uuid"),
+                                Assertions.tuple("revision", "bigint"),
+                                Assertions.tuple("state", "text"),
+                                Assertions.tuple("opened_at", "timestamp"),
+                                Assertions.tuple("open_until", "timestamp"),
+                                Assertions.tuple("closed_at", "timestamp")
                         );
                 Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace)).singleElement().satisfies(row -> {
                     Assertions.assertThat(row.getString("type_name")).isEqualTo("endpoint_health_signal");

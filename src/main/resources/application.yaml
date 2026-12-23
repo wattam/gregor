@@ -31,6 +31,12 @@ gregor:
         response-timeout: ${WEBHOOK_RESPONSE_TIMEOUT:5s}
         receiver-timestamp-tolerance: ${WEBHOOK_RECEIVER_TIMESTAMP_TOLERANCE:5m}
         maximum-attempts: ${WEBHOOK_MAXIMUM_ATTEMPTS:4}
+        circuit-breaker:
+            failure-threshold: ${WEBHOOK_CIRCUIT_BREAKER_FAILURE_THRESHOLD:5}
+            failure-window: ${WEBHOOK_CIRCUIT_BREAKER_FAILURE_WINDOW:24h}
+            cooldown: ${WEBHOOK_CIRCUIT_BREAKER_COOLDOWN:1m}
+            half-open-success-threshold: ${WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD:1}
+            half-open-maximum-probes: ${WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES:1}
 
 camel:
     component:

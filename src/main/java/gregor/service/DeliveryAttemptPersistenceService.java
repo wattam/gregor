@@ -7,6 +7,7 @@ import gregor.avro.DeliveryFailureType;
 import gregor.component.UuidParser;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttemptKey;
+import gregor.entity.EndpointHealthKey;
 import gregor.repository.DeliveryAttemptRepository;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
@@ -25,6 +26,7 @@ public class DeliveryAttemptPersistenceService {
 
     private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final EndpointHealthService endpointHealthService;
+    private final EndpointCircuitBreakerService endpointCircuitBreakerService;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
         DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(
@@ -48,6 +50,7 @@ public class DeliveryAttemptPersistenceService {
                 deliveryAttempt.getDeadLettered()
         ));
         this.endpointHealthService.project(storedDeliveryAttempt);
+        this.endpointCircuitBreakerService.evaluate(new EndpointHealthKey(storedDeliveryAttempt.tenantId(), storedDeliveryAttempt.endpointId()));
     }
 
     private static UUID parseId(String id) {
