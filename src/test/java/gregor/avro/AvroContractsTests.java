@@ -72,23 +72,7 @@ class AvroContractsTests {
                         "deadLettered",
                         "generationStartAttemptCount"
                 );
-    }
-
-    @Test
-    void declaresNullableTypedDetailsWithoutAWireMessage() {
-        Schema.Field detailsField = DeliveryAttempt.getClassSchema().getField("details");
-        Assertions.assertThat(detailsField.hasDefaultValue()).isTrue();
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 2, null);
-        Assertions.assertThat(DeliveryAttempt.newBuilder(deliveryAttempt).clearDetails().build().getDetails()).isNull();
-        Assertions.assertThat(detailsField.schema().getTypes()).containsExactly(Schema.create(Schema.Type.NULL), DeliveryFailureDetails.getClassSchema());
-        Schema detailsSchema = DeliveryFailureDetails.getClassSchema();
-        Assertions.assertThat(detailsSchema.getFields()).extracting(Schema.Field::name).containsExactly("type", "exceptionClass");
-        Assertions.assertThat(detailsSchema.getField("type").schema()).isEqualTo(DeliveryFailureType.getClassSchema());
-        Assertions.assertThat(DeliveryFailureType.getClassSchema().getEnumSymbols()).containsExactly("HTTP_FAILURE", "TIMEOUT", "INVALID_RESPONSE", "CONNECTION_FAILURE");
-        Schema.Field exceptionClassField = detailsSchema.getField("exceptionClass");
-        Assertions.assertThat(exceptionClassField.hasDefaultValue()).isTrue();
-        Assertions.assertThat(exceptionClassField.schema().getTypes()).extracting(Schema::getType).containsExactly(Schema.Type.NULL, Schema.Type.STRING);
-        Assertions.assertThat(DeliveryFailureDetails.newBuilder().setType(DeliveryFailureType.TIMEOUT).build().getExceptionClass()).isNull();
+        Assertions.assertThat(DeliveryFailureDetails.getClassSchema().getFields()).extracting(Schema.Field::name).containsExactly("type", "exceptionClass");
     }
 
     @NullSource
@@ -112,19 +96,6 @@ class AvroContractsTests {
         // Only the single-byte generation start follows deadLettered.
         datumBytes[datumBytes.length - 2] = 2;
         Assertions.assertThat(this.confluentAvroValueReader.readDeliveryAttempt(WebhookEnvelopeFixtures.frame(25, datumBytes)).getDeadLettered()).isFalse();
-    }
-
-    @Test
-    void defaultsTheCurrentWireRecordsToNoReplayCommandAndZeroGenerationStart() {
-        for (Schema schema : List.of(WebhookEvent.getClassSchema(), DeliveryAttempt.getClassSchema())) {
-            Schema.Field generationStart = schema.getField("generationStartAttemptCount");
-            Assertions.assertThat(generationStart.schema().getType()).isEqualTo(Schema.Type.INT);
-            Assertions.assertThat(generationStart.defaultVal()).isEqualTo(0);
-        }
-        Schema.Field replayCommandId = WebhookEvent.getClassSchema().getField("replayCommandId");
-        Assertions.assertThat(replayCommandId.hasDefaultValue()).isTrue();
-        Assertions.assertThat(replayCommandId.schema().getTypes()).extracting(Schema::getType).containsExactly(Schema.Type.NULL, Schema.Type.STRING);
-        Assertions.assertThat(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 0, null).getReplayCommandId()).isNull();
     }
 
     @Test

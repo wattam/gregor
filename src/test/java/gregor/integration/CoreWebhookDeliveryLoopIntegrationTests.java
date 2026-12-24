@@ -100,7 +100,7 @@ import java.util.stream.Stream;
 
 @Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"gregor.webhook.maximum-attempts=4", "gregor.kafka.source-concurrency=2", "gregor.webhook.circuit-breaker.failure-threshold=100"})
 class CoreWebhookDeliveryLoopIntegrationTests {
 
@@ -153,7 +153,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> INGEST_ENDPOINT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
-        dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
+        dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "3s");
     }
 
     // The controlled clock never reaches the eligibility of some leftover events.

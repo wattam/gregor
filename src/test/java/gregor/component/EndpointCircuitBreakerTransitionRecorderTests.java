@@ -11,7 +11,6 @@ import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
-import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.assertj.core.api.Assertions;
@@ -79,7 +78,7 @@ class EndpointCircuitBreakerTransitionRecorderTests {
 
     @Test
     void writesOneFixedWarningWhenTheCounterFails() {
-        new EndpointCircuitBreakerTransitionRecorder(failingMeterRegistry()).recordTransition(null, OPEN_ENDPOINT_CIRCUIT_BREAKER);
+        new EndpointCircuitBreakerTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, OPEN_ENDPOINT_CIRCUIT_BREAKER);
 
         Assertions.assertThat(this.listAppender.list).satisfiesExactly(
                 loggingEvent -> assertLog(loggingEvent, Level.INFO, MESSAGE_PREFIX + "[from=CLOSED] [to=OPEN]"),
@@ -100,21 +99,12 @@ class EndpointCircuitBreakerTransitionRecorderTests {
     void returnsNormallyWhenTheCounterAndTheLogFail() {
         this.failLogging();
 
-        Assertions.assertThatCode(() -> new EndpointCircuitBreakerTransitionRecorder(failingMeterRegistry()).recordTransition(null, OPEN_ENDPOINT_CIRCUIT_BREAKER)).doesNotThrowAnyException();
+        Assertions.assertThatCode(() -> new EndpointCircuitBreakerTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, OPEN_ENDPOINT_CIRCUIT_BREAKER)).doesNotThrowAnyException();
     }
 
     private void failLogging() {
         Mockito.doThrow(new IllegalStateException("private log detail")).when(this.failingAppender).doAppend(Mockito.any());
         this.logger.addAppender(this.failingAppender);
-    }
-
-    private static MeterRegistry failingMeterRegistry() {
-        return Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
     }
 
     private void assertSingleTransition(String from, String to) {

@@ -25,7 +25,7 @@ import java.util.function.UnaryOperator;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class LiveTestApplication {
 
-    private static final String CASSANDRA_DRIVER_CONFIG = "cassandra-integration";
+    static final String CASSANDRA_DRIVER_CONFIG = "cassandra-integration";
 
     static ConfigurableApplicationContext start(String retention) {
         return start(retention, Clock.systemUTC(), UnaryOperator.identity());
@@ -36,8 +36,7 @@ final class LiveTestApplication {
                 "--camel.main.auto-startup=false",
                 "--camel.component.kafka.shutdown-timeout=1000",
                 "--gregor.kafka.listener-concurrency=1",
-                "--gregor.kafka.topics.dead-letter-retention=" + retention,
-                "--spring.cassandra.config=classpath:" + CASSANDRA_DRIVER_CONFIG + ".conf"
+                "--gregor.kafka.topics.dead-letter-retention=" + retention
         ));
         List<String> overrideArguments = List.of(overrides);
         if (overrideArguments.stream().noneMatch(argument -> Strings.CS.startsWith(argument, "--spring.kafka.admin.auto-create="))) {
@@ -47,7 +46,7 @@ final class LiveTestApplication {
         return new SpringApplicationBuilder(Application.class)
                 .web(WebApplicationType.NONE)
                 .initializers(
-                        new KafkaFixtureBrokerInitializer(),
+                        new LiveInfrastructureInitializer(),
                         applicationContext -> {
                             GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
                             genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));

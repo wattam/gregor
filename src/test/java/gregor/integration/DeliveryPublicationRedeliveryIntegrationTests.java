@@ -84,7 +84,7 @@ import java.util.function.BiFunction;
 @UseAdviceWith
 @CamelSpringBootTest
 @Import(CassandraTestRows.class)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.NONE,

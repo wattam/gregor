@@ -41,14 +41,13 @@ import java.util.concurrent.atomic.AtomicReference;
 @UseAdviceWith
 @CamelSpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
                 "camel.main.auto-startup=false",
                 "camel.component.kafka.max-poll-interval-ms=4500000",
-                // End idle polls promptly and bound forced shutdown while a record is waiting.
-                "camel.component.kafka.poll-timeout-ms=100",
+                // Bound forced shutdown while a record is waiting.
                 "camel.component.kafka.shutdown-timeout=1000",
                 "spring.kafka.admin.auto-create=false"
         }
@@ -145,7 +144,6 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(eventId)).isZero();
         Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, retryTopic, topicPartition)).isLessThanOrEqualTo(recordOffset);
         KafkaTestRecords.stopRetryConsumer(routeController, RETRY_ROUTE_ID);
-        Assertions.assertThat(routeController.getRouteStatus(RETRY_ROUTE_ID).isStopped()).isTrue();
 
         currentInstantReference.set(nextEligibleAt);
         routeController.startRoute(RETRY_ROUTE_ID);

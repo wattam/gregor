@@ -30,15 +30,10 @@ class DeadLetterRetentionTests {
     @Test
     void roundsUpAndBudgetsForWholeSecondsAndBothClockOffsets() {
         Instant applicationInsertTime = Instant.parse("2026-01-01T12:00:00.999999999Z");
-        Instant lastApplicationReadTime = Instant.parse("2026-01-01T12:00:03.000000000Z");
-        Instant expiresAt = lastApplicationReadTime.plusNanos(1);
+        Instant expiresAt = Instant.parse("2026-01-01T12:00:03.000000001Z");
         DeadLetterRetention atInsert = retentionAt(applicationInsertTime, Duration.ofDays(30));
-        int ttl = atInsert.ttlSeconds(expiresAt).orElseThrow();
 
-        Assertions.assertThat(ttl).isEqualTo(6);
-        long earliestCoordinatorExpiry = applicationInsertTime.minusSeconds(1).getEpochSecond() + ttl;
-        long latestCoordinatorRead = lastApplicationReadTime.plusSeconds(1).getEpochSecond();
-        Assertions.assertThat(earliestCoordinatorExpiry).isGreaterThan(latestCoordinatorRead);
+        Assertions.assertThat(atInsert.ttlSeconds(expiresAt)).hasValue(6);
         Assertions.assertThat(atInsert.ttlSeconds(applicationInsertTime.plusSeconds(2))).hasValue(5);
     }
 

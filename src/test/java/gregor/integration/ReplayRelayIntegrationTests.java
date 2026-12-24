@@ -81,7 +81,7 @@ class ReplayRelayIntegrationTests {
             UUID occurrenceId;
             UUID commandId;
             try (
-                    LiveReplayApplication application = new LiveReplayApplication("8s", clock, bean -> bean, replayTestStore.option());
+                    LiveReplayApplication application = new LiveReplayApplication("5s", clock, bean -> bean, replayTestStore.option());
                     ServerSocket unavailableBroker = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                     ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor()
             ) {
@@ -112,7 +112,7 @@ class ReplayRelayIntegrationTests {
                 Assertions.assertThat(application.post(occurrenceId).getStatus()).isEqualTo(404);
             }
 
-            try (LiveReplayApplication restartedApplication = new LiveReplayApplication("8s", clock, bean -> bean, replayTestStore.option()); KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(offsets)) {
+            try (LiveReplayApplication restartedApplication = new LiveReplayApplication("5s", clock, bean -> bean, replayTestStore.option()); KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(offsets)) {
                 startRelay(restartedApplication);
                 ConsumerRecord<String, Object> record = KafkaTestRecords.awaitRecord(kafkaConsumer, sourceEvent.getEventId());
                 assertReplay(record, sourceEvent, commandId);

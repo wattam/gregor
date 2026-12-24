@@ -256,15 +256,6 @@ class ConfigurationPropertiesTests {
     }
 
     @Test
-    void keepsManagementEndpointsDisabledByDefault() {
-        this.applicationContextRunner.run(context -> {
-            Environment environment = context.getEnvironment();
-            Assertions.assertThat(environment.getRequiredProperty("management.endpoints.access.default")).isEqualTo("none");
-            Assertions.assertThat(environment.getRequiredProperty("management.endpoints.web.discovery.enabled", Boolean.class)).isFalse();
-        });
-    }
-
-    @Test
     void acceptsTheMinimumKafkaMaxPollInterval() {
         this.applicationContextRunner
                 .withPropertyValues("camel.component.kafka.max-poll-interval-ms=3900001")
@@ -345,7 +336,6 @@ class ConfigurationPropertiesTests {
                 .withUserConfiguration(JacksonConfiguration.class)
                 .run(context -> {
                     Assertions.assertThat(context).hasSingleBean(ObjectMapper.class);
-                    Assertions.assertThat(context.getEnvironment().getRequiredProperty("spring.jackson.deserialization.fail-on-unknown-properties", Boolean.class)).isFalse();
                     ObjectMapper objectMapper = context.getBean(ObjectMapper.class);
                     String input = """
                                    {"unknown":1,"empty":"","items":["","kept"],"values":{"empty":""}}

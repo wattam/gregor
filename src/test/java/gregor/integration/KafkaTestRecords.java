@@ -74,6 +74,10 @@ final class KafkaTestRecords {
         return endOffsets(adminClient, RETRY_TOPICS);
     }
 
+    static Map<TopicPartition, Long> forTopic(Map<TopicPartition, Long> offsets, String topic) {
+        return offsets.entrySet().stream().filter(entry -> Objects.equals(entry.getKey().topic(), topic)).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
     static void drainRetries(AdminClient adminClient, RouteController routeController, Map<TopicPartition, Long> offsetsBefore, AtomicReference<Instant> currentInstantReference) throws Exception {
         Map<TopicPartition, Long> pendingOffsets = new HashMap<>();
         for (Map.Entry<TopicPartition, Long> entry : retryEndOffsets(adminClient).entrySet()) {
@@ -199,6 +203,8 @@ final class KafkaTestRecords {
         properties.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers());
         properties.put(ConsumerConfig.GROUP_ID_CONFIG, "gregor-test-observer-" + UUID.randomUUID());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        // A closing consumer waits for its pending fetch.
+        properties.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 50);
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         KafkaConsumer<String, T> kafkaConsumer = new KafkaConsumer<>(properties);
         kafkaConsumer.assign(offsets.keySet());
@@ -254,7 +260,7 @@ final class KafkaTestRecords {
         awaitCommit(adminClient, topicPartition.topic(), topicPartition, recordOffset);
     }
 
-    private static void awaitCommit(AdminClient adminClient, String groupId, TopicPartition topicPartition, long recordOffset) throws Exception {
+    static void awaitCommit(AdminClient adminClient, String groupId, TopicPartition topicPartition, long recordOffset) throws Exception {
         Instant deadline = Instant.now().plusSeconds(20);
         while (Instant.now().isBefore(deadline)) {
             if (committedOffset(adminClient, groupId, topicPartition) > recordOffset) {

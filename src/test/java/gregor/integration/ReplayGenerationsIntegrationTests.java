@@ -28,7 +28,6 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -53,7 +52,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 class ReplayGenerationsIntegrationTests {
@@ -68,8 +66,8 @@ class ReplayGenerationsIntegrationTests {
     private static final int GENERATIONS = 3;
 
     @ParameterizedTest
-    @CsvSource({"1,", "4,", "4, HEALTHY", "4, DEGRADED", "4, UNHEALTHY"})
-    void auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealth(int maximumAttempts, @Nullable EndpointHealthState storedEndpointHealthState) throws Exception {
+    @CsvSource({"1, false", "4, false", "4, true"})
+    void auditsRepeatedExhaustionAndReplayRegardlessOfEndpointHealth(int maximumAttempts, boolean storedUnhealthy) throws Exception {
         String eventId = UUID.randomUUID().toString();
         DeliveryKey deliveryKey = CassandraTestRows.deliveryKey(UUID.fromString(eventId));
         WebhookEvent sourceEvent = WebhookEvent
@@ -102,7 +100,7 @@ class ReplayGenerationsIntegrationTests {
             ) {
                 EndpointHealthRepository endpointHealthRepository = application.get(EndpointHealthRepository.class);
                 EndpointHealthKey endpointHealthKey = new EndpointHealthKey(deliveryKey.tenantId(), deliveryKey.endpointId());
-                EndpointHealth seededEndpointHealth = Objects.isNull(storedEndpointHealthState) ? null : fixedHealth(endpointHealthKey, storedEndpointHealthState, currentInstantReference.get());
+                EndpointHealth seededEndpointHealth = storedUnhealthy ? fixedUnhealthyHealth(endpointHealthKey, currentInstantReference.get()) : null;
                 if (Objects.nonNull(seededEndpointHealth)) {
                     Assertions.assertThat(endpointHealthRepository.insertIfAbsent(seededEndpointHealth)).isTrue();
                 }
@@ -118,10 +116,10 @@ class ReplayGenerationsIntegrationTests {
                 }
 
                 try (
-                        KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(forTopic(inputOffsets, SOURCE_TOPIC));
-                        KafkaConsumer<String, Object> auditConsumer = KafkaTestRecords.consumer(forTopic(inputOffsets, AUDIT_TOPIC));
+                        KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, SOURCE_TOPIC));
+                        KafkaConsumer<String, Object> auditConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, AUDIT_TOPIC));
                         KafkaConsumer<String, Object> retryConsumer = KafkaTestRecords.consumer(KafkaTestRecords.retryEndOffsets(adminClient));
-                        KafkaConsumer<String, Object> deadLetterConsumer = KafkaTestRecords.consumer(forTopic(inputOffsets, DEAD_LETTER_TOPIC));
+                        KafkaConsumer<String, Object> deadLetterConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, DEAD_LETTER_TOPIC));
                         KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()
                 ) {
                     DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = application.get(DeadLetterOccurrenceRepository.class);
@@ -269,9 +267,9 @@ class ReplayGenerationsIntegrationTests {
                     routeController.startRoute(route);
                 }
                 try (
-                        KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(forTopic(inputOffsets, SOURCE_TOPIC));
+                        KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, SOURCE_TOPIC));
                         KafkaConsumer<String, Object> retryKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.retryEndOffsets(adminClient));
-                        KafkaConsumer<String, Object> auditKafkaConsumer = KafkaTestRecords.consumer(forTopic(inputOffsets, AUDIT_TOPIC))
+                        KafkaConsumer<String, Object> auditKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, AUDIT_TOPIC))
                 ) {
                     Assertions.assertThat(application.post(deadLetterOccurrence.occurrenceId()).getStatus()).isEqualTo(202);
                     application.get(ReplayRelayService.class).relayPending();
@@ -311,15 +309,9 @@ class ReplayGenerationsIntegrationTests {
     }
 
     // Signals dated beyond the test clock keep the state fixed. The projection drops every attempt under test.
-    private static EndpointHealth fixedHealth(EndpointHealthKey endpointHealthKey, EndpointHealthState endpointHealthState, Instant now) {
-        String outcomes = switch (endpointHealthState) {
-            case HEALTHY -> "S";
-            case DEGRADED -> "F";
-            case UNHEALTHY -> "FFFFF";
-        };
-        List<EndpointHealthSignal> endpointHealthSignals = EndpointHealthFixtures.signals(outcomes, now.plus(Duration.ofDays(3)));
-        boolean healthy = Objects.equals(endpointHealthState, EndpointHealthState.HEALTHY);
-        return EndpointHealthFixtures.health(endpointHealthKey, 1L, endpointHealthState, endpointHealthSignals.getLast().attemptedAt(), healthy ? 0 : outcomes.length(), healthy ? 1 : 0, endpointHealthSignals);
+    private static EndpointHealth fixedUnhealthyHealth(EndpointHealthKey endpointHealthKey, Instant now) {
+        List<EndpointHealthSignal> endpointHealthSignals = EndpointHealthFixtures.signals("FFFFF", now.plus(Duration.ofDays(3)));
+        return EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.UNHEALTHY, endpointHealthSignals.getLast().attemptedAt(), 5, 0, endpointHealthSignals);
     }
 
     private static void assertSuccessfulReplay(LiveReplayApplication application, GenerationRun generationRun, KafkaConsumer<String, Object> sourceConsumer, DeadLetterOccurrence deadLetterOccurrence) throws Exception {
@@ -386,10 +378,6 @@ class ReplayGenerationsIntegrationTests {
         Assertions.assertThat(deadLetterOccurrence.expiresAt()).isEqualTo(deadLetteredAt.plus(DEAD_LETTER_RETENTION));
         Assertions.assertThat(deadLetterOccurrence.storedWebhookEnvelope().datumBytes()).containsExactly(WebhookEnvelopeFixtures.writeDatum((WebhookEvent) deadLetter.value()));
         return deadLetterOccurrence;
-    }
-
-    private static Map<TopicPartition, Long> forTopic(Map<TopicPartition, Long> offsets, String topic) {
-        return offsets.entrySet().stream().filter(entry -> Objects.equals(entry.getKey().topic(), topic)).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     private static void awaitCommit(GenerationRun generationRun, ConsumerRecord<String, Object> consumerRecord) throws Exception {

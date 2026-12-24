@@ -8,7 +8,6 @@ import ch.qos.logback.core.read.ListAppender;
 import gregor.avro.WebhookEvent;
 import gregor.dto.RetryPublication;
 import io.micrometer.core.instrument.Meter;
-import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.assertj.core.api.Assertions;
@@ -92,7 +91,7 @@ class WebhookDeferralRecorderTests {
 
     @Test
     void writesOneFixedWarningWhenTheCounterFails() {
-        new WebhookDeferralRecorder(failingMeterRegistry()).recordDeferral(new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
+        new WebhookDeferralRecorder(MeterRegistryFixtures.failing()).recordDeferral(new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
 
         Assertions.assertThat(this.listAppender.list).satisfiesExactly(
                 loggingEvent -> assertLog(loggingEvent, Level.INFO, DEFERRAL_MESSAGE),
@@ -112,7 +111,7 @@ class WebhookDeferralRecorderTests {
     @Test
     void returnsNormallyWhenEveryRecordingFails() {
         this.failLogging();
-        WebhookDeferralRecorder failingWebhookDeferralRecorder = new WebhookDeferralRecorder(failingMeterRegistry());
+        WebhookDeferralRecorder failingWebhookDeferralRecorder = new WebhookDeferralRecorder(MeterRegistryFixtures.failing());
 
         Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordDeferral(new RetryPublication("webhook-events-retry-1m", WEBHOOK_EVENT))).doesNotThrowAnyException();
         Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordUnreadableState(WEBHOOK_EVENT)).doesNotThrowAnyException();
@@ -121,15 +120,6 @@ class WebhookDeferralRecorderTests {
     private void failLogging() {
         Mockito.doThrow(new IllegalStateException("private log detail")).when(this.failingAppender).doAppend(Mockito.any());
         this.logger.addAppender(this.failingAppender);
-    }
-
-    private static MeterRegistry failingMeterRegistry() {
-        return Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
     }
 
     private void assertOneDeferral(String topic) {

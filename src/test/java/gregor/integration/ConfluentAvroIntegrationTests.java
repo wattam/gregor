@@ -12,6 +12,7 @@ import gregor.entity.DeadLetterOccurrence;
 import gregor.repository.DeadLetterOccurrenceRepository;
 import gregor.service.DeadLetterOccurrenceService;
 import io.confluent.kafka.schemaregistry.client.rest.RestService;
+import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -33,6 +34,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -45,7 +47,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "camel.main.auto-startup=false")
 class ConfluentAvroIntegrationTests {
 
@@ -134,8 +136,7 @@ class ConfluentAvroIntegrationTests {
                 for (RecordMetadata recordMetadata : records) {
                     beforeRestart.add(readWire(recordMetadata));
                 }
-                runCompose("restart", "schema-registry");
-                runCompose("up", "-d", "--wait");
+                restartSchemaRegistry();
 
                 try (
                         RestService freshRestService = new RestService(KafkaTestRecords.registryUrl());
@@ -182,16 +183,27 @@ class ConfluentAvroIntegrationTests {
         return writerSchemaId;
     }
 
-    private static void runCompose(String... arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of("docker", "compose"));
-        command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).inheritIO().start();
+    private static void restartSchemaRegistry() throws Exception {
+        Process process = new ProcessBuilder("docker", "compose", "restart", "schema-registry").inheritIO().start();
         try {
-            Assertions.assertThat(process.waitFor(90, TimeUnit.SECONDS)).as("completion of %s", command).isTrue();
-            Assertions.assertThat(process.exitValue()).as("exit status of %s", command).isZero();
+            Assertions.assertThat(process.waitFor(90, TimeUnit.SECONDS)).as("completion of the registry restart").isTrue();
+            Assertions.assertThat(process.exitValue()).as("exit status of the registry restart").isZero();
         } finally {
             process.destroyForcibly();
         }
+        Instant deadline = Instant.now().plusSeconds(90);
+        try (RestService restService = new RestService(KafkaTestRecords.registryUrl())) {
+            while (Instant.now().isBefore(deadline)) {
+                try {
+                    restService.getAllSubjects();
+                    return;
+                } catch (IOException | RestClientException exception) {
+                    // The registry refuses requests until it has read its schema topic.
+                }
+                Thread.sleep(50L);
+            }
+        }
+        throw new AssertionError("The registry did not become ready before the deadline");
     }
 
     private record WireRecord(int writerSchemaId, byte[] datumBytes, byte[] valueBytes) {}

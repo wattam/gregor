@@ -15,6 +15,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -169,13 +170,15 @@ class EndpointHealthApiIntegrationTests {
         try (ReplayTestStore replayTestStore = new ReplayTestStore()) {
             UUID firstTenantId = UUID.randomUUID();
             UUID secondTenantId = UUID.randomUUID();
+            Map<UUID, Set<UUID>> healthyEndpointIds = new HashMap<>();
+            Map<UUID, Set<UUID>> degradedEndpointIds = new HashMap<>();
             List<UUID> expectedOrder;
             List<UUID> returnedEndpointIds;
             String cursor;
             try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(UnaryOperator.identity(), replayTestStore.option())) {
                 for (UUID tenantId : List.of(firstTenantId, secondTenantId)) {
-                    projectAll(application, tenantId, "S", 2);
-                    projectAll(application, tenantId, "F", 2);
+                    healthyEndpointIds.put(tenantId, projectAll(application, tenantId, "S", 2));
+                    degradedEndpointIds.put(tenantId, projectAll(application, tenantId, "F", 2));
                 }
                 expectedOrder = endpointIdsOf(traverse(application, "limit=3"));
                 JsonNode firstPageJsonNode = application.list("limit=3");
@@ -187,12 +190,19 @@ class EndpointHealthApiIntegrationTests {
                 returnedEndpointIds.addAll(endpointIdsOf(traverse(application, "limit=3", cursor)));
                 Assertions.assertThat(returnedEndpointIds).hasSize(8).containsExactlyElementsOf(expectedOrder);
 
-                Assertions.assertThat(traverse(application, "limit=1&tenantId=" + secondTenantId, cursor)).allSatisfy(itemJsonNode -> assertMatches(itemJsonNode, secondTenantId, null));
-                Assertions.assertThat(traverse(application, "limit=1&state=DEGRADED", cursor)).allSatisfy(itemJsonNode -> assertMatches(itemJsonNode, null, "DEGRADED"));
-                Assertions.assertThat(traverse(application, "limit=1&state=HEALTHY&tenantId=" + firstTenantId, cursor)).allSatisfy(itemJsonNode -> assertMatches(itemJsonNode, firstTenantId, "HEALTHY"));
+                List<UUID> remainingEndpointIds = expectedOrder.subList(3, 8);
+                assertRemaining(application, "tenantId=" + firstTenantId, cursor, remainingEndpointIds, union(healthyEndpointIds.get(firstTenantId), degradedEndpointIds.get(firstTenantId)));
+                assertRemaining(application, "tenantId=" + secondTenantId, cursor, remainingEndpointIds, union(healthyEndpointIds.get(secondTenantId), degradedEndpointIds.get(secondTenantId)));
+                assertRemaining(application, "state=DEGRADED", cursor, remainingEndpointIds, union(degradedEndpointIds.get(firstTenantId), degradedEndpointIds.get(secondTenantId)));
+                assertRemaining(application, "state=HEALTHY&tenantId=" + firstTenantId, cursor, remainingEndpointIds, healthyEndpointIds.get(firstTenantId));
                 assertEmptyPage(application.list("state=UNHEALTHY&cursor=" + cursor));
             }
         }
+    }
+
+    private static void assertRemaining(LiveEndpointHealthApplication application, String filter, String cursor, List<UUID> remainingEndpointIds, Set<UUID> matchingEndpointIds) throws Exception {
+        List<UUID> expectedEndpointIds = remainingEndpointIds.stream().filter(matchingEndpointIds::contains).toList();
+        Assertions.assertThat(endpointIdsOf(traverse(application, "limit=1&" + filter, cursor))).as(filter).containsExactlyElementsOf(expectedEndpointIds);
     }
 
     private static Set<UUID> projectAll(LiveEndpointHealthApplication application, UUID tenantId, String outcomes, int endpointCount) {
@@ -257,15 +267,6 @@ class EndpointHealthApiIntegrationTests {
             return;
         }
         Assertions.assertThat(itemJsonNode.propertyNames()).containsExactlyInAnyOrder("tenantId", "endpointId", "state", "transitionedAt", "newestAttemptedAt", "consecutiveFailures", "consecutiveSuccesses");
-    }
-
-    private static void assertMatches(JsonNode itemJsonNode, UUID tenantId, String state) {
-        if (Objects.nonNull(tenantId)) {
-            Assertions.assertThat(itemJsonNode.get("tenantId").asString()).isEqualTo(tenantId.toString());
-        }
-        if (Objects.nonNull(state)) {
-            Assertions.assertThat(itemJsonNode.get("state").asString()).isEqualTo(state);
-        }
     }
 
     private static void assertEmptyPage(JsonNode pageJsonNode) {

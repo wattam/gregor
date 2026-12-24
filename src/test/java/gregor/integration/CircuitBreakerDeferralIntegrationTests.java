@@ -69,7 +69,7 @@ class CircuitBreakerDeferralIntegrationTests {
         try (DeferralRun deferralRun = new DeferralRun(204, 4)) {
             WebhookEvent openWebhookEvent = event(UUID.randomUUID(), 0, null);
             WebhookEvent closedWebhookEvent = event(UUID.randomUUID(), 0, null);
-            Instant openUntil = DECIDED_AT.plusSeconds(2);
+            Instant openUntil = DECIDED_AT.plusSeconds(1);
             EndpointCircuitBreaker endpointCircuitBreaker = deferralRun.openBreaker(openWebhookEvent, openUntil);
             deferralRun.start(SOURCE_TOPIC, AUDIT_TOPIC);
 

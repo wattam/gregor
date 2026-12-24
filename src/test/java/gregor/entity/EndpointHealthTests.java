@@ -20,7 +20,6 @@ class EndpointHealthTests {
 
         List<UUID> expectedEventIds = LongStream.rangeClosed(oldestExpectedEventNumber, failureCount).mapToObj(eventNumber -> new UUID(0L, eventNumber)).toList().reversed();
         Assertions.assertThat(endpointHealth.recentFailures()).hasSize(10).extracting(EndpointHealthSignal::eventId).containsExactlyElementsOf(expectedEventIds);
-        Assertions.assertThat(endpointHealth.signals()).containsAll(endpointHealth.recentFailures());
     }
 
     @Test

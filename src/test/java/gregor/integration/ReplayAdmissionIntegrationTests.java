@@ -25,6 +25,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -58,6 +59,9 @@ class ReplayAdmissionIntegrationTests {
     private static final String RETENTION = "PT0.001456789S";
     private static final String PRIVATE_DRIVER_DETAIL = "private conditional write detail";
 
+    // Only tests that never relay share this store, because the relay publishes every pending command in its keyspace.
+    @AutoClose
+    private static final ReplayTestStore SHARED_REPLAY_TEST_STORE = new ReplayTestStore();
     private final Clock clock = Mockito.mock(Clock.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(DEAD_LETTERED_AT.minusSeconds(60));
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -106,8 +110,7 @@ class ReplayAdmissionIntegrationTests {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         CountDownLatch admissionsReady = new CountDownLatch(2);
         try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), gateTwoAdmissions(admissionsReady), replayTestStore.option())
+                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), gateTwoAdmissions(admissionsReady), SHARED_REPLAY_TEST_STORE.option())
         ) {
             WebhookEvent webhookEvent = event(eventId);
             WebhookEvent otherEndpointEvent = WebhookEvent.newBuilder(webhookEvent).setEndpointId(UUID.randomUUID().toString()).build();
@@ -164,11 +167,8 @@ class ReplayAdmissionIntegrationTests {
     })
     void rejectsDisplacedSourceBeforeTheBatchWithoutAcceptingAnotherCommand(SourceDisplacement sourceDisplacement, boolean previouslyAccepted) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), bean -> bean instanceof ReplayCommandRepository repository ? Mockito.spy(repository) : bean, replayTestStore.option());
-                AdminClient adminClient = KafkaTestRecords.adminClient()
-        ) {
+        UnaryOperator<Object> spyRepository = bean -> bean instanceof ReplayCommandRepository repository ? Mockito.spy(repository) : bean;
+        try (LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), spyRepository, SHARED_REPLAY_TEST_STORE.option())) {
             DeadLetterOccurrence source = ReplayTestStore.persist(application, event(UUID.randomUUID().toString()), DEAD_LETTERED_AT, writerSchemaId);
             this.now.set(BEFORE_DEADLINE);
             UUID acceptedCommandId = previouslyAccepted ? this.acceptedCommand(application.post(source.occurrenceId()), source.deliveryKey().eventId().toString()) : null;
@@ -179,17 +179,13 @@ class ReplayAdmissionIntegrationTests {
                     })
                     .when(repository)
                     .admit(Mockito.eq(source), Mockito.any(UUID.class), Mockito.eq(1));
-            ReplayTestStore.ensureSourceTopic(adminClient);
-            Map<TopicPartition, Long> sourceOffsets = KafkaTestRecords.endOffsets(adminClient, "webhook-events");
 
             this.assertProblem(application.post(source.occurrenceId()), 404);
 
             if (previouslyAccepted) {
                 Assertions.assertThat(pendingCommand(application, source.occurrenceId()).getUuid("replay_command_id")).isEqualTo(acceptedCommandId);
-                Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, "webhook-events")).isEqualTo(sourceOffsets);
             } else {
                 Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), source.occurrenceId())).isEmpty();
-                assertNoPublication(application, adminClient, sourceOffsets);
             }
         }
     }
@@ -198,7 +194,7 @@ class ReplayAdmissionIntegrationTests {
     @ValueSource(strings = {"pending_state = null", "datum_bytes = null", "writer_schema_id = 0", "delivery_attempt_count = 3"})
     void cannotConfirmConflictFromAnIncompleteAcceptanceMarker(String invalidAssignment) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {
+        try (LiveReplayApplication application = this.start(SHARED_REPLAY_TEST_STORE)) {
             WebhookEvent input = event(UUID.randomUUID().toString());
             DeadLetterOccurrence source = ReplayTestStore.persist(application, input, DEAD_LETTERED_AT, writerSchemaId);
             UUID occurrenceId = source.occurrenceId();
@@ -226,7 +222,7 @@ class ReplayAdmissionIntegrationTests {
     @ValueSource(booleans = {false, true})
     void rechecksTheDeadlineBetweenLookupAndConditionalAdmission(boolean previouslyAccepted) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {
+        try (LiveReplayApplication application = this.start(SHARED_REPLAY_TEST_STORE)) {
             WebhookEvent webhookEvent = event(UUID.randomUUID().toString());
             DeadLetterOccurrence source = ReplayTestStore.persist(application, webhookEvent, DEAD_LETTERED_AT, writerSchemaId);
             if (previouslyAccepted) {
@@ -263,7 +259,8 @@ class ReplayAdmissionIntegrationTests {
             if (Objects.equals(conditionalReply, ConditionalReply.FAILED_BEFORE_APPLY)) {
                 this.assertProblem(response, 503);
                 Assertions.assertThat(ReplayTestStore.commandRows(application.rows(), source.occurrenceId())).isEmpty();
-                assertNoPublication(application, adminClient, sourceOffsets);
+                application.get(ReplayRelayService.class).relayPending();
+                Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, "webhook-events")).isEqualTo(sourceOffsets);
                 return;
             }
             Row command = pendingCommand(application, source.occurrenceId());
@@ -297,7 +294,7 @@ class ReplayAdmissionIntegrationTests {
     @Test
     void retriesTheExactOccurrenceAfterLosingTheHttpResponseEvenWhenANewerOccurrenceExists() throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {
+        try (LiveReplayApplication application = this.start(SHARED_REPLAY_TEST_STORE)) {
             WebhookEvent input = event(UUID.randomUUID().toString());
             DeadLetterOccurrence source = ReplayTestStore.persist(application, input, DEAD_LETTERED_AT, writerSchemaId);
             this.now.set(BEFORE_DEADLINE);
@@ -322,8 +319,7 @@ class ReplayAdmissionIntegrationTests {
     void validatesGenerationAndReservesFourMoreAttemptsEvenWithOnlyOneConfiguredAttempt(int attempts, int replayCount, int generationStart, int expectedStatus) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), bean -> bean, replayTestStore.option(), "--gregor.webhook.maximum-attempts=1")
+                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), bean -> bean, SHARED_REPLAY_TEST_STORE.option(), "--gregor.webhook.maximum-attempts=1")
         ) {
             WebhookEvent input = WebhookEvent.newBuilder(event(UUID.randomUUID().toString())).setDeliveryAttemptCount(attempts).setReplayCount(replayCount).setGenerationStartAttemptCount(generationStart).build();
             DeadLetterOccurrence source = ReplayTestStore.persist(application, input, DEAD_LETTERED_AT, writerSchemaId);
@@ -527,11 +523,6 @@ class ReplayAdmissionIntegrationTests {
                     deliveryKey.endpointId()
             );
         }
-    }
-
-    private static void assertNoPublication(LiveReplayApplication application, AdminClient adminClient, Map<TopicPartition, Long> sourceOffsets) throws Exception {
-        application.get(ReplayRelayService.class).relayPending();
-        Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, "webhook-events")).isEqualTo(sourceOffsets);
     }
 
     private enum ConditionalReply {

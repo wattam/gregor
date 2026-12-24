@@ -10,7 +10,6 @@ import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthState;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
-import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.assertj.core.api.Assertions;
@@ -97,14 +96,7 @@ class EndpointHealthTransitionRecorderTests {
 
     @Test
     void writesOneFixedWarningWhenTheCounterFails() {
-        MeterRegistry failingMeterRegistry = Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
-
-        new EndpointHealthTransitionRecorder(failingMeterRegistry).recordTransition(null, HEALTHY_ENDPOINT_HEALTH);
+        new EndpointHealthTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, HEALTHY_ENDPOINT_HEALTH);
 
         Assertions.assertThat(this.listAppender.list).satisfiesExactly(
                 loggingEvent -> assertLog(loggingEvent, Level.INFO, FIRST_RECORD_MESSAGE),
@@ -124,14 +116,7 @@ class EndpointHealthTransitionRecorderTests {
     @Test
     void returnsNormallyWhenTheCounterAndTheLogFail() {
         this.failLogging();
-        MeterRegistry failingMeterRegistry = Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
-
-        Assertions.assertThatCode(() -> new EndpointHealthTransitionRecorder(failingMeterRegistry).recordTransition(null, HEALTHY_ENDPOINT_HEALTH)).doesNotThrowAnyException();
+        Assertions.assertThatCode(() -> new EndpointHealthTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, HEALTHY_ENDPOINT_HEALTH)).doesNotThrowAnyException();
     }
 
     private void failLogging() {

@@ -20,7 +20,6 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -156,64 +155,43 @@ class DeadLetterRetentionIntegrationTests {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void allowsANewPublicationAfterPhysicalExpiryEvenIfTheOriginalLocatorSurvives(boolean extendLocator) throws Exception {
-        UUID eventId = UUID.randomUUID();
+    @Test
+    void allowsANewPublicationAfterPhysicalExpiryEvenIfTheOriginalLocatorSurvives() throws Exception {
+        UUID expiredEventId = UUID.randomUUID();
+        UUID survivingLocatorEventId = UUID.randomUUID();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         Instant deadLetteredAt;
-        UUID firstOccurrenceId;
+        UUID expiredOccurrenceId;
+        UUID survivingLocatorOccurrenceId;
         String table;
-        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("8s")) {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("5s")) {
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            cassandraTestRows.canonicalRows(eventId);
+            table = cassandraTestRows.table("dead_letter_occurrence");
+            // Prepare the store and the schema before the retention starts.
+            cassandraTestRows.canonicalRows(expiredEventId);
             applicationContext.getBean(ConfluentWriterSchemaResolver.class).resolve(writerSchemaId);
             deadLetteredAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-            persist(applicationContext, eventId, 3, deadLetteredAt, writerSchemaId);
-            List<Row> canonicalRows = cassandraTestRows.canonicalRows(eventId);
-            Assertions.assertThat(canonicalRows).hasSize(1);
-            firstOccurrenceId = canonicalRows.getFirst().getUuid("occurrence_id");
-            Assertions.assertThat(canonicalRows.getFirst().getInt("ttl")).isPositive();
-            Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).singleElement().satisfies(row -> {
-                Assertions.assertThat(row.getUuid("target_event_id")).isEqualTo(eventId);
-                Assertions.assertThat(row.getInt("target_replay_count")).isEqualTo(3);
-                Assertions.assertThat(row.getInt("ttl")).isPositive();
-            });
-            table = cassandraTestRows.table("dead_letter_occurrence");
-            if (extendLocator) {
-                cassandraTestRows.query(
-                        "UPDATE " + table + " USING TTL 120 SET target_event_id = ?, target_tenant_id = ?, target_endpoint_id = ?, target_replay_count = 3"
-                                + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                        eventId,
-                        CassandraTestRows.TENANT_ID,
-                        CassandraTestRows.ENDPOINT_ID,
-                        DeadLetterOccurrenceIds.bucketForOccurrence(firstOccurrenceId),
-                        firstOccurrenceId
-                );
-            }
+            expiredOccurrenceId = persistFirst(applicationContext, expiredEventId, deadLetteredAt, writerSchemaId);
+            survivingLocatorOccurrenceId = persistFirst(applicationContext, survivingLocatorEventId, deadLetteredAt, writerSchemaId);
+            cassandraTestRows.query(
+                    "UPDATE " + table + " USING TTL 120 SET target_event_id = ?, target_tenant_id = ?, target_endpoint_id = ?, target_replay_count = 3"
+                            + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
+                    survivingLocatorEventId,
+                    CassandraTestRows.TENANT_ID,
+                    CassandraTestRows.ENDPOINT_ID,
+                    DeadLetterOccurrenceIds.bucketForOccurrence(survivingLocatorOccurrenceId),
+                    survivingLocatorOccurrenceId
+            );
         }
 
         try (CqlSession cqlSession = LiveTestApplication.directSession()) {
-            awaitPhysicalExpiry(cqlSession, table, eventId, firstOccurrenceId, extendLocator);
+            awaitPhysicalExpiry(cqlSession, table, expiredEventId, expiredOccurrenceId, false);
+            awaitPhysicalExpiry(cqlSession, table, survivingLocatorEventId, survivingLocatorOccurrenceId, true);
         }
 
-        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("8s")) {
-            persist(applicationContext, eventId, 3, deadLetteredAt, writerSchemaId);
-            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
-            Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).hasSize(extendLocator ? 1 : 0);
-            Instant newerTimestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-            persist(applicationContext, eventId, 3, newerTimestamp, writerSchemaId);
-
-            DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
-            Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 3)).get().satisfies(occurrence -> {
-                Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(newerTimestamp);
-                Assertions.assertThat(occurrence.expiresAt()).isEqualTo(newerTimestamp.plusSeconds(8));
-                Assertions.assertThat(occurrence.occurrenceId()).isNotEqualTo(firstOccurrenceId);
-                Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
-            });
-            Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).hasSize(extendLocator ? 1 : 0);
-            Assertions.assertThat(repository.findById(firstOccurrenceId)).isEmpty();
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("5s")) {
+            assertAllowsANewPublication(applicationContext, expiredEventId, expiredOccurrenceId, deadLetteredAt, writerSchemaId, 0);
+            assertAllowsANewPublication(applicationContext, survivingLocatorEventId, survivingLocatorOccurrenceId, deadLetteredAt, writerSchemaId, 1);
         }
     }
 
@@ -413,6 +391,40 @@ class DeadLetterRetentionIntegrationTests {
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
             Assertions.assertThat(cassandraTestRows.locatorRows(occurrence.occurrenceId())).isEmpty();
         }
+    }
+
+    private static UUID persistFirst(ConfigurableApplicationContext applicationContext, UUID eventId, Instant deadLetteredAt, int writerSchemaId) throws Exception {
+        CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+        persist(applicationContext, eventId, 3, deadLetteredAt, writerSchemaId);
+        List<Row> canonicalRows = cassandraTestRows.canonicalRows(eventId);
+        Assertions.assertThat(canonicalRows).hasSize(1);
+        UUID occurrenceId = canonicalRows.getFirst().getUuid("occurrence_id");
+        Assertions.assertThat(canonicalRows.getFirst().getInt("ttl")).isPositive();
+        Assertions.assertThat(cassandraTestRows.locatorRows(occurrenceId)).singleElement().satisfies(row -> {
+            Assertions.assertThat(row.getUuid("target_event_id")).isEqualTo(eventId);
+            Assertions.assertThat(row.getInt("target_replay_count")).isEqualTo(3);
+            Assertions.assertThat(row.getInt("ttl")).isPositive();
+        });
+        return occurrenceId;
+    }
+
+    private static void assertAllowsANewPublication(ConfigurableApplicationContext applicationContext, UUID eventId, UUID firstOccurrenceId, Instant deadLetteredAt, int writerSchemaId, int firstLocatorCount) throws Exception {
+        persist(applicationContext, eventId, 3, deadLetteredAt, writerSchemaId);
+        CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+        Assertions.assertThat(cassandraTestRows.canonicalRows(eventId)).isEmpty();
+        Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).hasSize(firstLocatorCount);
+        Instant newerTimestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        persist(applicationContext, eventId, 3, newerTimestamp, writerSchemaId);
+
+        DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
+        Assertions.assertThat(repository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 3)).get().satisfies(occurrence -> {
+            Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(newerTimestamp);
+            Assertions.assertThat(occurrence.expiresAt()).isEqualTo(newerTimestamp.plusSeconds(5));
+            Assertions.assertThat(occurrence.occurrenceId()).isNotEqualTo(firstOccurrenceId);
+            Assertions.assertThat(repository.findById(occurrence.occurrenceId())).contains(occurrence);
+        });
+        Assertions.assertThat(cassandraTestRows.locatorRows(firstOccurrenceId)).hasSize(firstLocatorCount);
+        Assertions.assertThat(repository.findById(firstOccurrenceId)).isEmpty();
     }
 
     private static DeadLetterOccurrence occurrence(UUID eventId, Instant expiresAt, boolean replayCountersValid) {

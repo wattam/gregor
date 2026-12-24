@@ -1,6 +1,7 @@
 package gregor.service;
 
 import gregor.component.EndpointHealthTransitionRecorder;
+import gregor.component.MeterRegistryFixtures;
 import gregor.dto.DeliveryOutcome;
 import gregor.entity.DeliveryAttempt;
 import gregor.entity.EndpointHealth;
@@ -9,7 +10,6 @@ import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
 import gregor.repository.EndpointHealthRepository;
-import io.micrometer.core.instrument.MeterRegistry;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -82,17 +82,13 @@ class EndpointHealthServiceTests {
 
     @Test
     void completesTheProjectionWhenTheMetricFails() {
-        MeterRegistry failingMeterRegistry = Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
-        EndpointHealthService failingMetricEndpointHealthService = new EndpointHealthService(this.endpointHealthRepository, new EndpointHealthTransitionRecorder(failingMeterRegistry));
+        EndpointHealthService failingMetricEndpointHealthService = new EndpointHealthService(this.endpointHealthRepository, new EndpointHealthTransitionRecorder(MeterRegistryFixtures.failing()));
         Mockito.when(this.endpointHealthRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.empty());
         Mockito.when(this.endpointHealthRepository.insertIfAbsent(FIRST_ENDPOINT_HEALTH)).thenReturn(true);
 
         failingMetricEndpointHealthService.project(attempt(0));
+
+        Mockito.verify(this.endpointHealthRepository).insertIfAbsent(FIRST_ENDPOINT_HEALTH);
 
         this.verifyCalls(1, 1, 0);
     }

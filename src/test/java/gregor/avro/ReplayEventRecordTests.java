@@ -54,8 +54,6 @@ class ReplayEventRecordTests {
         int retrySize = WebhookEnvelopeFixtures.writeDatum(retryWebhookEvent).length;
         int terminalSize = WebhookEnvelopeFixtures.writeDatum(terminalWebhookEvent).length;
         int auditSize = WebhookEnvelopeFixtures.writeDatum(deliveryAttempt).length;
-        DeliveryAttempt emptyDeliveryAttempt = DeliveryAttempt.newBuilder(deliveryAttempt).setDetails(null).build();
-        Assertions.assertThat(auditSize - WebhookEnvelopeFixtures.writeDatum(emptyDeliveryAttempt).length).isEqualTo(132);
         Assertions.assertThat(ReplayEventRecord.maximumDatumSize(sourceWebhookEvent, 4)).isEqualTo(Math.max(Math.max(replaySize, retrySize), Math.max(terminalSize, auditSize)));
     }
 

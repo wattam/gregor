@@ -1,6 +1,7 @@
 package gregor.service;
 
 import gregor.component.EndpointCircuitBreakerTransitionRecorder;
+import gregor.component.MeterRegistryFixtures;
 import gregor.config.CircuitBreakerPropertiesFixtures;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointCircuitBreakerFixtures;
@@ -10,7 +11,6 @@ import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthState;
 import gregor.repository.EndpointCircuitBreakerRepository;
 import gregor.repository.EndpointHealthRepository;
-import io.micrometer.core.instrument.MeterRegistry;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -184,17 +184,11 @@ class EndpointCircuitBreakerServiceTests {
 
     @Test
     void completesTheUpdateOnceWhenTheMetricFails() {
-        MeterRegistry failingMeterRegistry = Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
         this.returnBreaker(null);
         this.returnHealth(FAILING_ENDPOINT_HEALTH);
         Mockito.when(this.endpointCircuitBreakerRepository.insertIfAbsent(FIRST_ENDPOINT_CIRCUIT_BREAKER)).thenReturn(true);
 
-        this.service(new EndpointCircuitBreakerTransitionRecorder(failingMeterRegistry)).evaluate(ENDPOINT_HEALTH_KEY);
+        this.service(new EndpointCircuitBreakerTransitionRecorder(MeterRegistryFixtures.failing())).evaluate(ENDPOINT_HEALTH_KEY);
 
         this.verifyCalls(1, 1, 1, 0);
     }

@@ -41,7 +41,7 @@ import java.util.UUID;
 
 @Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "gregor.webhook.maximum-attempts=1")
 class MaximumAttemptsOneIntegrationTests {
 

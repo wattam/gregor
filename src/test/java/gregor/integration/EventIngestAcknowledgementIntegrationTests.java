@@ -35,7 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "camel.main.auto-startup=false")
 class EventIngestAcknowledgementIntegrationTests {
@@ -113,7 +113,10 @@ class EventIngestAcknowledgementIntegrationTests {
                     HttpResponse<String> httpResponse = response.get(15, TimeUnit.SECONDS);
                     if (loseAcknowledgement) {
                         Assertions.assertThat(httpResponse.statusCode()).isEqualTo(503);
-                        Assertions.assertThat(httpResponse.body()).doesNotContain("eventId", "private-broker-failure-marker");
+                        Assertions.assertThat(httpResponse.body())
+                                .contains("\"title\":\"Event publication unavailable\"")
+                                .contains("\"detail\":\"The event could not be published.\"")
+                                .doesNotContain("eventId", "Kafka", "private-broker-failure-marker");
                     } else {
                         Assertions.assertThat(httpResponse.statusCode()).isEqualTo(202);
                         Assertions.assertThat(this.objectMapper.readTree(httpResponse.body()).get("eventId").asString()).isEqualTo(webhookEvent.getEventId());

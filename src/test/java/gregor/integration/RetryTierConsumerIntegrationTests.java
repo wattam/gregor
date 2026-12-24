@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
+@ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @Import({RetryTierConsumerIntegrationTests.FixedClockConfiguration.class, CassandraTestRows.class})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"gregor.webhook.maximum-attempts=4", "gregor.kafka.retry-concurrency=2"})
 class RetryTierConsumerIntegrationTests {
@@ -119,7 +119,7 @@ class RetryTierConsumerIntegrationTests {
     @Test
     void deliversAnOverdueBacklogRecordWhenItsRetryRouteStarts() throws Exception {
         String topic = "webhook-events-retry-1h";
-        String routeId = retryConsumerUri(topic);
+        String routeId = KafkaTestRecords.consumerRoute(topic);
         WebhookEvent webhookEvent = this.event("overdue-startup.test", 2, 2, 1, ELIGIBILITY_INSTANT.minusSeconds(600));
         boolean routeRestarted = false;
 
@@ -179,7 +179,7 @@ class RetryTierConsumerIntegrationTests {
         }
 
         for (WebhookEvent webhookEvent : List.of(waitingWebhookEvent, sameConsumerWebhookEvent, otherConsumerWebhookEvent, otherTierWebhookEvent, sourceWebhookEvent)) {
-            this.awaitAttemptRows(webhookEvent.getEventId(), 1);
+            this.awaitAttemptRow(webhookEvent.getEventId());
         }
     }
 
@@ -193,7 +193,7 @@ class RetryTierConsumerIntegrationTests {
             ConsumerGroupDescription consumerGroupDescription = this.awaitActiveConsumerGroup(adminClient, topic);
             initialConsumerId = ownerId(consumerGroupDescription, waitingTopicPartition);
         }
-        WebhookEvent waitingWebhookEvent = this.event("heartbeat-wait.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(10));
+        WebhookEvent waitingWebhookEvent = this.event("heartbeat-wait.test", 0, 1, 0, ELIGIBILITY_INSTANT.plus(SESSION_TIMEOUT).plusSeconds(2));
 
         CompletableFuture<Duration> eligibilityWaitFuture = new CompletableFuture<>();
         Mockito.doAnswer(invocationOnMock -> {
@@ -314,23 +314,8 @@ class RetryTierConsumerIntegrationTests {
         return this.cassandraTestRows.awaitAttempts(CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId), 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
-    private void awaitAttemptRows(String eventId, int expectedCount) throws InterruptedException {
-        Instant deadline = Instant.now().plusSeconds(20);
-        while (Instant.now().isBefore(deadline)) {
-            if (this.attemptRowCount(eventId) == expectedCount) {
-                return;
-            }
-            Thread.sleep(50L);
-        }
-        Assertions.fail("Expected " + expectedCount + " attempt rows for event " + eventId);
-    }
-
     private int attemptRowCount(String eventId) {
         return this.cassandraTestRows.attemptCount(CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId));
-    }
-
-    private static String retryConsumerUri(String topic) {
-        return "kafka:" + topic + "?groupId=" + topic;
     }
 
     private WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
