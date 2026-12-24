@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3C are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3D are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -23,7 +23,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 3A            | Implemented                        | Phase 2                                                             |
 | Phase 3B            | Implemented                        | Phase 3A                                                            |
 | Phase 3C            | Implemented                        | Phase 3B                                                            |
-| Phase 3D through 3J | Planned                            | Phase 3C; subphases in listed order                                 |
+| Phase 3D            | Implemented                        | Phase 3C                                                            |
+| Phase 3E through 3J | Planned                            | Phase 3D; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -435,7 +436,7 @@ Operators can inspect trustworthy endpoint health, but health state does not yet
 - [x] Derive breaker transitions from health signals with an explicit clock and documented time source.
 - [x] Fence breaker ownership and conditionally apply Cassandra state transitions across worker instances, restarts, and Kafka rebalances.
 - [x] Persist breaker state durably and document its relationship to the health projection.
-- [x] Keep the breaker advisory: no delivery decision consults it in this increment.
+- [x] Ship breaker state without changing delivery behavior in this increment.
 - [x] Test threshold boundaries, concurrent writers, cooldown expiry, restart recovery, and clock movement.
 
 #### Completion gate
@@ -452,25 +453,34 @@ Breaker state is durable, coordinated across workers, and verified by tests, whi
 - The order is attempt row, health record, breaker, offset commit. An unconfirmed breaker update leaves the Kafka offset uncommitted.
 - The counter `gregor.endpoint.circuit.breaker.transitions` and one `INFO` line record each confirmed transition on a best-effort basis.
 - Recovery is a rebuild of health and breaker state together. `README.md` contains the procedure.
-- The effective-state read has no production caller. No delivery decision reads the breaker.
 
-### Phase 3D: Circuit-breaker enforcement in delivery
+### Phase 3D: Circuit-breaker enforcement in delivery (IMPLEMENTED)
 
 **Goal:** Stop repeatedly calling a known-unhealthy endpoint while continuing to process unrelated endpoints.
 
 #### Tasks
 
-- [ ] Check breaker state before HTTP delivery and route an open-breaker event into the delayed path without making a request.
-- [ ] Decide whether a breaker deferral consumes retry budget and how it is audited; never represent a skipped request as a physical HTTP
+- [x] Check breaker state before HTTP delivery and route an open-breaker event into the delayed path without making a request.
+- [x] Decide whether a breaker deferral consumes retry budget and how it is audited; never represent a skipped request as a physical HTTP
   attempt.
-- [ ] Define deferral behavior for initial delivery, each retry tier, and replayed generations.
-- [ ] Ensure an unhealthy endpoint cannot block unrelated endpoints that share a Kafka partition.
-- [ ] Test open-breaker bypass, retry-budget semantics, partition sharing, offset-commit ordering, and dead-letter interaction.
+- [x] Define deferral behavior for initial delivery, each retry tier, and replayed generations.
+- [x] Ensure an unhealthy endpoint cannot block unrelated endpoints that share a Kafka partition.
+- [x] Test open-breaker bypass, retry-budget semantics, partition sharing, offset-commit ordering, and dead-letter interaction.
 
 #### Completion gate
 
 Repeated failures open an endpoint-specific breaker, delivery is deferred according to documented semantics, and healthy endpoints continue
 without interruption.
+
+#### Status notes
+
+- The shared delivery path reads the breaker at `LOCAL_QUORUM` immediately before HTTP, for initial, retry, and replayed deliveries.
+- `OPEN` defers the event to an existing retry topic without an HTTP request. `nextEligibleAt` is never after `open_until` and never exceeds the normal delay of the topic.
+- A deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt record, and never publishes a dead letter. There is no deferral limit.
+- `HALF_OPEN` delivers without a limit. `half-open-maximum-probes` has no effect.
+- Unreadable breaker state delivers as `CLOSED` with one `WARN` line. An interrupted read fails processing and leaves the offset uncommitted.
+- The order is deferral acknowledgement, then offset commit. A lost acknowledgement or failed commit can duplicate a deferred copy.
+- The counter `gregor.webhook.delivery.deferrals` and one `INFO` line record each acknowledged deferral on a best-effort basis.
 
 ### Phase 3E: Half-open probing and breaker recovery
 

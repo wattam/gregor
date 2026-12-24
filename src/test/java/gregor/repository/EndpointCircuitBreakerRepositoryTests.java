@@ -44,6 +44,17 @@ class EndpointCircuitBreakerRepositoryTests {
     }
 
     @Test
+    void restoresInterruptionAndReportsACurrentReadFailureWithoutDriverDetailsOrARetry() {
+        Assertions.assertThatThrownBy(() -> this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY))
+                .isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage("Endpoint circuit breaker read failed")
+                .hasNoCause()
+                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThat(Thread.interrupted()).isTrue();
+        Mockito.verify(this.cassandraStores).getObject();
+    }
+
+    @Test
     void restoresInterruptionAndReportsWriteFailuresAsUnconfirmed() {
         Assertions.assertThat(this.endpointCircuitBreakerRepository.insertIfAbsent(CLOSED_ENDPOINT_CIRCUIT_BREAKER)).isFalse();
         Assertions.assertThat(Thread.interrupted()).isTrue();

@@ -15,6 +15,7 @@ import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -57,9 +58,11 @@ class RetryTierConsumerIntegrationTests {
     private static final Instant ELIGIBILITY_INSTANT = Instant.parse("2026-07-25T12:00:00Z");
     private static final Duration SESSION_TIMEOUT = Duration.ofSeconds(6);
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
-    private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
     private static final List<String> RETRY_TOPICS = List.of("webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h");
     private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(204);
+
+    // JUnit creates one instance per test invocation, so no breaker state is shared.
+    private final UUID endpointId = UUID.randomUUID();
 
     @Autowired
     private CamelContext camelContext;
@@ -77,6 +80,12 @@ class RetryTierConsumerIntegrationTests {
 
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
+    }
+
+    // The fixed clock never reaches the eligibility of a leftover event that is deferred here.
+    @BeforeAll
+    static void skipBacklog() throws Exception {
+        KafkaTestRecords.skipBacklog();
     }
 
     @BeforeEach
@@ -101,7 +110,7 @@ class RetryTierConsumerIntegrationTests {
 
     @Test
     void acceptsARetryRecordExactlyAtTheEligibilityInstantWithoutAPositiveWait() throws Exception {
-        WebhookEvent webhookEvent = event("exact-eligibility.test", 0, 7, 3, ELIGIBILITY_INSTANT);
+        WebhookEvent webhookEvent = this.event("exact-eligibility.test", 0, 7, 3, ELIGIBILITY_INSTANT);
         this.send("webhook-events-retry-10m", webhookEvent);
         Map<String, Object> attemptColumns = this.awaitAttemptRow(webhookEvent.getEventId());
         Assertions.assertThat(attemptColumns).containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("retry_count", 7).containsEntry("replay_count", 3).containsEntry("dead_lettered", false);
@@ -111,7 +120,7 @@ class RetryTierConsumerIntegrationTests {
     void deliversAnOverdueBacklogRecordWhenItsRetryRouteStarts() throws Exception {
         String topic = "webhook-events-retry-1h";
         String routeId = retryConsumerUri(topic);
-        WebhookEvent webhookEvent = event("overdue-startup.test", 2, 2, 1, ELIGIBILITY_INSTANT.minusSeconds(600));
+        WebhookEvent webhookEvent = this.event("overdue-startup.test", 2, 2, 1, ELIGIBILITY_INSTANT.minusSeconds(600));
         boolean routeRestarted = false;
 
         this.camelContext.getRouteController().stopRoute(routeId);
@@ -135,11 +144,11 @@ class RetryTierConsumerIntegrationTests {
     void eligibilityWaitBlocksOnlyThePartitionsAssignedToTheWaitingConsumer() throws Exception {
         String topic = "webhook-events-retry-1h";
         RetryPartitionSelection retryPartitionSelection = this.retryPartitionSelection(topic);
-        WebhookEvent waitingWebhookEvent = event("waiting-tier.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(1));
-        WebhookEvent sameConsumerWebhookEvent = event("same-consumer.test", 0, 2, 0, ELIGIBILITY_INSTANT);
-        WebhookEvent otherConsumerWebhookEvent = event("other-consumer.test", 1, 2, 0, ELIGIBILITY_INSTANT);
-        WebhookEvent otherTierWebhookEvent = event("other-tier.test", 1, 1, 0, ELIGIBILITY_INSTANT);
-        WebhookEvent sourceWebhookEvent = event("source-progress.test", 0, 0, 0, ELIGIBILITY_INSTANT.plusSeconds(3_600));
+        WebhookEvent waitingWebhookEvent = this.event("waiting-tier.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(1));
+        WebhookEvent sameConsumerWebhookEvent = this.event("same-consumer.test", 0, 2, 0, ELIGIBILITY_INSTANT);
+        WebhookEvent otherConsumerWebhookEvent = this.event("other-consumer.test", 1, 2, 0, ELIGIBILITY_INSTANT);
+        WebhookEvent otherTierWebhookEvent = this.event("other-tier.test", 1, 1, 0, ELIGIBILITY_INSTANT);
+        WebhookEvent sourceWebhookEvent = this.event("source-progress.test", 0, 0, 0, ELIGIBILITY_INSTANT.plusSeconds(3_600));
         CountDownLatch waitingStartedCountDownLatch = new CountDownLatch(1);
         CountDownLatch releaseWaitCountDownLatch = new CountDownLatch(1);
         Mockito.doAnswer(_ -> {
@@ -184,7 +193,7 @@ class RetryTierConsumerIntegrationTests {
             ConsumerGroupDescription consumerGroupDescription = this.awaitActiveConsumerGroup(adminClient, topic);
             initialConsumerId = ownerId(consumerGroupDescription, waitingTopicPartition);
         }
-        WebhookEvent waitingWebhookEvent = event("heartbeat-wait.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(10));
+        WebhookEvent waitingWebhookEvent = this.event("heartbeat-wait.test", 0, 1, 0, ELIGIBILITY_INSTANT.plusSeconds(10));
 
         CompletableFuture<Duration> eligibilityWaitFuture = new CompletableFuture<>();
         Mockito.doAnswer(invocationOnMock -> {
@@ -209,8 +218,8 @@ class RetryTierConsumerIntegrationTests {
 
     @Test
     void deadLettersBelowTheMaximumWhenNoHigherTierExists() throws Exception {
-        WebhookEvent webhookEvent = event("cumulative-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
-        WebhookEvent unrelatedWebhookEvent = event("unrelated-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
+        WebhookEvent webhookEvent = this.event("cumulative-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
+        WebhookEvent unrelatedWebhookEvent = this.event("unrelated-retry.test", 1, 7, 3, ELIGIBILITY_INSTANT);
         WEBHOOK_TEST_RECEIVER.respondWith(webhookId -> Objects.equals(webhookId, webhookEvent.getEventId()) ? 503 : 204);
         String inputTopic = "webhook-events-retry-1m";
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
@@ -302,7 +311,7 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
-        return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
+        return this.cassandraTestRows.awaitAttempts(CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId), 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 
     private void awaitAttemptRows(String eventId, int expectedCount) throws InterruptedException {
@@ -317,19 +326,19 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private int attemptRowCount(String eventId) {
-        return this.cassandraTestRows.attemptCount(eventId);
+        return this.cassandraTestRows.attemptCount(CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId));
     }
 
     private static String retryConsumerUri(String topic) {
         return "kafka:" + topic + "?groupId=" + topic;
     }
 
-    private static WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
+    private WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
         return new WebhookEvent(
                 UUID.randomUUID().toString(),
                 eventType,
                 TENANT_ID,
-                ENDPOINT_ID,
+                this.endpointId.toString(),
                 ELIGIBILITY_INSTANT,
                 ByteBuffer.wrap(("{\"eventType\":\"" + eventType + "\"}").getBytes(StandardCharsets.UTF_8)),
                 retryCount,

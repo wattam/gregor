@@ -6,15 +6,22 @@ import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
 import io.confluent.kafka.serializers.schema.id.PrefixSchemaIdDeserializer;
 import lombok.NoArgsConstructor;
+import org.apache.camel.CamelContext;
+import org.apache.camel.component.kafka.DefaultKafkaClientFactory;
+import org.apache.camel.component.kafka.KafkaClientFactory;
+import org.apache.camel.component.kafka.KafkaComponent;
+import org.apache.camel.component.kafka.KafkaEndpoint;
 import org.apache.camel.spi.RouteController;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -29,7 +36,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -90,6 +100,62 @@ final class KafkaTestRecords {
         }
         for (Map.Entry<TopicPartition, Long> entry : pendingOffsets.entrySet()) {
             awaitCommit(adminClient, entry.getKey(), entry.getValue() - 1);
+        }
+    }
+
+    // Gives every application consumer a private group that starts at the supplied offsets.
+    static void isolateConsumerGroups(CamelContext camelContext, String groupPrefix, Map<TopicPartition, Long> offsets) {
+        isolateConsumerGroups(camelContext, groupPrefix, offsets, new DefaultKafkaClientFactory());
+    }
+
+    static void isolateConsumerGroups(CamelContext camelContext, String groupPrefix, Map<TopicPartition, Long> offsets, KafkaClientFactory kafkaClientFactory) {
+        Set<String> initializedGroupIds = ConcurrentHashMap.newKeySet();
+        KafkaClientFactory fixtureKafkaClientFactory = new DefaultKafkaClientFactory() {
+            @Override
+            public Consumer<?, ?> getConsumer(Properties properties) {
+                String topic = properties.getProperty(ConsumerConfig.GROUP_ID_CONFIG);
+                String groupId = groupPrefix + topic;
+                // Camel reuses its properties when it replaces a consumer, so they must keep the original group.
+                Properties isolatedProperties = new Properties();
+                isolatedProperties.putAll(properties);
+                isolatedProperties.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
+                Consumer<?, ?> consumer = kafkaClientFactory.getConsumer(isolatedProperties);
+                // Seed each group once. A restarted consumer resumes from its committed offset.
+                if (initializedGroupIds.add(groupId)) {
+                    Map<TopicPartition, OffsetAndMetadata> topicOffsets = offsets
+                            .entrySet()
+                            .stream()
+                            .filter(entry -> Objects.equals(entry.getKey().topic(), topic))
+                            .collect(Collectors.toMap(Map.Entry::getKey, entry -> new OffsetAndMetadata(entry.getValue())));
+                    consumer.assign(topicOffsets.keySet());
+                    consumer.commitSync(topicOffsets, Duration.ofSeconds(10));
+                    consumer.unsubscribe();
+                }
+                return consumer;
+            }
+
+            @Override
+            public Producer<?, ?> getProducer(Properties properties) {
+                return kafkaClientFactory.getProducer(properties);
+            }
+        };
+        camelContext.getComponent("kafka", KafkaComponent.class).setKafkaClientFactory(fixtureKafkaClientFactory);
+        for (String topic : DeadLetterTestRecords.APPLICATION_TOPICS) {
+            KafkaEndpoint kafkaEndpoint = (KafkaEndpoint) camelContext.getRoute(consumerRoute(topic)).getEndpoint();
+            kafkaEndpoint.setKafkaClientFactory(fixtureKafkaClientFactory);
+        }
+    }
+
+    // Moves the shared application groups past records that earlier test classes left behind.
+    static void skipBacklog() throws Exception {
+        try (AdminClient adminClient = adminClient()) {
+            Set<String> existingTopics = adminClient.listTopics().names().get(5, TimeUnit.SECONDS);
+            for (String topic : DeadLetterTestRecords.APPLICATION_TOPICS) {
+                if (existingTopics.contains(topic)) {
+                    Map<TopicPartition, OffsetAndMetadata> topicOffsets = endOffsets(adminClient, topic).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, entry -> new OffsetAndMetadata(entry.getValue())));
+                    adminClient.alterConsumerGroupOffsets(topic, topicOffsets).all().get(10, TimeUnit.SECONDS);
+                }
+            }
         }
     }
 
@@ -180,15 +246,23 @@ final class KafkaTestRecords {
         }
     }
 
+    static void awaitCommit(AdminClient adminClient, String groupId, ConsumerRecord<String, Object> consumerRecord) throws Exception {
+        awaitCommit(adminClient, groupId, new TopicPartition(consumerRecord.topic(), consumerRecord.partition()), consumerRecord.offset());
+    }
+
     static void awaitCommit(AdminClient adminClient, TopicPartition topicPartition, long recordOffset) throws Exception {
+        awaitCommit(adminClient, topicPartition.topic(), topicPartition, recordOffset);
+    }
+
+    private static void awaitCommit(AdminClient adminClient, String groupId, TopicPartition topicPartition, long recordOffset) throws Exception {
         Instant deadline = Instant.now().plusSeconds(20);
         while (Instant.now().isBefore(deadline)) {
-            if (committedOffset(adminClient, topicPartition) > recordOffset) {
+            if (committedOffset(adminClient, groupId, topicPartition) > recordOffset) {
                 return;
             }
             Thread.sleep(50L);
         }
-        throw new AssertionError("Offset " + recordOffset + " was not committed on " + topicPartition);
+        throw new AssertionError("Offset " + recordOffset + " was not committed by " + groupId + " on " + topicPartition);
     }
 
     private static long committedOffset(AdminClient adminClient, TopicPartition topicPartition) throws Exception {

@@ -7,15 +7,19 @@ import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.dto.RetryPublication;
 import gregor.dto.RetryTier;
 import gregor.dto.WebhookRouteMessage;
+import gregor.service.WebhookDeferralService;
 import gregor.service.WebhookService;
 import lombok.AllArgsConstructor;
 import org.apache.camel.Exchange;
 import org.apache.camel.InvalidPayloadException;
 import org.apache.camel.Message;
+import org.apache.camel.NoSuchPropertyException;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.processor.aggregate.UseOriginalAggregationStrategy;
+import org.apache.camel.support.ExchangeHelper;
 import org.springframework.stereotype.Component;
 
+import java.util.Objects;
 import java.util.Optional;
 
 @Component
@@ -28,8 +32,10 @@ public class WebhookRoute extends BaseRoute {
     public static final String WEBHOOK_RETRY_ELIGIBILITY_DIRECT = "direct:webhook-retry-eligibility";
     public static final String PERSIST_DELIVERY_ATTEMPT_TOPIC = "persist-delivery-attempt";
     public static final String WEBHOOK_EVENT_DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
+    private static final String DEFERRAL_PROPERTY = "webhookDeferral";
 
     private final WebhookService webhookService;
+    private final WebhookDeferralService webhookDeferralService;
     private final ConfluentAvroValueReader confluentAvroValueReader;
     private final KafkaConcurrencyProperties kafkaConcurrencyProperties;
 
@@ -65,8 +71,13 @@ public class WebhookRoute extends BaseRoute {
             .choice().when().method(this.webhookService, "hasImpossibleDeliveryState")
                 .bean(this.webhookService, "logDiscardedEnvelope")
             .otherwise()
-                .bean(this.webhookService, "sendWebhookEvent")
-                .to(WEBHOOK_DELIVERY_RESULT_DIRECT)
+                .process(this::planDeferral)
+                .choice().when(this::isDeferred)
+                    .process(this::publishDeferral)
+                .otherwise()
+                    .bean(this.webhookService, "sendWebhookEvent")
+                    .to(WEBHOOK_DELIVERY_RESULT_DIRECT)
+                .end()
             .end();
 
         super.routeDefinition(WEBHOOK_DELIVERY_RESULT_DIRECT, WebhookRouteMessage.class)
@@ -96,6 +107,19 @@ public class WebhookRoute extends BaseRoute {
         super.requireManualCommit(exchange, BaseRoute.MANUAL_COMMIT_METADATA_ERROR);
         Message message = exchange.getMessage();
         message.setBody(this.confluentAvroValueReader.readWebhookEvent((byte[]) message.getBody()));
+    }
+
+    private void planDeferral(Exchange exchange) throws InvalidPayloadException {
+        WebhookRouteMessage webhookRouteMessage = exchange.getMessage().getMandatoryBody(WebhookRouteMessage.class);
+        this.webhookDeferralService.planDeferral(webhookRouteMessage).ifPresent(retryPublication -> exchange.setProperty(DEFERRAL_PROPERTY, retryPublication));
+    }
+
+    private boolean isDeferred(Exchange exchange) {
+        return Objects.nonNull(exchange.getProperty(DEFERRAL_PROPERTY));
+    }
+
+    private void publishDeferral(Exchange exchange) throws NoSuchPropertyException {
+        this.webhookDeferralService.publishDeferral(ExchangeHelper.getMandatoryProperty(exchange, DEFERRAL_PROPERTY, RetryPublication.class));
     }
 
     private void prepareAttemptPublication(Exchange exchange) throws InvalidPayloadException {

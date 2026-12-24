@@ -6,16 +6,16 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class BestEffortRecording {
 
-    static void record(Runnable transitionLog, Runnable transitionMetric, Runnable metricFailureLog) {
-        writeLog(transitionLog);
+    static void record(Runnable eventLog, Runnable eventMetric, Runnable metricFailureLog) {
+        writeLog(eventLog);
         try {
-            transitionMetric.run();
+            eventMetric.run();
         } catch (RuntimeException exception) {
             writeLog(metricFailureLog);
         }
     }
 
-    private static void writeLog(Runnable logCall) {
+    static void writeLog(Runnable logCall) {
         try {
             logCall.run();
         } catch (RuntimeException exception) {

@@ -8,6 +8,7 @@ import gregor.avro.DeliveryOutcome;
 import gregor.avro.WebhookEnvelopeCodec;
 import gregor.avro.WebhookEnvelopeFixtures;
 import gregor.avro.WebhookEvent;
+import gregor.dto.DeliveryKey;
 import gregor.entity.DeadLetterOccurrence;
 import gregor.exception.InvalidWebhookEnvelopeException;
 import gregor.repository.DeadLetterOccurrenceRepository;
@@ -47,6 +48,7 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -99,15 +101,18 @@ import java.util.stream.Stream;
 @Import(CassandraTestRows.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @ContextConfiguration(initializers = KafkaFixtureBrokerInitializer.class)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"gregor.webhook.maximum-attempts=4", "gregor.kafka.source-concurrency=2"})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"gregor.webhook.maximum-attempts=4", "gregor.kafka.source-concurrency=2", "gregor.webhook.circuit-breaker.failure-threshold=100"})
 class CoreWebhookDeliveryLoopIntegrationTests {
 
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
-    private static final String ENDPOINT_ID = "00000000-0000-0000-0000-000000000002";
+    private static final String INGEST_ENDPOINT_ID = UUID.randomUUID().toString();
     private static final String SIGNING_SECRET = "whsec_" + Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
     private static final String KAFKA_CLIENT_ID = "gregor-it-core-" + UUID.randomUUID();
     private static final String RETRY_TOPIC = "webhook-events-retry-1m";
+
+    // JUnit creates one instance per test invocation, so no breaker state is shared.
+    private final UUID endpointId = UUID.randomUUID();
 
     @LocalServerPort
     private int serverPort;
@@ -145,10 +150,16 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         dynamicPropertyRegistry.add("camel.component.kafka.shutdown-timeout", () -> "1000");
 
         dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> TENANT_ID);
-        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> ENDPOINT_ID);
+        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> INGEST_ENDPOINT_ID);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
+    }
+
+    // The controlled clock never reaches the eligibility of some leftover events.
+    @BeforeAll
+    static void skipBacklog() throws Exception {
+        KafkaTestRecords.skipBacklog();
     }
 
     @BeforeEach
@@ -178,13 +189,13 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThatCode(() -> UUID.fromString(eventId)).doesNotThrowAnyException();
 
             ConsumerRecord<String, Object> eventConsumerRecord = KafkaTestRecords.awaitRecord(eventKafkaConsumer, eventId);
-            Assertions.assertThat(eventConsumerRecord.key()).isEqualTo(ENDPOINT_ID);
+            Assertions.assertThat(eventConsumerRecord.key()).isEqualTo(INGEST_ENDPOINT_ID);
             Assertions.assertThat(eventConsumerRecord.value()).isInstanceOf(WebhookEvent.class);
             WebhookEvent webhookEvent = (WebhookEvent) eventConsumerRecord.value();
             Assertions.assertThat(webhookEvent.getEventId()).isEqualTo(eventId);
             Assertions.assertThat(webhookEvent.getEventType()).isEqualTo("order.created");
             Assertions.assertThat(webhookEvent.getTenantId()).isEqualTo(TENANT_ID);
-            Assertions.assertThat(webhookEvent.getEndpointId()).isEqualTo(ENDPOINT_ID);
+            Assertions.assertThat(webhookEvent.getEndpointId()).isEqualTo(INGEST_ENDPOINT_ID);
             Assertions.assertThat(webhookEvent.getCreatedAt()).isEqualTo(eventTime);
             Assertions.assertThat(webhookEvent.getRetryCount()).isZero();
             Assertions.assertThat(webhookEvent.getNextEligibleAt()).isNull();
@@ -202,7 +213,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                     .isEqualTo(WebhookSignatureFixtures.expectedSignature(SIGNING_SECRET, eventId, initialCapturedRequest.timestamp(), "{\"orderId\":\"123\",\"name\":\"é\"}".getBytes(StandardCharsets.UTF_8)));
 
             ConsumerRecord<String, Object> attemptConsumerRecord = KafkaTestRecords.awaitRecord(attemptKafkaConsumer, eventId);
-            Assertions.assertThat(attemptConsumerRecord.key()).isEqualTo(ENDPOINT_ID);
+            Assertions.assertThat(attemptConsumerRecord.key()).isEqualTo(INGEST_ENDPOINT_ID);
             Assertions.assertThat(attemptConsumerRecord.value()).isInstanceOf(DeliveryAttempt.class);
             DeliveryAttempt deliveryAttempt = (DeliveryAttempt) attemptConsumerRecord.value();
             Assertions.assertThatCode(() -> UUID.fromString(deliveryAttempt.getAttemptId())).doesNotThrowAnyException();
@@ -217,10 +228,10 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThat(deliveryAttempt.getReplayCount()).isZero();
             Assertions.assertThat(deliveryAttempt.getDeadLettered()).isFalse();
 
-            this.awaitAttemptRows(eventId, 1);
-            Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(eventId, "*").getFirst();
+            this.cassandraTestRows.awaitAttempts(ingestDeliveryKey(eventId), 1, "attempt_number");
+            Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(ingestDeliveryKey(eventId), "*").getFirst();
             Assertions.assertThat(attemptColumns.get("tenant_id").toString()).isEqualTo(TENANT_ID);
-            Assertions.assertThat(attemptColumns.get("endpoint_id").toString()).isEqualTo(ENDPOINT_ID);
+            Assertions.assertThat(attemptColumns.get("endpoint_id").toString()).isEqualTo(INGEST_ENDPOINT_ID);
             Assertions.assertThat(attemptColumns).containsEntry("event_type", "order.created").containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("http_status", 204);
             Assertions.assertThat((Long) attemptColumns.get("latency_ms")).isNotNegative();
             assertInitialAuditFields(attemptColumns);
@@ -228,7 +239,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             Assertions.assertThat(attemptColumns.get("event_id")).isEqualTo(UUID.fromString(eventId));
             Assertions.assertThat(attemptColumns.get("attempt_id")).isEqualTo(UUID.fromString(deliveryAttempt.getAttemptId()));
             Assertions.assertThat(attemptColumns.get("attempted_at")).isEqualTo(eventTime);
-            Assertions.assertThat(this.deadLetterOccurrenceRepository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(UUID.fromString(eventId)))).isEmpty();
+            Assertions.assertThat(this.deadLetterOccurrenceRepository.findLatestByDeliveryKey(ingestDeliveryKey(eventId))).isEmpty();
         }
     }
 
@@ -245,7 +256,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         Assertions.assertThat(initialEventId).isNotEqualTo(repeatedEventId);
         for (String eventId : List.of(initialEventId, repeatedEventId)) {
             TEST_RECEIVER.awaitRequest(eventId, 1);
-            this.awaitAttemptRows(eventId, 1);
+            this.cassandraTestRows.awaitAttempts(ingestDeliveryKey(eventId), 1, "attempt_number");
         }
     }
 
@@ -268,8 +279,8 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         Instant due = Instant.parse("2026-07-25T12:01:00.123Z");
         AtomicReference<Instant> currentInstantReference = new AtomicReference<>(initial);
         Mockito.doAnswer(_ -> currentInstantReference.get()).when(this.clock).instant();
-        WebhookEvent firstWebhookEvent = event("delayed-first.test");
-        WebhookEvent laterWebhookEvent = event("delayed-later.test");
+        WebhookEvent firstWebhookEvent = this.event("delayed-first.test");
+        WebhookEvent laterWebhookEvent = this.event("delayed-later.test");
         String eventId = firstWebhookEvent.getEventId();
         CountDownLatch eligibilityStartedCountDownLatch = new CountDownLatch(1);
         Mockito.doAnswer(invocationOnMock -> {
@@ -315,7 +326,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                 KafkaTestRecords.awaitCommit(adminClient, KafkaTestRecords.awaitRecord(sourceKafkaConsumer, laterWebhookEvent.getEventId()));
                 TEST_RECEIVER.awaitRequest(laterWebhookEvent.getEventId(), 1);
                 this.awaitAttemptRows(laterWebhookEvent.getEventId(), 1);
-                Assertions.assertThat(this.cassandraTestRows.attempts(laterWebhookEvent.getEventId(), "outcome").getFirst().get("outcome")).isEqualTo("SUCCEEDED");
+                Assertions.assertThat(this.cassandraTestRows.attempts(this.deliveryKey(laterWebhookEvent.getEventId()), "outcome").getFirst().get("outcome")).isEqualTo("SUCCEEDED");
                 Assertions.assertThat(currentInstantReference.get()).isBefore(due);
                 Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
                 this.awaitAttemptRows(eventId, 1);
@@ -334,7 +345,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                 Assertions.assertThat(retriedCapturedRequest.timestamp()).isEqualTo(Long.toString(due.getEpochSecond()));
                 Assertions.assertThat(retriedCapturedRequest.bodyBytes()).isEqualTo(bytes(firstWebhookEvent.getPayload()));
                 boolean terminal = retryHttpStatus == 400;
-                Assertions.assertThat(this.cassandraTestRows.attempts(eventId, CassandraTestRows.AUDIT_RESULT_COLUMNS))
+                Assertions.assertThat(this.cassandraTestRows.attempts(this.deliveryKey(eventId), CassandraTestRows.AUDIT_RESULT_COLUMNS))
                         .containsExactly(
                                 Map.of("attempt_number", 1, "retry_count", 0, "replay_count", 0, "outcome", "RETRYABLE_FAILURE", "http_status", 503, "dead_lettered", false),
                                 Map.of("attempt_number", 2, "retry_count", 1, "replay_count", 0, "outcome", terminal ? "PERMANENT_FAILURE" : "SUCCEEDED", "http_status", retryHttpStatus, "dead_lettered", terminal)
@@ -363,11 +374,11 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(sourceKafkaConsumer, eventId);
             KafkaTestRecords.awaitCommit(adminClient, inputConsumerRecord);
             ConsumerRecord<String, Object> deadLetterConsumerRecord = KafkaTestRecords.awaitRecord(deadLetterKafkaConsumer, eventId);
-            Assertions.assertThat(deadLetterConsumerRecord.key()).isEqualTo(ENDPOINT_ID);
+            Assertions.assertThat(deadLetterConsumerRecord.key()).isEqualTo(INGEST_ENDPOINT_ID);
             Assertions.assertThat(deadLetterConsumerRecord.value()).isEqualTo(WebhookEvent.newBuilder((WebhookEvent) inputConsumerRecord.value()).setDeliveryAttemptCount(1).build());
-            this.awaitAttemptRows(eventId, 1);
+            this.cassandraTestRows.awaitAttempts(ingestDeliveryKey(eventId), 1, "attempt_number");
             Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(1);
-            Assertions.assertThat(this.cassandraTestRows.attempts(eventId, "outcome, http_status, dead_lettered").getFirst())
+            Assertions.assertThat(this.cassandraTestRows.attempts(ingestDeliveryKey(eventId), "outcome, http_status, dead_lettered").getFirst())
                     .containsEntry("outcome", "PERMANENT_FAILURE")
                     .containsEntry("http_status", 302)
                     .containsEntry("dead_lettered", true);
@@ -377,7 +388,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void deadLettersTransportFailuresAndAuditsNullHttpStatusWhenNoHigherTierExists(boolean timeout) throws Exception {
-        WebhookEvent webhookEvent = WebhookEvent.newBuilder(event("transport.test")).setCreatedAt(Instant.parse("2026-07-25T11:55:00Z")).setRetryCount(3).setDeliveryAttemptCount(2).setNextEligibleAt(Instant.EPOCH).build();
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(this.event("transport.test")).setCreatedAt(Instant.parse("2026-07-25T11:55:00Z")).setRetryCount(3).setDeliveryAttemptCount(2).setNextEligibleAt(Instant.EPOCH).build();
         WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(webhookEvent).setEventId(UUID.randomUUID().toString()).build();
         String topic = "webhook-events-retry-1h";
         TEST_RECEIVER.failTransportOnly(webhookEvent.getEventId(), timeout);
@@ -397,10 +408,10 @@ class CoreWebhookDeliveryLoopIntegrationTests {
             TEST_RECEIVER.clearTransportFailure();
         }
         this.awaitAttemptRows(unrelatedWebhookEvent.getEventId(), 1);
-        Assertions.assertThat(this.cassandraTestRows.attempts(unrelatedWebhookEvent.getEventId(), "outcome").getFirst().get("outcome")).isEqualTo("SUCCEEDED");
+        Assertions.assertThat(this.cassandraTestRows.attempts(this.deliveryKey(unrelatedWebhookEvent.getEventId()), "outcome").getFirst().get("outcome")).isEqualTo("SUCCEEDED");
         this.awaitAttemptRows(webhookEvent.getEventId(), 1);
         Assertions.assertThat(TEST_RECEIVER.count(webhookEvent.getEventId())).isEqualTo(1);
-        Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(webhookEvent.getEventId(), "*").getFirst();
+        Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(this.deliveryKey(webhookEvent.getEventId()), "*").getFirst();
         Assertions.assertThat(attemptColumns)
                 .containsEntry("attempt_number", 3)
                 .containsEntry("outcome", "RETRYABLE_FAILURE")
@@ -433,7 +444,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         TEST_RECEIVER.respondWith(400, "Unknown customer: request-payload-marker");
         Mockito.when(this.clock.instant()).thenReturn(httpTime);
         WebhookEvent webhookEvent = WebhookEvent
-                .newBuilder(event("sensitive-details.test"))
+                .newBuilder(this.event("sensitive-details.test"))
                 .setEventId(eventId)
                 .setCreatedAt(httpTime.minusSeconds(600))
                 .setNextEligibleAt(httpTime.minusSeconds(60))
@@ -468,8 +479,8 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         ) {
             ConsumerRecord<String, Object> deadLetterConsumerRecord;
             try {
-                WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(event("unrelated.test")).setPayload(ByteBuffer.wrap(("{\"relatedEventId\":\"" + eventId + "\"}").getBytes(StandardCharsets.UTF_8))).build();
-                this.producerTemplate.sendBodyAndHeader("kafka:" + DeadLetterTestRecords.GROUP_ID, unrelatedWebhookEvent, KafkaConstants.KEY, ENDPOINT_ID);
+                WebhookEvent unrelatedWebhookEvent = WebhookEvent.newBuilder(this.event("unrelated.test")).setPayload(ByteBuffer.wrap(("{\"relatedEventId\":\"" + eventId + "\"}").getBytes(StandardCharsets.UTF_8))).build();
+                this.producerTemplate.sendBodyAndHeader("kafka:" + DeadLetterTestRecords.GROUP_ID, unrelatedWebhookEvent, KafkaConstants.KEY, unrelatedWebhookEvent.getEndpointId());
                 ConsumerRecord<String, Object> unrelatedConsumerRecord = KafkaTestRecords.awaitRecord(deadLetterKafkaConsumer, unrelatedWebhookEvent.getEventId());
                 KafkaTestRecords.awaitCommit(adminClient, unrelatedConsumerRecord);
                 this.assertOccurrence(unrelatedConsumerRecord, UUID.fromString(unrelatedWebhookEvent.getEventId()));
@@ -493,7 +504,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                 Assertions.assertThat(TEST_RECEIVER.awaitRequest(eventId, 1).bodyBytes()).isEqualTo(payload.getBytes(StandardCharsets.UTF_8));
                 this.assertTerminalAuditWithoutReceiverResponse(eventId);
                 Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, deadLetterConsumerRecord)).isLessThanOrEqualTo(deadLetterConsumerRecord.offset());
-                Assertions.assertThat(this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventUuid), 0)).isEmpty();
+                Assertions.assertThat(this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventUuid, this.endpointId), 0)).isEmpty();
             } finally {
                 allowWrite.countDown();
             }
@@ -546,7 +557,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                     genericRecord.put("retryCount", terminalInput.retryCount());
                     byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
                     Headers headers = new RecordHeaders().add("signing-secret", SIGNING_SECRET.getBytes(StandardCharsets.UTF_8)).add("__value_schema_id", ByteBuffer.allocate(Integer.BYTES).putInt(Integer.MAX_VALUE).array());
-                    RecordMetadata recordMetadata = DeadLetterTestRecords.send(kafkaProducer, topicPartition, recordTime, ENDPOINT_ID, WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), headers);
+                    RecordMetadata recordMetadata = DeadLetterTestRecords.send(kafkaProducer, topicPartition, recordTime, WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), headers);
                     expectedOffsets.compute(topicPartition, (_, offset) -> offset + 1);
                     ConsumerRecord<String, Object> consumerRecord = KafkaTestRecords.awaitRecord(kafkaConsumer, uppercaseEventId);
                     Assertions.assertThat(consumerRecord.topic()).isEqualTo(DeadLetterTestRecords.GROUP_ID);
@@ -567,7 +578,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
                     Assertions.assertThat(storedWebhookEvent.getNextEligibleAt()).isEqualTo(terminalInput.nextEligibleAt());
                     Assertions.assertThat(TEST_RECEIVER.count(uppercaseEventId)).isZero();
                     Assertions.assertThat(TEST_RECEIVER.count(eventId.toString())).isZero();
-                    Assertions.assertThat(this.attemptRowCount(eventId.toString())).isZero();
+                    Assertions.assertThat(this.cassandraTestRows.attemptCount(eventId.toString())).isZero();
                 }
             }
             Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, topics)).isEqualTo(expectedOffsets);
@@ -576,17 +587,18 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     }
 
     private DeadLetterOccurrence assertOccurrence(ConsumerRecord<String, Object> consumerRecord, UUID eventId) {
-        DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 0).orElseThrow();
+        DeliveryKey deliveryKey = CassandraTestRows.deliveryKey(eventId, UUID.fromString(consumerRecord.key()));
+        DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(deliveryKey, 0).orElseThrow();
         Assertions.assertThat(deadLetterOccurrence.occurrenceId()).isNotNull().isNotEqualTo(eventId);
-        Assertions.assertThat(deadLetterOccurrence.deliveryKey().eventId()).isEqualTo(eventId);
+        Assertions.assertThat(deadLetterOccurrence.deliveryKey()).isEqualTo(deliveryKey);
         Assertions.assertThat(deadLetterOccurrence.replayCount()).isZero();
         Assertions.assertThat(deadLetterOccurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(consumerRecord.timestamp()));
-        Assertions.assertThat(this.cassandraTestRows.canonicalRows(eventId)).hasSize(1);
+        Assertions.assertThat(this.cassandraTestRows.canonicalRows(deliveryKey)).hasSize(1);
         return deadLetterOccurrence;
     }
 
     private void assertTerminalAuditWithoutReceiverResponse(String eventId) {
-        Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(eventId, "*").getFirst();
+        Map<String, Object> attemptColumns = this.cassandraTestRows.attempts(this.deliveryKey(eventId), "*").getFirst();
         Assertions.assertThat(attemptColumns).containsEntry("retry_count", 0).containsEntry("replay_count", 0).containsEntry("dead_lettered", true).containsEntry("outcome", "PERMANENT_FAILURE").containsEntry("http_status", 400);
         Assertions.assertThat(attemptColumns.get("details")).isEqualTo(Map.of("type", "HTTP_FAILURE"));
     }
@@ -596,9 +608,9 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         List<TopicPartition> topicPartitions = awaitPartitionsAssignedToDifferentConsumers(WebhookRoute.WEBHOOK_EVENT_TOPIC);
         int sequentialPartition = topicPartitions.getFirst().partition();
         int parallelPartition = topicPartitions.getLast().partition();
-        WebhookEvent firstWebhookEvent = event("same-partition-first");
-        WebhookEvent secondWebhookEvent = event("same-partition-second");
-        WebhookEvent parallelWebhookEvent = event("different-partition");
+        WebhookEvent firstWebhookEvent = this.event("same-partition-first");
+        WebhookEvent secondWebhookEvent = this.event("same-partition-second");
+        WebhookEvent parallelWebhookEvent = this.event("different-partition");
         TEST_RECEIVER.blockResponses();
         try {
             this.sendToPartition(firstWebhookEvent, sequentialPartition);
@@ -623,7 +635,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
     @Test
     void duplicateSourceDeliveryPostsAgainWithoutDuplicatingThePersistedAttemptNumber() throws Exception {
         String eventId = UUID.randomUUID().toString();
-        WebhookEvent webhookEvent = new WebhookEvent(eventId, "duplicate.test", TENANT_ID, ENDPOINT_ID, Instant.now(), ByteBuffer.wrap("{\"duplicate\":true}".getBytes(StandardCharsets.UTF_8)), 0, null, 0, 0, 0, null);
+        WebhookEvent webhookEvent = new WebhookEvent(eventId, "duplicate.test", TENANT_ID, this.endpointId.toString(), Instant.now(), ByteBuffer.wrap("{\"duplicate\":true}".getBytes(StandardCharsets.UTF_8)), 0, null, 0, 0, 0, null);
 
         try (
                 AdminClient adminClient = KafkaTestRecords.adminClient();
@@ -643,7 +655,7 @@ class CoreWebhookDeliveryLoopIntegrationTests {
 
             Assertions.assertThat(TEST_RECEIVER.count(eventId)).isEqualTo(2);
             Assertions.assertThat(publishedAttemptIds).doesNotHaveDuplicates();
-            Assertions.assertThat(this.cassandraTestRows.attempts(eventId, "attempt_id, attempt_number")).containsExactly(Map.of("attempt_id", publishedAttemptIds.getFirst(), "attempt_number", 1));
+            Assertions.assertThat(this.cassandraTestRows.attempts(this.deliveryKey(eventId), "attempt_id, attempt_number")).containsExactly(Map.of("attempt_id", publishedAttemptIds.getFirst(), "attempt_number", 1));
         }
     }
 
@@ -797,12 +809,20 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         throw new AssertionError("Expected two application consumers with partitions assigned in stable group " + topic);
     }
 
+    private DeliveryKey deliveryKey(String eventId) {
+        return CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId);
+    }
+
+    private static DeliveryKey ingestDeliveryKey(String eventId) {
+        return CassandraTestRows.deliveryKey(UUID.fromString(eventId), UUID.fromString(INGEST_ENDPOINT_ID));
+    }
+
     private void awaitAttemptRows(String eventId, int expectedCount) throws InterruptedException {
-        this.cassandraTestRows.awaitAttempts(eventId, expectedCount, "attempt_number");
+        this.cassandraTestRows.awaitAttempts(this.deliveryKey(eventId), expectedCount, "attempt_number");
     }
 
     private int attemptRowCount(String eventId) {
-        return this.cassandraTestRows.attemptCount(eventId);
+        return this.cassandraTestRows.attemptCount(this.deliveryKey(eventId));
     }
 
     private static void assertInitialAuditFields(Map<String, Object> attemptColumns) {
@@ -816,12 +836,12 @@ class CoreWebhookDeliveryLoopIntegrationTests {
         return bytes;
     }
 
-    private static WebhookEvent event(String eventType) {
+    private WebhookEvent event(String eventType) {
         return new WebhookEvent(
                 UUID.randomUUID().toString(),
                 eventType,
                 TENANT_ID,
-                ENDPOINT_ID,
+                this.endpointId.toString(),
                 Instant.now(),
                 ByteBuffer.wrap(("{\"eventType\":\"" + eventType + "\"}").getBytes(StandardCharsets.UTF_8)),
                 0,

@@ -100,7 +100,7 @@ A pending command retains the original writer schema ID and unframed Avro datum 
 
 ## Delivery state and attempt numbering
 
-Each consumption of a valid source or retry record performs at most one HTTP request. The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
+Each consumption of a valid source or retry record performs at most one HTTP request. It performs none when the circuit breaker is `OPEN`. The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
 
 Attempts used in a generation equal `deliveryAttemptCount - generationStartAttemptCount`. Ingest starts generation zero with both counts zero. Replay starts the next generation with its start set to the existing cumulative count and resets `retryCount` to zero and `nextEligibleAt` to null. For example, replaying an occurrence with four completed attempts starts with a fresh budget. With four configured attempts, the replay audits attempts 5 through 8.
 
@@ -134,14 +134,17 @@ Each retry consumer first checks the same impossible states. It also rejects a r
 
 An accepted retry record waits synchronously until `nextEligibleAt`. A due or overdue record proceeds without waiting, including after startup or partition assignment. Pending retries survive worker restart within Kafka retention and retain their stored eligibility and counters. An interrupted wait restores the interrupt flag, fails processing, and leaves the offset uncommitted. Redelivery evaluates eligibility again.
 
+After these checks and any wait, the shared delivery path reads the circuit breaker. See [Delivery enforcement](#delivery-enforcement).
+
 Later source records on the same partition and endpoint can pass a pending retry. Endpoint keys provide no FIFO ordering across topics. A synchronous eligibility wait blocks every partition assigned to that retry consumer, but does not block other consumers or groups.
 
 ## Publication order and redelivery
 
-For source and retry records, publication and commit order depend on the HTTP result:
+For source and retry records, publication and commit order depend on the breaker check and the HTTP result:
 
 | Result | Order |
 |---|---|
+| Breaker deferral | Deferral acknowledgement → commit |
 | Success | HTTP → attempt acknowledgement → commit |
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
@@ -153,6 +156,8 @@ A failed dead-letter send stops processing before the audit. If processing fails
 A failure before the attempt becomes durable can leave the first physical request without an audit row. An attempt acknowledgement lost after storage or a subsequent offset-commit failure can also duplicate audit publications. A failed attempt publication does not schedule a retry. A failure after Kafka acknowledges the attempt but before the retry becomes durable can repeat HTTP despite the durable attempt record.
 
 If Kafka stores a retry but its acknowledgement is lost, or if Kafka acknowledges the retry but the consumed offset does not commit, redelivery can publish another copy of the same logical successor. Copies have the same event ID and counters but can have different eligibility times. They can produce duplicate delayed HTTP requests and further duplicate successors. A later success does not cancel a published retry.
+
+A deferral has the same window. If its acknowledgement is lost, or the consumed offset does not commit, redelivery can publish another deferred copy. Each copy can produce its own HTTP request. A failed or unacknowledged deferral makes no HTTP request and leaves the offset uncommitted.
 
 Redelivery, including after a consumer restart, can repeat HTTP with the same `webhook-id` and logical attempt number. The route uses the new HTTP result. A success on redelivery publishes no new dead letter and does not cancel one already stored. Cassandra keeps the first inserted audit for each `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)` even when a repeated attempt has a different outcome or flag. It does not prevent HTTP requests or deduplicate Kafka records. Receivers must handle repeated IDs idempotently.
 
@@ -323,7 +328,7 @@ Metrics and logs are best effort. The API is the authority. An unconfirmed write
 
 ## Endpoint circuit breaker
 
-Gregor keeps circuit breaker state for each tenant and endpoint in the Cassandra table `endpoint_circuit_breaker`. The table is the only authority for breaker state. The breaker is advisory: no delivery decision reads it. HTTP requests, retries, dead letters, and delivery offset commits are the same in every breaker state.
+Gregor keeps circuit breaker state for each tenant and endpoint in the Cassandra table `endpoint_circuit_breaker`. The table is the only authority for breaker state. The shared delivery path reads it before every HTTP request.
 
 | Property under `gregor.webhook.circuit-breaker` | Valid values |
 |---|---|
@@ -355,6 +360,38 @@ Transitions use `attemptedAt` and stored breaker times, never the wall clock. On
 
 `PERMANENT_FAILURE` counts as a failure. Event-specific `4xx` responses can therefore open the breaker of an endpoint that accepts other events.
 
+### Delivery enforcement
+
+Gregor reads the breaker at `LOCAL_QUORUM` immediately before HTTP. The rule is the same for initial deliveries, all three retry topics, and replayed generations. Records with impossible delivery state are discarded without a breaker read.
+
+| State | Delivery |
+|---|---|
+| `CLOSED` | Normal delivery |
+| `OPEN` | No HTTP request. The event is deferred to a retry topic. |
+| `HALF_OPEN` | Normal delivery without a limit |
+
+One clock reading decides the state and the destination. Remaining cooldown is `open_until` minus that reading.
+
+| Remaining cooldown | Topic | `nextEligibleAt` |
+|---|---|---|
+| At least 1 hour | `webhook-events-retry-1h` | Clock reading plus 1 hour |
+| At least 10 minutes and below 1 hour | `webhook-events-retry-10m` | Clock reading plus 10 minutes |
+| At least 1 minute and below 10 minutes | `webhook-events-retry-1m` | Clock reading plus 1 minute |
+| Below 1 minute | `webhook-events-retry-1m` | `open_until` |
+
+`nextEligibleAt` has millisecond precision and is never after `open_until`. No deferral waits longer than the normal delay of its topic. Other endpoints in that topic wait no longer than they do for normal retries. The destination does not depend on `retryCount` or the consumed topic. Each consumption checks the breaker again and can defer the event again.
+
+- **Retry budget:** a deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt row or health signal, and never publishes a dead letter. The next real attempt keeps its attempt number, and a later retry selects its topic from the unchanged `retryCount`.
+- **Initial events:** a deferred initial event moves to a retry topic with `retryCount` unchanged. A later dead letter can have a non-null `nextEligibleAt` with `retryCount` 0.
+- **No deferral limit:** an event is deferred for as long as the breaker is `OPEN` at each check. Each republication gets a new Kafka timestamp, so topic retention does not end a deferral chain.
+- **No `HALF_OPEN` limit:** several requests can reach a recovering endpoint, including every event released at the same `open_until`.
+- **Opening lag:** the breaker opens asynchronously. Requests already in progress, and requests sent before earlier attempts are persisted, still reach the endpoint.
+- **Permanent failures:** `PERMANENT_FAILURE` counts toward opening. Event-specific `4xx` responses can defer valid events of the same endpoint.
+
+If the breaker cannot be read, Gregor delivers the event as if the breaker is `CLOSED` and writes one `WARN` line. This applies to a Cassandra failure, an invalid row, and a non-UUID tenant or endpoint ID. Gregor does not retry the read. A Cassandra outage does not stop delivery. After the store is initialized, an outage delays each delivery by at most one driver request timeout. Before the first successful initialization, the delay can add up several driver timeouts.
+
+An interruption during the read fails processing. It restores the interrupt flag, makes no HTTP request, publishes nothing, and leaves the offset uncommitted.
+
 ### Breaker storage and failure behavior
 
 The table key is `((tenant_id, endpoint_id))`. Rows have a revision and no TTL. The first opening creates the row. An evaluation without a transition writes nothing. An existing endpoint is evaluated when its next attempt record is processed.
@@ -365,7 +402,7 @@ Every processed attempt record evaluates the breaker, including a duplicate. Red
 
 If a breaker update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait. Webhook delivery does not wait. A missing or invalid health record also makes the update unconfirmed.
 
-A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, or a missing required timestamp blocks its partition. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
+A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, or a missing required timestamp blocks its `persist-delivery-attempt` partition. Webhook delivery treats the row as `CLOSED`. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
 
 Inspect one row:
 
@@ -398,6 +435,22 @@ Endpoint circuit breaker transition [tenantId=00000000-0000-0000-0000-0000000000
 ```
 
 Metrics and logs are best effort. The table is the authority. An unconfirmed write or a crash can lose a transition. A rebuild records its transitions again.
+
+### Deferral metric and log
+
+The counter `gregor.webhook.delivery.deferrals` counts deferrals acknowledged by Kafka. Its only tag is `topic`, the destination topic.
+
+```bash
+curl http://localhost:8080/actuator/metrics/gregor.webhook.delivery.deferrals
+```
+
+The path returns `404` before the first deferral since startup. Each acknowledged deferral also writes one `INFO` line:
+
+```text
+Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [retryCount=0] [replayCount=0] [topic=webhook-events-retry-1m] [nextEligibleAt=2026-01-01T12:01:04Z]
+```
+
+The counter and log line are best effort. A failure to record does not fail or repeat delivery processing.
 
 ### Rebuild endpoint health and circuit breakers
 
@@ -444,9 +497,9 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 |---|---|---|---|
 | `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
 | `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence, endpoint health, and circuit breaker (`persist-delivery-attempt`) |
-| `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
-| `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
-| `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
+| `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
+| `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
+| `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
 | `webhook-events-dead-letter` | Configured dead-letter retention (`30d` by default) | Delivery result route | Cassandra persistence (`webhook-events-dead-letter`) |
 
 All six application topics use `endpointId` keys, 12 default partitions, and replication factor 1. All values preserve the tenant, event, and endpoint identities.

@@ -41,7 +41,11 @@ final class CassandraTestRows {
     private final ObjectProvider<CassandraStore> cassandraStores;
 
     static DeliveryKey deliveryKey(UUID eventId) {
-        return new DeliveryKey(TENANT_ID, eventId, ENDPOINT_ID);
+        return deliveryKey(eventId, ENDPOINT_ID);
+    }
+
+    static DeliveryKey deliveryKey(UUID eventId, UUID endpointId) {
+        return new DeliveryKey(TENANT_ID, eventId, endpointId);
     }
 
     List<Map<String, Object>> attempts(String eventId, String columns) {
@@ -53,31 +57,39 @@ final class CassandraTestRows {
         return this.query(cql, deliveryKey.tenantId(), deliveryKey.eventId(), deliveryKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
     }
 
-    List<Map<String, Object>> awaitAttempts(String eventId, int expectedCount, String columns) throws InterruptedException {
+    List<Map<String, Object>> awaitAttempts(DeliveryKey deliveryKey, int expectedCount, String columns) throws InterruptedException {
         Instant deadline = Instant.now().plusSeconds(20);
         while (Instant.now().isBefore(deadline)) {
-            List<Map<String, Object>> attemptRows = this.attempts(eventId, columns);
+            List<Map<String, Object>> attemptRows = this.attempts(deliveryKey, columns);
             if (attemptRows.size() == expectedCount) {
                 return attemptRows;
             }
             Thread.sleep(50L);
         }
-        throw new AssertionError("Expected " + expectedCount + " attempt rows for event " + eventId);
+        throw new AssertionError("Expected " + expectedCount + " attempt rows for event " + deliveryKey.eventId());
     }
 
     int attemptCount(String eventId) {
-        return this.attempts(eventId, "attempt_number").size();
+        return this.attemptCount(deliveryKey(UUID.fromString(eventId)));
+    }
+
+    int attemptCount(DeliveryKey deliveryKey) {
+        return this.attempts(deliveryKey, "attempt_number").size();
     }
 
     List<Row> canonicalRows(UUID eventId) {
+        return this.canonicalRows(deliveryKey(eventId));
+    }
+
+    List<Row> canonicalRows(DeliveryKey deliveryKey) {
         return this.query(
                 "SELECT replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, delivery_attempt_count, replay_datum_size, replay_counters_valid, "
                         + "TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at FROM " + this.table("dead_letter_occurrence")
                         + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ?",
-                DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                eventId,
-                TENANT_ID,
-                ENDPOINT_ID
+                DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId()),
+                deliveryKey.eventId(),
+                deliveryKey.tenantId(),
+                deliveryKey.endpointId()
         );
     }
 

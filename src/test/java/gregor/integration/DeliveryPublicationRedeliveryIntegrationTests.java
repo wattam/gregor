@@ -37,6 +37,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -106,6 +107,9 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     private static final TestReceiver TEST_RECEIVER = TestReceiver.start();
     private static final ExpectedAudit SUCCESSFUL_AUDIT = new ExpectedAudit(DeliveryOutcome.SUCCEEDED, 204, false);
 
+    // JUnit creates one instance per test invocation, so no breaker state is shared.
+    private final UUID endpointId = UUID.randomUUID();
+
     @Autowired
     private CamelContext camelContext;
     @Autowired
@@ -121,6 +125,12 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> SIGNING_SECRET);
+    }
+
+    // The controlled clock never reaches the eligibility of some leftover events.
+    @BeforeAll
+    static void skipBacklog() throws Exception {
+        KafkaTestRecords.skipBacklog();
     }
 
     @AfterAll
@@ -148,8 +158,8 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         WebhookEvent webhookEvent = new WebhookEvent(
                 eventId,
                 "publication-failure.test",
-                "00000000-0000-0000-0000-000000000001",
-                "00000000-0000-0000-0000-000000000002",
+                CassandraTestRows.TENANT_ID.toString(),
+                this.endpointId.toString(),
                 Instant.parse("2026-07-25T11:00:00Z"),
                 ByteBuffer.wrap(payloadBytes),
                 auditRetry,
@@ -205,7 +215,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                     Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, ATTEMPT_TOPIC)).isEqualTo(attemptOffsets);
                 } else {
                     firstAttemptAcknowledgement.assertSucceeded();
-                    assertAudit(KafkaTestRecords.awaitRecord(attemptKafkaConsumer, eventId), eventId, auditNumber, auditRetry, replay);
+                    this.assertAudit(KafkaTestRecords.awaitRecord(attemptKafkaConsumer, eventId), eventId, auditNumber, auditRetry, replay);
                 }
                 firstAttemptAcknowledgement.release();
 
@@ -220,7 +230,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                 PendingAcknowledgement recoveredAttemptAcknowledgement = publicationAcknowledgements.awaitAttempt();
                 recoveredAttemptAcknowledgement.assertSucceeded();
                 ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = KafkaTestRecords.awaitRecord(attemptKafkaConsumer, eventId);
-                assertAudit(recoveredAttemptConsumerRecord, eventId, auditNumber, auditRetry, replay);
+                this.assertAudit(recoveredAttemptConsumerRecord, eventId, auditNumber, auditRetry, replay);
                 this.assertSignedRequests(eventId, payloadBytes, 2);
                 assertUncommitted(adminClient, inputConsumerRecord);
                 Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, DELAYED_TOPICS)).isEqualTo(retryOffsets);
@@ -367,7 +377,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     private void withTerminalDelivery(TerminalInput terminalInput, FailedPublication failedPublication, Recovery recovery, TerminalScenario terminalScenario) throws Exception {
         AtomicReference<Instant> currentInstantReference = new AtomicReference<>(NOW);
         Mockito.when(this.clock.instant()).thenAnswer(_ -> currentInstantReference.get());
-        WebhookEvent inputWebhookEvent = terminalInput.newEvent();
+        WebhookEvent inputWebhookEvent = terminalInput.newEvent(this.endpointId);
         String eventId = inputWebhookEvent.getEventId();
         String inputTopic = terminalInput.topic();
         int attemptNumber = inputWebhookEvent.getDeliveryAttemptCount() + 1;
@@ -517,12 +527,12 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         Assertions.assertThat(KafkaTestRecords.committedOffset(adminClient, consumerRecord)).isLessThan(consumerRecord.offset() + 1);
     }
 
-    private static void assertAudit(ConsumerRecord<String, Object> consumerRecord, String eventId, int number, int retries, int replay) {
-        assertAudit(consumerRecord, eventId, number, retries, replay, DeliveryOutcome.RETRYABLE_FAILURE, 503, false);
+    private void assertAudit(ConsumerRecord<String, Object> consumerRecord, String eventId, int number, int retries, int replay) {
+        this.assertAudit(consumerRecord, eventId, number, retries, replay, DeliveryOutcome.RETRYABLE_FAILURE, 503, false);
     }
 
-    private static void assertAudit(ConsumerRecord<String, Object> consumerRecord, String eventId, int number, int retries, int replay, DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {
-        Assertions.assertThat(consumerRecord.key()).isEqualTo("00000000-0000-0000-0000-000000000002");
+    private void assertAudit(ConsumerRecord<String, Object> consumerRecord, String eventId, int number, int retries, int replay, DeliveryOutcome deliveryOutcome, int httpStatus, boolean deadLettered) {
+        Assertions.assertThat(consumerRecord.key()).isEqualTo(this.endpointId.toString());
         DeliveryAttempt deliveryAttempt = (DeliveryAttempt) consumerRecord.value();
         Assertions.assertThat(deliveryAttempt.getEventId()).isEqualTo(eventId);
         Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(number);
@@ -542,7 +552,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     }
 
     private List<Map<String, Object>> attemptRows(String eventId) {
-        return this.cassandraTestRows.attempts(eventId, CassandraTestRows.AUDIT_RESULT_COLUMNS);
+        return this.cassandraTestRows.attempts(CassandraTestRows.deliveryKey(UUID.fromString(eventId), this.endpointId), CassandraTestRows.AUDIT_RESULT_COLUMNS);
     }
 
     private void assertSignedRequests(String eventId, byte[] payloadBytes, int count) {
@@ -568,13 +578,13 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         private static final TerminalInput SOURCE = new TerminalInput(WebhookRoute.WEBHOOK_EVENT_TOPIC, 0, 0, 0, null, new ExpectedAudit(DeliveryOutcome.PERMANENT_FAILURE, 400, true));
         private static final TerminalInput LAST_RETRY = new TerminalInput("webhook-events-retry-1h", 3, 3, 2, Instant.parse("2026-07-25T11:55:00Z"), new ExpectedAudit(DeliveryOutcome.RETRYABLE_FAILURE, 503, true));
 
-        WebhookEvent newEvent() {
+        WebhookEvent newEvent(UUID endpointId) {
             byte[] payloadBytes = ("{ \"private\": \"" + PAYLOAD_MARKER + " é\" }").getBytes(StandardCharsets.UTF_8);
             return new WebhookEvent(
                     UUID.randomUUID().toString(),
                     "terminal-publication.test",
-                    "00000000-0000-0000-0000-000000000001",
-                    "00000000-0000-0000-0000-000000000002",
+                    CassandraTestRows.TENANT_ID.toString(),
+                    endpointId.toString(),
                     Instant.parse("2026-07-25T11:00:00Z"),
                     ByteBuffer.wrap(payloadBytes),
                     this.retryCount,
@@ -640,7 +650,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         ConsumerRecord<String, Object> readAudit(ExpectedAudit expectedAudit) {
             ConsumerRecord<String, Object> attemptConsumerRecord = KafkaTestRecords.awaitRecord(this.attemptKafkaConsumer, this.eventId());
             WebhookEvent webhookEvent = this.expectedDeadLetterWebhookEvent;
-            assertAudit(
+            DeliveryPublicationRedeliveryIntegrationTests.this.assertAudit(
                     attemptConsumerRecord,
                     this.eventId(),
                     webhookEvent.getDeliveryAttemptCount(),

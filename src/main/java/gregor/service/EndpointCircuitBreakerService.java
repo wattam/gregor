@@ -12,7 +12,7 @@ import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
-import java.time.Clock;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -24,7 +24,6 @@ public class EndpointCircuitBreakerService {
     private final EndpointHealthRepository endpointHealthRepository;
     private final EndpointCircuitBreakerTransitionRecorder endpointCircuitBreakerTransitionRecorder;
     private final CircuitBreakerProperties circuitBreakerProperties;
-    private final Clock clock;
 
     public void evaluate(EndpointHealthKey endpointHealthKey) {
         for (int updateAttempt = 0; updateAttempt < EndpointHealthService.MAXIMUM_UPDATE_ATTEMPTS && !Thread.currentThread().isInterrupted(); updateAttempt++) {
@@ -43,9 +42,11 @@ public class EndpointCircuitBreakerService {
         throw notConfirmed();
     }
 
-    public CircuitBreakerState findEffectiveState(EndpointHealthKey endpointHealthKey) {
-        EndpointCircuitBreaker storedEndpointCircuitBreaker = this.endpointCircuitBreakerRepository.findByKey(endpointHealthKey).orElse(null);
-        return EndpointCircuitBreakerPolicy.effectiveState(storedEndpointCircuitBreaker, this.clock.instant());
+    public Optional<Instant> findOpenUntil(EndpointHealthKey endpointHealthKey, Instant readAt) {
+        return this.endpointCircuitBreakerRepository
+                .findCurrentByKey(endpointHealthKey)
+                .filter(endpointCircuitBreaker -> Objects.equals(EndpointCircuitBreakerPolicy.effectiveState(endpointCircuitBreaker, readAt), CircuitBreakerState.OPEN))
+                .map(EndpointCircuitBreaker::openUntil);
     }
 
     private boolean write(EndpointCircuitBreaker updatedEndpointCircuitBreaker, @Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker) {

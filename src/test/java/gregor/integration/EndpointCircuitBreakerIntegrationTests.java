@@ -72,13 +72,14 @@ class EndpointCircuitBreakerIntegrationTests {
     }
 
     @Test
-    void readsSeriallyAndWritesConditionallyWithTheRequiredRequestPolicies() {
+    void readsAndWritesConditionallyWithTheRequiredRequestPolicies() {
         try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)) {
             EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = application.get(EndpointCircuitBreakerRepository.class);
             EndpointHealthKey endpointHealthKey = newKey();
             Assertions.assertThat(endpointCircuitBreakerRepository.insertIfAbsent(open(endpointHealthKey, 1L))).isTrue();
             Assertions.assertThat(endpointCircuitBreakerRepository.replace(open(endpointHealthKey, 2L), 1L)).isTrue();
-            Assertions.assertThat(endpointCircuitBreakerRepository.findByKey(endpointHealthKey)).isPresent();
+            Assertions.assertThat(endpointCircuitBreakerRepository.findByKey(endpointHealthKey)).contains(open(endpointHealthKey, 2L));
+            Assertions.assertThat(endpointCircuitBreakerRepository.findCurrentByKey(endpointHealthKey)).contains(open(endpointHealthKey, 2L));
 
             List<Statement<?>> statements = CassandraTestRows.observedStatements(application.get(CqlSession.class));
             Assertions.assertThat(statements.stream().filter(CassandraTestRows::isCircuitBreakerWrite).toList()).hasSize(2).allSatisfy(statement -> {
@@ -87,8 +88,9 @@ class EndpointCircuitBreakerIntegrationTests {
                 Assertions.assertThat(statement.isIdempotent()).isFalse();
                 Assertions.assertThat(statement.isTracing()).isFalse();
             });
-            Assertions.assertThat(statements.stream().filter(CassandraTestRows::isCircuitBreakerSelect).toList()).singleElement().satisfies(statement -> {
-                Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
+            List<Statement<?>> selectStatements = statements.stream().filter(CassandraTestRows::isCircuitBreakerSelect).toList();
+            Assertions.assertThat(selectStatements).<Object>extracting(Statement::getConsistencyLevel).containsExactly(DefaultConsistencyLevel.LOCAL_SERIAL, DefaultConsistencyLevel.LOCAL_QUORUM);
+            Assertions.assertThat(selectStatements).allSatisfy(statement -> {
                 Assertions.assertThat(statement.isIdempotent()).isFalse();
                 Assertions.assertThat(statement.isTracing()).isFalse();
             });
@@ -258,6 +260,11 @@ class EndpointCircuitBreakerIntegrationTests {
                 Map<String, Object> invalidRow = application.rows().circuitBreakerRow(endpointHealthKey);
 
                 assertNotConfirmed(mutation, () -> endpointCircuitBreakerRepository.findByKey(endpointHealthKey));
+                Assertions.assertThatThrownBy(() -> endpointCircuitBreakerRepository.findCurrentByKey(endpointHealthKey))
+                        .as(mutation)
+                        .isExactlyInstanceOf(IllegalStateException.class)
+                        .hasMessage("Endpoint circuit breaker read failed")
+                        .hasNoCause();
                 assertNotConfirmed(mutation, () -> application.project(endpointHealthKey, "S", OPEN_UNTIL));
                 Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey)).as(mutation).isEqualTo(invalidRow);
             }

@@ -12,6 +12,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -45,6 +46,7 @@ import java.util.UUID;
 class MaximumAttemptsOneIntegrationTests {
 
     private static final String DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
+    private static final UUID ENDPOINT_ID = UUID.randomUUID();
     private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(503);
 
     @LocalServerPort
@@ -62,11 +64,17 @@ class MaximumAttemptsOneIntegrationTests {
 
     @DynamicPropertySource
     static void configureInfrastructure(DynamicPropertyRegistry dynamicPropertyRegistry) {
-        dynamicPropertyRegistry.add("gregor.webhook.tenant-id", () -> "00000000-0000-0000-0000-000000000001");
-        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", () -> "00000000-0000-0000-0000-000000000002");
+        dynamicPropertyRegistry.add("gregor.webhook.tenant-id", CassandraTestRows.TENANT_ID::toString);
+        dynamicPropertyRegistry.add("gregor.webhook.endpoint-id", ENDPOINT_ID::toString);
         dynamicPropertyRegistry.add("gregor.webhook.receiver-url", WEBHOOK_TEST_RECEIVER::uri);
         dynamicPropertyRegistry.add("gregor.webhook.response-timeout", () -> "5s");
         dynamicPropertyRegistry.add("gregor.webhook.signing-secret", () -> "whsec_MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=");
+    }
+
+    // Leftover events can block the shared consumer groups or add records to the topics under test.
+    @BeforeAll
+    static void skipBacklog() throws Exception {
+        KafkaTestRecords.skipBacklog();
     }
 
     @AfterAll
@@ -105,7 +113,7 @@ class MaximumAttemptsOneIntegrationTests {
                 Assertions.assertThat(KafkaTestRecords.retryEndOffsets(adminClient)).isEqualTo(retryOffsets);
                 KafkaTestRecords.awaitCommit(adminClient, deadLetterConsumerRecord);
                 UUID eventUuid = UUID.fromString(eventId);
-                DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventUuid), 0).orElseThrow();
+                DeadLetterOccurrence deadLetterOccurrence = this.deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventUuid, ENDPOINT_ID), 0).orElseThrow();
                 Assertions.assertThat(deadLetterOccurrence.occurrenceId()).isNotNull().isNotEqualTo(eventUuid);
                 Assertions.assertThat(deadLetterOccurrence.deadLetteredAt()).isEqualTo(Instant.ofEpochMilli(deadLetterConsumerRecord.timestamp()));
                 Assertions.assertThat(deadLetterOccurrence.replayCountersValid()).isTrue();
@@ -149,6 +157,6 @@ class MaximumAttemptsOneIntegrationTests {
     }
 
     private Map<String, Object> awaitAttemptRow(String eventId) throws InterruptedException {
-        return this.cassandraTestRows.awaitAttempts(eventId, 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
+        return this.cassandraTestRows.awaitAttempts(CassandraTestRows.deliveryKey(UUID.fromString(eventId), ENDPOINT_ID), 1, CassandraTestRows.AUDIT_RESULT_COLUMNS).getFirst();
     }
 }

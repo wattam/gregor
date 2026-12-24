@@ -2,7 +2,6 @@ package gregor.service;
 
 import gregor.component.EndpointCircuitBreakerTransitionRecorder;
 import gregor.config.CircuitBreakerPropertiesFixtures;
-import gregor.entity.CircuitBreakerState;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealth;
@@ -20,7 +19,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
-import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -38,7 +36,6 @@ class EndpointCircuitBreakerServiceTests {
     private final EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = Mockito.mock(EndpointCircuitBreakerRepository.class);
     private final EndpointHealthRepository endpointHealthRepository = Mockito.mock(EndpointHealthRepository.class);
     private final EndpointCircuitBreakerTransitionRecorder endpointCircuitBreakerTransitionRecorder = Mockito.mock(EndpointCircuitBreakerTransitionRecorder.class);
-    private final Clock clock = Mockito.mock(Clock.class);
     private final EndpointCircuitBreakerService endpointCircuitBreakerService = this.service(this.endpointCircuitBreakerTransitionRecorder);
 
     @Test
@@ -52,7 +49,6 @@ class EndpointCircuitBreakerServiceTests {
         this.verifyCalls(1, 1, 1, 0);
         Mockito.verify(this.endpointCircuitBreakerTransitionRecorder).recordTransition(null, FIRST_ENDPOINT_CIRCUIT_BREAKER);
         Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerTransitionRecorder);
-        Mockito.verifyNoInteractions(this.clock);
     }
 
     @Test
@@ -66,7 +62,6 @@ class EndpointCircuitBreakerServiceTests {
         this.verifyCalls(1, 1, 0, 1);
         Mockito.verify(this.endpointCircuitBreakerTransitionRecorder).recordTransition(STORED_ENDPOINT_CIRCUIT_BREAKER, CLOSED_ENDPOINT_CIRCUIT_BREAKER);
         Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerTransitionRecorder);
-        Mockito.verifyNoInteractions(this.clock);
     }
 
     @Test
@@ -204,37 +199,42 @@ class EndpointCircuitBreakerServiceTests {
         this.verifyCalls(1, 1, 1, 0);
     }
 
-    @Test
-    void derivesTheEffectiveStateFromTheClockInBothDirectionsWithoutWriting() {
-        this.returnBreaker(STORED_ENDPOINT_CIRCUIT_BREAKER);
-        Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL.minusMillis(1), OPEN_UNTIL, OPEN_UNTIL.plusSeconds(3_600), OPENED_AT);
+    @ParameterizedTest
+    @CsvSource({"2026-01-01T12:04:00Z, true", "2026-01-01T12:04:59.999Z, true", "2026-01-01T12:05:00Z, false", "2026-01-01T13:05:00Z, false"})
+    void findsTheEndOfTheCooldownOnlyWhileTheBreakerIsOpen(Instant readAt, boolean open) {
+        this.returnCurrentBreaker(STORED_ENDPOINT_CIRCUIT_BREAKER);
 
-        Assertions.assertThat(this.endpointCircuitBreakerService.findEffectiveState(ENDPOINT_HEALTH_KEY)).isEqualTo(CircuitBreakerState.OPEN);
-        Assertions.assertThat(this.endpointCircuitBreakerService.findEffectiveState(ENDPOINT_HEALTH_KEY)).isEqualTo(CircuitBreakerState.HALF_OPEN);
-        Assertions.assertThat(this.endpointCircuitBreakerService.findEffectiveState(ENDPOINT_HEALTH_KEY)).isEqualTo(CircuitBreakerState.HALF_OPEN);
-        Assertions.assertThat(this.endpointCircuitBreakerService.findEffectiveState(ENDPOINT_HEALTH_KEY)).isEqualTo(CircuitBreakerState.OPEN);
+        Assertions.assertThat(this.endpointCircuitBreakerService.findOpenUntil(ENDPOINT_HEALTH_KEY, readAt)).isEqualTo(open ? Optional.of(OPEN_UNTIL) : Optional.empty());
 
-        this.verifyCalls(4, 0, 0, 0);
-        Mockito.verifyNoInteractions(this.endpointCircuitBreakerTransitionRecorder);
+        this.verifyOneCurrentRead();
     }
 
     @ParameterizedTest
     @CsvSource({"false, 2026-01-01T12:00:00Z", "false, 2027-01-01T12:00:00Z", "true, 2026-01-01T12:00:00Z", "true, 2027-01-01T12:00:00Z"})
-    void aMissingOrClosedBreakerIsClosedAtAnyTime(boolean stored, Instant now) {
-        this.returnBreaker(stored ? CLOSED_ENDPOINT_CIRCUIT_BREAKER : null);
-        Mockito.when(this.clock.instant()).thenReturn(now);
+    void findsNoCooldownForAMissingOrClosedBreakerAtAnyTime(boolean stored, Instant readAt) {
+        this.returnCurrentBreaker(stored ? CLOSED_ENDPOINT_CIRCUIT_BREAKER : null);
 
-        Assertions.assertThat(this.endpointCircuitBreakerService.findEffectiveState(ENDPOINT_HEALTH_KEY)).isEqualTo(CircuitBreakerState.CLOSED);
+        Assertions.assertThat(this.endpointCircuitBreakerService.findOpenUntil(ENDPOINT_HEALTH_KEY, readAt)).isEmpty();
 
-        this.verifyCalls(1, 0, 0, 0);
+        this.verifyOneCurrentRead();
     }
 
     private EndpointCircuitBreakerService service(EndpointCircuitBreakerTransitionRecorder endpointCircuitBreakerTransitionRecorder) {
-        return new EndpointCircuitBreakerService(this.endpointCircuitBreakerRepository, this.endpointHealthRepository, endpointCircuitBreakerTransitionRecorder, CircuitBreakerPropertiesFixtures.create(), this.clock);
+        return new EndpointCircuitBreakerService(this.endpointCircuitBreakerRepository, this.endpointHealthRepository, endpointCircuitBreakerTransitionRecorder, CircuitBreakerPropertiesFixtures.create());
     }
 
     private void returnBreaker(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {
         Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.ofNullable(endpointCircuitBreaker));
+    }
+
+    private void returnCurrentBreaker(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {
+        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.ofNullable(endpointCircuitBreaker));
+    }
+
+    private void verifyOneCurrentRead() {
+        Mockito.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
+        Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerRepository);
+        Mockito.verifyNoInteractions(this.endpointHealthRepository, this.endpointCircuitBreakerTransitionRecorder);
     }
 
     private void returnHealth(EndpointHealth endpointHealth) {

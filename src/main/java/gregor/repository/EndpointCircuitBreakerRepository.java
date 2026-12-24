@@ -1,5 +1,6 @@
 package gregor.repository;
 
+import com.datastax.oss.driver.api.core.ConsistencyLevel;
 import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.BoundStatementBuilder;
@@ -24,23 +25,20 @@ public class EndpointCircuitBreakerRepository {
 
     public Optional<EndpointCircuitBreaker> findByKey(EndpointHealthKey endpointHealthKey) {
         try {
-            CassandraStore cassandraStore = this.cassandraStores.getObject();
             // A serial read observes any in-flight conditional write for the row.
-            BoundStatement boundStatement = cassandraStore
-                    .endpointCircuitBreakerStatements()
-                    .select()
-                    .boundStatementBuilder()
-                    .setUuid("tenant_id", endpointHealthKey.tenantId())
-                    .setUuid("endpoint_id", endpointHealthKey.endpointId())
-                    .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                    .setTracing(false)
-                    .setIdempotence(false)
-                    .build();
-            Row row = cassandraStore.execute(boundStatement).one();
-            return Objects.isNull(row) ? Optional.empty() : Optional.of(readCircuitBreaker(row, endpointHealthKey));
+            return this.read(endpointHealthKey, DefaultConsistencyLevel.LOCAL_SERIAL);
         } catch (RuntimeException exception) {
             Interrupts.restoreIfNeeded(exception);
             throw new IllegalStateException("Endpoint circuit breaker persistence not confirmed");
+        }
+    }
+
+    public Optional<EndpointCircuitBreaker> findCurrentByKey(EndpointHealthKey endpointHealthKey) {
+        try {
+            return this.read(endpointHealthKey, DefaultConsistencyLevel.LOCAL_QUORUM);
+        } catch (RuntimeException exception) {
+            Interrupts.restoreIfNeeded(exception);
+            throw new IllegalStateException("Endpoint circuit breaker read failed");
         }
     }
 
@@ -62,6 +60,22 @@ public class EndpointCircuitBreakerRepository {
             Interrupts.restoreIfNeeded(exception);
             return false;
         }
+    }
+
+    private Optional<EndpointCircuitBreaker> read(EndpointHealthKey endpointHealthKey, ConsistencyLevel consistencyLevel) {
+        CassandraStore cassandraStore = this.cassandraStores.getObject();
+        BoundStatement boundStatement = cassandraStore
+                .endpointCircuitBreakerStatements()
+                .select()
+                .boundStatementBuilder()
+                .setUuid("tenant_id", endpointHealthKey.tenantId())
+                .setUuid("endpoint_id", endpointHealthKey.endpointId())
+                .setConsistencyLevel(consistencyLevel)
+                .setTracing(false)
+                .setIdempotence(false)
+                .build();
+        Row row = cassandraStore.execute(boundStatement).one();
+        return Objects.isNull(row) ? Optional.empty() : Optional.of(readCircuitBreaker(row, endpointHealthKey));
     }
 
     private static boolean write(CassandraStore cassandraStore, BoundStatementBuilder boundStatementBuilder) {

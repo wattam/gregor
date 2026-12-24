@@ -11,7 +11,14 @@ import gregor.config.OfflineKafkaTest;
 import gregor.config.properties.WebhookProperties;
 import gregor.dto.DeliveryAttemptResult;
 import gregor.dto.DeliveryOutcome;
+import gregor.entity.EndpointCircuitBreaker;
+import gregor.entity.EndpointCircuitBreakerFixtures;
+import gregor.entity.EndpointHealthFixtures;
+import gregor.entity.EndpointHealthKey;
+import gregor.exception.CircuitBreakerReadInterruptedException;
+import gregor.exception.EligibilityWaitInterruptedException;
 import gregor.exception.InvalidWebhookEnvelopeException;
+import gregor.repository.EndpointCircuitBreakerRepository;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
@@ -25,10 +32,13 @@ import org.apache.camel.test.spring.junit5.UseAdviceWith;
 import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -44,6 +54,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @UseAdviceWith
@@ -57,6 +68,10 @@ class WebhookRouteTests {
     private static final String ATTEMPT_OUTPUT = "mock:delivery-attempt";
     private static final String RETRY_OUTPUT = "mock:retry-event";
     private static final String DEAD_LETTER_OUTPUT = "mock:dead-letter";
+    private static final String DEFERRAL_OUTPUT = "mock:deferral-";
+    private static final List<String> RETRY_TOPICS = List.of("webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h");
+    private static final EndpointHealthKey ENDPOINT_HEALTH_KEY = EndpointHealthFixtures.ENDPOINT_HEALTH_KEY;
+    private static final Instant DECIDED_AT = Instant.parse("2026-01-01T12:00:00Z");
     private static final String ELIGIBILITY_INPUT = "mock:retry-eligibility";
     private static final String INVALID_HEADER = "private-header-marker";
     private static final String PAYLOAD = "private-payload-marker";
@@ -70,6 +85,8 @@ class WebhookRouteTests {
     private RestComponent restComponent;
     @MockitoBean
     private ConfluentAvroValueReader confluentAvroValueReader;
+    @MockitoBean
+    private EndpointCircuitBreakerRepository endpointCircuitBreakerRepository;
 
     private final byte[] valueBytes = {0, 0, 0, 0, 17, 1};
     @MockitoSpyBean
@@ -244,14 +261,140 @@ class WebhookRouteTests {
     void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, String eventType, int priorAttempts, Instant nextEligibleAt) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
-        WebhookEvent webhookEvent = new WebhookEvent("event-1", eventType, "tenant-1", "endpoint-1", Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0, 0, null);
+        WebhookEvent webhookEvent = new WebhookEvent("event-1", eventType, WebhookEnvelopeFixtures.TENANT_ID, WebhookEnvelopeFixtures.ENDPOINT_ID, Instant.EPOCH, ByteBuffer.wrap(new byte[]{1}), 0, nextEligibleAt, priorAttempts, 0, 0, null);
         this.startDeliveryRoutes(consumerRoute);
 
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(this.valueBytes)).thenReturn(webhookEvent);
         this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic));
 
         Mockito.verify(kafkaManualCommit).commit();
+        Mockito.verifyNoInteractions(this.restComponent, this.endpointCircuitBreakerRepository);
+        this.assertNoPublications();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "webhook-events, 0, 30, webhook-events-retry-1m, 30, false",
+            "webhook-events-retry-1m, 1, 1500, webhook-events-retry-10m, 600, false",
+            "webhook-events-retry-10m, 2, 86400, webhook-events-retry-1h, 3600, false",
+            "webhook-events-retry-1h, 3, 30, webhook-events-retry-1m, 30, false",
+            "webhook-events, 0, 30, webhook-events-retry-1m, 30, true",
+            "webhook-events-retry-1h, 3, 7200, webhook-events-retry-1h, 3600, true"
+    })
+    void defersAnOpenEndpointWithoutHttpAndCommitsOnlyAfterPublication(String topic, int priorAttempts, long cooldownSeconds, String expectedTopic, long expectedWaitSeconds, boolean publicationFails) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes(topic);
+        Mockito.doReturn(DECIDED_AT).when(this.clock).instant();
+        byte[] framedValueBytes = this.stubDeliverableRecord(priorAttempts, priorAttempts == 0 ? null : DECIDED_AT);
+        WebhookEvent webhookEvent = this.confluentAvroValueReader.readWebhookEvent(framedValueBytes);
+        this.returnBreaker(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, DECIDED_AT.minusSeconds(1), DECIDED_AT.plusSeconds(cooldownSeconds)));
+        List<String> operations = new ArrayList<>();
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        Mockito.doAnswer(_ -> operations.add("commit")).when(kafkaManualCommit).commit();
+        MockEndpoint deferralMockEndpoint = this.camelContext.getEndpoint(DEFERRAL_OUTPUT + expectedTopic, MockEndpoint.class);
+        deferralMockEndpoint.whenAnyExchangeReceived(_ -> {
+            operations.add("deferral");
+            if (publicationFails) {
+                throw new IllegalStateException("private broker detail");
+            }
+        });
+        this.startDeliveryRoutes(consumerRoute);
+
+        Map<String, Object> headers = Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, topic, KafkaConstants.KEY, "wrong-inbound-key");
+        Throwable throwable = Assertions.catchThrowable(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, framedValueBytes, headers));
+
+        if (publicationFails) {
+            Assertions.assertThat(throwable).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage("Deferral publication failed [topic=" + expectedTopic + "]").hasNoCause();
+            Assertions.assertThat(operations).containsExactly("deferral");
+        } else {
+            Assertions.assertThat(throwable).isNull();
+            Assertions.assertThat(operations).containsExactly("deferral", "commit");
+        }
+        Assertions.assertThat(deferralMockEndpoint.getExchanges()).singleElement().satisfies(exchange -> {
+            Assertions.assertThat(exchange.getMessage().getBody()).isEqualTo(WebhookEvent.newBuilder(webhookEvent).setNextEligibleAt(DECIDED_AT.plusSeconds(expectedWaitSeconds)).build());
+            Assertions.assertThat(exchange.getMessage().getHeader(KafkaConstants.KEY)).isEqualTo(WebhookEnvelopeFixtures.ENDPOINT_ID);
+        });
         Mockito.verifyNoInteractions(this.restComponent);
+        for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
+            Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(DeliverableBreaker.class)
+    void deliversOnceAfterOneBreakerReadUnlessTheBreakerIsOpen(DeliverableBreaker deliverableBreaker) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
+        Mockito.doReturn(DECIDED_AT).when(this.clock).instant();
+        byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
+        switch (deliverableBreaker) {
+            case ABSENT -> this.returnBreaker(null);
+            case CLOSED -> this.returnBreaker(EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 2L, DECIDED_AT.minusSeconds(1)));
+            case HALF_OPEN -> this.returnBreaker(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, DECIDED_AT.minusSeconds(60), DECIDED_AT));
+            case UNREADABLE -> Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenThrow(new IllegalStateException("Endpoint circuit breaker read failed"));
+        }
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        this.startDeliveryRoutes(consumerRoute);
+
+        this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit);
+
+        InOrder inOrder = Mockito.inOrder(this.endpointCircuitBreakerRepository, this.restComponent, kafkaManualCommit);
+        inOrder.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
+        inOrder.verify(this.restComponent).sendWebhook(Mockito.any(WebhookEvent.class));
+        inOrder.verify(kafkaManualCommit).commit();
+        inOrder.verifyNoMoreInteractions();
+        Assertions.assertThat(this.camelContext.getEndpoint(ATTEMPT_OUTPUT, MockEndpoint.class).getExchanges()).hasSize(1);
+    }
+
+    @Test
+    void doesNotReadTheBreakerWhenTheEligibilityWaitIsInterrupted() throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events-retry-1m");
+        Mockito.doReturn(DECIDED_AT).when(this.clock).instant();
+        byte[] framedValueBytes = this.stubDeliverableRecord(1, DECIDED_AT.plusSeconds(60));
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        Map<String, Object> headers = Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.TOPIC, "webhook-events-retry-1m");
+        this.startDeliveryRoutes(consumerRoute);
+
+        Throwable throwable;
+        boolean interrupted;
+        try {
+            // The wait fails at once, so a breaker read can only come from a check placed before it.
+            Thread.currentThread().interrupt();
+            throwable = Assertions.catchThrowable(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, framedValueBytes, headers));
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        Assertions.assertThat(throwable).cause().isExactlyInstanceOf(EligibilityWaitInterruptedException.class);
+        Assertions.assertThat(interrupted).isTrue();
+        Mockito.verifyNoInteractions(this.endpointCircuitBreakerRepository, this.restComponent, kafkaManualCommit);
+        this.assertNoPublications();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failsAnInterruptedBreakerReadWithoutHttpPublicationOrCommit(boolean readFails) throws Exception {
+        String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
+        byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
+        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenAnswer(_ -> {
+            Thread.currentThread().interrupt();
+            if (readFails) {
+                throw new IllegalStateException("Endpoint circuit breaker read failed");
+            }
+            return Optional.empty();
+        });
+        KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
+        this.startDeliveryRoutes(consumerRoute);
+
+        Throwable throwable;
+        boolean interrupted;
+        try {
+            throwable = Assertions.catchThrowable(() -> this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit));
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        Assertions.assertThat(throwable).cause().isExactlyInstanceOf(CircuitBreakerReadInterruptedException.class);
+        Assertions.assertThat(interrupted).isTrue();
+        Mockito.verifyNoInteractions(this.restComponent, kafkaManualCommit);
         this.assertNoPublications();
     }
 
@@ -393,6 +536,10 @@ class WebhookRouteTests {
         return framedValueBytes;
     }
 
+    private void returnBreaker(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {
+        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.ofNullable(endpointCircuitBreaker));
+    }
+
     private KafkaManualCommit registerHeaderConverter(AtomicBoolean convertedHeader) {
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
         this.camelContext.getTypeConverterRegistry().addTypeConverter(
@@ -413,6 +560,9 @@ class WebhookRouteTests {
         for (String uri : List.of(ATTEMPT_OUTPUT, RETRY_OUTPUT, DEAD_LETTER_OUTPUT)) {
             Assertions.assertThat(this.camelContext.getEndpoint(uri, MockEndpoint.class).getExchanges()).isEmpty();
         }
+        for (String retryTopic : RETRY_TOPICS) {
+            Assertions.assertThat(this.camelContext.getEndpoint(DEFERRAL_OUTPUT + retryTopic, MockEndpoint.class).getExchanges()).isEmpty();
+        }
     }
 
     private String adviseDeliveryRoutes(String topic) throws Exception {
@@ -425,6 +575,9 @@ class WebhookRouteTests {
                     adviceWithRouteBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to(ATTEMPT_OUTPUT);
                     adviceWithRouteBuilder.weaveByToUri("kafka:webhook-events-retry-1m").replace().to(RETRY_OUTPUT);
                     adviceWithRouteBuilder.interceptSendToEndpoint("kafka:webhook-events-dead-letter").skipSendToOriginalEndpoint().to(DEAD_LETTER_OUTPUT);
+                    for (String retryTopic : RETRY_TOPICS) {
+                        adviceWithRouteBuilder.interceptSendToEndpoint("kafka:" + retryTopic).skipSendToOriginalEndpoint().to(DEFERRAL_OUTPUT + retryTopic);
+                    }
                 }
         );
         return consumerRoute;
@@ -435,6 +588,10 @@ class WebhookRouteTests {
         for (String routeId : List.of(WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT, WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT, WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT, consumerRoute)) {
             this.camelContext.getRouteController().startRoute(routeId);
         }
+    }
+
+    private enum DeliverableBreaker {
+        ABSENT, CLOSED, HALF_OPEN, UNREADABLE
     }
 
     private enum FailedPublication {
