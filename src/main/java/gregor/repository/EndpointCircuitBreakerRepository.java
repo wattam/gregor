@@ -6,14 +6,19 @@ import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.BoundStatementBuilder;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.data.UdtValue;
+import com.datastax.oss.driver.api.core.type.ListType;
+import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import gregor.component.Interrupts;
 import gregor.entity.CircuitBreakerState;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointProbeClaim;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -85,6 +90,9 @@ public class EndpointCircuitBreakerRepository {
 
     // Null timestamps are bound explicitly so that a replace clears them.
     private static BoundStatementBuilder bindCircuitBreaker(PreparedStatement preparedStatement, EndpointCircuitBreaker endpointCircuitBreaker) {
+        ListType listType = (ListType) preparedStatement.getVariableDefinitions().get("probe_claims").getType();
+        UserDefinedType userDefinedType = (UserDefinedType) listType.getElementType();
+        List<UdtValue> udtValues = endpointCircuitBreaker.probeClaims().stream().map(endpointProbeClaim -> writeProbeClaim(userDefinedType, endpointProbeClaim)).toList();
         return preparedStatement
                 .boundStatementBuilder()
                 .setUuid("tenant_id", endpointCircuitBreaker.endpointHealthKey().tenantId())
@@ -93,7 +101,18 @@ public class EndpointCircuitBreakerRepository {
                 .setString("state", endpointCircuitBreaker.state().name())
                 .setInstant("opened_at", endpointCircuitBreaker.openedAt())
                 .setInstant("open_until", endpointCircuitBreaker.openUntil())
-                .setInstant("closed_at", endpointCircuitBreaker.closedAt());
+                .setInstant("closed_at", endpointCircuitBreaker.closedAt())
+                .setList("probe_claims", udtValues, UdtValue.class);
+    }
+
+    private static UdtValue writeProbeClaim(UserDefinedType userDefinedType, EndpointProbeClaim endpointProbeClaim) {
+        return userDefinedType
+                .newValue()
+                .setString("event_id", endpointProbeClaim.eventId())
+                .setInt("replay_count", endpointProbeClaim.replayCount())
+                .setInt("attempt_number", endpointProbeClaim.attemptNumber())
+                .setUuid("claim_token", endpointProbeClaim.claimToken())
+                .setInstant("expires_at", endpointProbeClaim.expiresAt());
     }
 
     private static EndpointCircuitBreaker readCircuitBreaker(Row row, EndpointHealthKey endpointHealthKey) {
@@ -103,12 +122,37 @@ public class EndpointCircuitBreakerRepository {
                 CircuitBreakerState.valueOf(Objects.requireNonNull(row.getString("state"))),
                 row.getInstant("opened_at"),
                 row.getInstant("open_until"),
-                row.getInstant("closed_at")
+                row.getInstant("closed_at"),
+                Objects.requireNonNull(row.getList("probe_claims", UdtValue.class)).stream().map(EndpointCircuitBreakerRepository::readProbeClaim).toList()
         );
-        if (endpointCircuitBreaker.revision() < 1L || !hasRequiredTimestamps(endpointCircuitBreaker)) {
+        if (endpointCircuitBreaker.revision() < 1L || !hasRequiredTimestamps(endpointCircuitBreaker) || !hasValidProbeClaims(endpointCircuitBreaker.probeClaims())) {
             throw new IllegalArgumentException("Endpoint circuit breaker record is invalid");
         }
         return endpointCircuitBreaker;
+    }
+
+    private static EndpointProbeClaim readProbeClaim(UdtValue udtValue) {
+        return new EndpointProbeClaim(
+                Objects.requireNonNull(udtValue.getString("event_id")),
+                Objects.requireNonNull(udtValue.get("replay_count", Integer.class)),
+                Objects.requireNonNull(udtValue.get("attempt_number", Integer.class)),
+                Objects.requireNonNull(udtValue.getUuid("claim_token")),
+                Objects.requireNonNull(udtValue.getInstant("expires_at"))
+        );
+    }
+
+    private static boolean hasValidProbeClaims(List<EndpointProbeClaim> endpointProbeClaims) {
+        return endpointProbeClaims
+                .stream()
+                .allMatch(
+                        endpointProbeClaim -> endpointProbeClaim.replayCount() >= 0
+                                && endpointProbeClaim.attemptNumber() >= 1
+                                && endpointProbeClaims.stream().filter(otherEndpointProbeClaim -> isSameClaim(endpointProbeClaim, otherEndpointProbeClaim)).count() == 1L
+                );
+    }
+
+    private static boolean isSameClaim(EndpointProbeClaim firstEndpointProbeClaim, EndpointProbeClaim secondEndpointProbeClaim) {
+        return Objects.equals(firstEndpointProbeClaim.claimToken(), secondEndpointProbeClaim.claimToken()) || firstEndpointProbeClaim.hasSameLogicalAttempt(secondEndpointProbeClaim);
     }
 
     private static boolean hasRequiredTimestamps(EndpointCircuitBreaker endpointCircuitBreaker) {

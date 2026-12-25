@@ -5,6 +5,7 @@ import gregor.entity.CircuitBreakerState;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthSignal;
+import gregor.entity.EndpointProbeClaim;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.jspecify.annotations.Nullable;
@@ -30,7 +31,8 @@ public final class EndpointCircuitBreakerPolicy {
         if (Objects.isNull(evaluatedEndpointCircuitBreaker) || Objects.equals(evaluatedEndpointCircuitBreaker, storedEndpointCircuitBreaker)) {
             return Optional.empty();
         }
-        return Optional.of(evaluatedEndpointCircuitBreaker.withRevision(storedRevision + 1L));
+        List<EndpointProbeClaim> storedEndpointProbeClaims = Objects.isNull(storedEndpointCircuitBreaker) ? List.of() : storedEndpointCircuitBreaker.probeClaims();
+        return Optional.of(evaluatedEndpointCircuitBreaker.withRevision(storedRevision + 1L).withProbeClaims(storedEndpointProbeClaims));
     }
 
     public static CircuitBreakerState effectiveState(@Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker, Instant readAt) {

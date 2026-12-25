@@ -12,7 +12,7 @@ Application code lives under `gregor` (`src/main/java/gregor`).
 ```text
 gregor
 ├── avro                 Kafka record types, Confluent Avro codecs, and registry schema resolution
-├── component            Outbound HTTP, webhook signing, occurrence ID generation, health cursors, health and circuit breaker transition recording, and deferral recording
+├── component            Outbound HTTP, webhook signing, occurrence ID generation, health cursors, health and circuit breaker transition recording, probe claim recording, and deferral recording
 ├── config               Spring bean wiring and Kafka topic declarations
 │   └── properties       Typed configuration bindings
 ├── controller           HTTP endpoints

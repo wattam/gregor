@@ -135,12 +135,15 @@ class CassandraRepositoryIntegrationTests {
                                 Assertions.tuple("state", "text"),
                                 Assertions.tuple("opened_at", "timestamp"),
                                 Assertions.tuple("open_until", "timestamp"),
-                                Assertions.tuple("closed_at", "timestamp")
+                                Assertions.tuple("closed_at", "timestamp"),
+                                Assertions.tuple("probe_claims", "frozen<list<frozen<endpoint_probe_claim>>>")
                         );
-                Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace)).singleElement().satisfies(row -> {
-                    Assertions.assertThat(row.getString("type_name")).isEqualTo("endpoint_health_signal");
-                    Assertions.assertThat(row.getList("field_names", String.class)).containsExactly("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type");
-                });
+                Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace))
+                        .extracting(row -> row.getString("type_name"), row -> row.getList("field_names", String.class))
+                        .containsExactlyInAnyOrder(
+                                Assertions.tuple("endpoint_health_signal", List.of("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type")),
+                                Assertions.tuple("endpoint_probe_claim", List.of("event_id", "replay_count", "attempt_number", "claim_token", "expires_at"))
+                        );
                 cassandraTestRows.query(
                         "INSERT INTO " + cassandraTestRows.table("delivery_attempt")
                                 + " (event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered, generation_start_attempt_count)"

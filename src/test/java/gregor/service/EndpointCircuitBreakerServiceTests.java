@@ -9,17 +9,18 @@ import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthState;
+import gregor.entity.EndpointProbeClaim;
+import gregor.entity.EndpointProbeClaimFixtures;
 import gregor.repository.EndpointCircuitBreakerRepository;
 import gregor.repository.EndpointHealthRepository;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 class EndpointCircuitBreakerServiceTests {
@@ -94,6 +95,22 @@ class EndpointCircuitBreakerServiceTests {
         inOrder.verify(this.endpointCircuitBreakerRepository).replace(recoveredEndpointCircuitBreaker, 1L);
         inOrder.verify(this.endpointCircuitBreakerTransitionRecorder).recordTransition(FIRST_ENDPOINT_CIRCUIT_BREAKER, recoveredEndpointCircuitBreaker);
         inOrder.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void keepsAClaimThatWinsTheRaceAgainstATransition() {
+        List<EndpointProbeClaim> endpointProbeClaims = List.of(EndpointProbeClaimFixtures.claim(1, OPEN_UNTIL.plusSeconds(60)));
+        EndpointCircuitBreaker claimedEndpointCircuitBreaker = STORED_ENDPOINT_CIRCUIT_BREAKER.withRevision(8L).withProbeClaims(endpointProbeClaims);
+        EndpointCircuitBreaker closedEndpointCircuitBreaker = EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 9L, OPEN_UNTIL).withProbeClaims(endpointProbeClaims);
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(STORED_ENDPOINT_CIRCUIT_BREAKER)).thenReturn(Optional.of(claimedEndpointCircuitBreaker));
+        this.returnHealth(RECOVERING_ENDPOINT_HEALTH);
+        Mockito.when(this.endpointCircuitBreakerRepository.replace(closedEndpointCircuitBreaker, 8L)).thenReturn(true);
+
+        this.endpointCircuitBreakerService.evaluate(ENDPOINT_HEALTH_KEY);
+
+        this.verifyCalls(2, 2, 0, 2);
+        Mockito.verify(this.endpointCircuitBreakerTransitionRecorder).recordTransition(claimedEndpointCircuitBreaker, closedEndpointCircuitBreaker);
+        Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerTransitionRecorder);
     }
 
     @Test
@@ -193,42 +210,12 @@ class EndpointCircuitBreakerServiceTests {
         this.verifyCalls(1, 1, 1, 0);
     }
 
-    @ParameterizedTest
-    @CsvSource({"2026-01-01T12:04:00Z, true", "2026-01-01T12:04:59.999Z, true", "2026-01-01T12:05:00Z, false", "2026-01-01T13:05:00Z, false"})
-    void findsTheEndOfTheCooldownOnlyWhileTheBreakerIsOpen(Instant readAt, boolean open) {
-        this.returnCurrentBreaker(STORED_ENDPOINT_CIRCUIT_BREAKER);
-
-        Assertions.assertThat(this.endpointCircuitBreakerService.findOpenUntil(ENDPOINT_HEALTH_KEY, readAt)).isEqualTo(open ? Optional.of(OPEN_UNTIL) : Optional.empty());
-
-        this.verifyOneCurrentRead();
-    }
-
-    @ParameterizedTest
-    @CsvSource({"false, 2026-01-01T12:00:00Z", "false, 2027-01-01T12:00:00Z", "true, 2026-01-01T12:00:00Z", "true, 2027-01-01T12:00:00Z"})
-    void findsNoCooldownForAMissingOrClosedBreakerAtAnyTime(boolean stored, Instant readAt) {
-        this.returnCurrentBreaker(stored ? CLOSED_ENDPOINT_CIRCUIT_BREAKER : null);
-
-        Assertions.assertThat(this.endpointCircuitBreakerService.findOpenUntil(ENDPOINT_HEALTH_KEY, readAt)).isEmpty();
-
-        this.verifyOneCurrentRead();
-    }
-
     private EndpointCircuitBreakerService service(EndpointCircuitBreakerTransitionRecorder endpointCircuitBreakerTransitionRecorder) {
         return new EndpointCircuitBreakerService(this.endpointCircuitBreakerRepository, this.endpointHealthRepository, endpointCircuitBreakerTransitionRecorder, CircuitBreakerPropertiesFixtures.create());
     }
 
     private void returnBreaker(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {
         Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.ofNullable(endpointCircuitBreaker));
-    }
-
-    private void returnCurrentBreaker(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {
-        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.ofNullable(endpointCircuitBreaker));
-    }
-
-    private void verifyOneCurrentRead() {
-        Mockito.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
-        Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerRepository);
-        Mockito.verifyNoInteractions(this.endpointHealthRepository, this.endpointCircuitBreakerTransitionRecorder);
     }
 
     private void returnHealth(EndpointHealth endpointHealth) {

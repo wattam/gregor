@@ -10,6 +10,8 @@ import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
+import gregor.entity.EndpointProbeClaim;
+import gregor.entity.EndpointProbeClaimFixtures;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -179,6 +181,24 @@ class EndpointCircuitBreakerPolicyTests {
         assertNoChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, EndpointHealthFixtures.signals("FFFFF"), circuitBreakerProperties);
         assertChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, List.of(signal(1, "12:05:00", DeliveryOutcome.SUCCEEDED)), circuitBreakerProperties, closed(4L, "12:05:00"));
         assertChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, List.of(signal(1, "12:05:00", DeliveryOutcome.RETRYABLE_FAILURE)), circuitBreakerProperties, open(4L, "12:05:00", "12:15:00"));
+    }
+
+    @Test
+    void everyTransitionKeepsAllStoredClaimsIncludingExpiredClaims() {
+        List<EndpointProbeClaim> endpointProbeClaims = List.of(EndpointProbeClaimFixtures.claim(1, time("12:06:10")), EndpointProbeClaimFixtures.claim(2, time("12:00:00")));
+        EndpointCircuitBreaker openEndpointCircuitBreaker = OPEN_ENDPOINT_CIRCUIT_BREAKER.withProbeClaims(endpointProbeClaims);
+        EndpointCircuitBreaker closedEndpointCircuitBreaker = closed(3L, "11:59:00").withProbeClaims(endpointProbeClaims);
+
+        assertChange(openEndpointCircuitBreaker, List.of(signal(1, "12:05:10", DeliveryOutcome.SUCCEEDED)), DEFAULT_CIRCUIT_BREAKER_PROPERTIES, closed(4L, "12:05:10").withProbeClaims(endpointProbeClaims));
+        assertChange(openEndpointCircuitBreaker, List.of(signal(1, "12:05:10", DeliveryOutcome.RETRYABLE_FAILURE)), DEFAULT_CIRCUIT_BREAKER_PROPERTIES, open(4L, "12:05:10", "12:06:10").withProbeClaims(endpointProbeClaims));
+        assertChange(closedEndpointCircuitBreaker, EndpointHealthFixtures.signals("FFFFF"), DEFAULT_CIRCUIT_BREAKER_PROPERTIES, open(4L, "12:04:00", "12:05:00").withProbeClaims(endpointProbeClaims));
+    }
+
+    @Test
+    void claimsAloneCauseNoTransition() {
+        EndpointCircuitBreaker endpointCircuitBreaker = OPEN_ENDPOINT_CIRCUIT_BREAKER.withProbeClaims(List.of(EndpointProbeClaimFixtures.claim(1, time("12:06:00"))));
+
+        assertNoChange(endpointCircuitBreaker, EndpointHealthFixtures.signals("FFFFF"), DEFAULT_CIRCUIT_BREAKER_PROPERTIES);
     }
 
     private static void assertChange(

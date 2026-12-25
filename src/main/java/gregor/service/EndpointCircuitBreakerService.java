@@ -2,7 +2,6 @@ package gregor.service;
 
 import gregor.component.EndpointCircuitBreakerTransitionRecorder;
 import gregor.config.properties.CircuitBreakerProperties;
-import gregor.entity.CircuitBreakerState;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointHealth;
 import gregor.entity.EndpointHealthKey;
@@ -12,7 +11,6 @@ import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -40,13 +38,6 @@ public class EndpointCircuitBreakerService {
             }
         }
         throw notConfirmed();
-    }
-
-    public Optional<Instant> findOpenUntil(EndpointHealthKey endpointHealthKey, Instant readAt) {
-        return this.endpointCircuitBreakerRepository
-                .findCurrentByKey(endpointHealthKey)
-                .filter(endpointCircuitBreaker -> Objects.equals(EndpointCircuitBreakerPolicy.effectiveState(endpointCircuitBreaker, readAt), CircuitBreakerState.OPEN))
-                .map(EndpointCircuitBreaker::openUntil);
     }
 
     private boolean write(EndpointCircuitBreaker updatedEndpointCircuitBreaker, @Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker) {

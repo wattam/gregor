@@ -24,4 +24,8 @@ public final class CircuitBreakerPropertiesFixtures {
     public static CircuitBreakerProperties withSuccessThreshold(int halfOpenSuccessThreshold) {
         return new CircuitBreakerProperties(5, Duration.ofHours(24), Duration.ofMinutes(1), halfOpenSuccessThreshold, halfOpenSuccessThreshold);
     }
+
+    public static CircuitBreakerProperties withMaximumProbes(int halfOpenMaximumProbes) {
+        return new CircuitBreakerProperties(5, Duration.ofHours(24), Duration.ofMinutes(1), 1, halfOpenMaximumProbes);
+    }
 }

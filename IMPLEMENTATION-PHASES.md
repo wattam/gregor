@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3D are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3E are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -24,7 +24,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 3B            | Implemented                        | Phase 3A                                                            |
 | Phase 3C            | Implemented                        | Phase 3B                                                            |
 | Phase 3D            | Implemented                        | Phase 3C                                                            |
-| Phase 3E through 3J | Planned                            | Phase 3D; subphases in listed order                                 |
+| Phase 3E            | Implemented                        | Phase 3D                                                            |
+| Phase 3F through 3J | Planned                            | Phase 3E; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -477,26 +478,36 @@ without interruption.
 - The shared delivery path reads the breaker at `LOCAL_QUORUM` immediately before HTTP, for initial, retry, and replayed deliveries.
 - `OPEN` defers the event to an existing retry topic without an HTTP request. `nextEligibleAt` is never after `open_until` and never exceeds the normal delay of the topic.
 - A deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt record, and never publishes a dead letter. There is no deferral limit.
-- `HALF_OPEN` delivers without a limit. `half-open-maximum-probes` has no effect.
 - Unreadable breaker state delivers as `CLOSED` with one `WARN` line. An interrupted read fails processing and leaves the offset uncommitted.
 - The order is deferral acknowledgement, then offset commit. A lost acknowledgement or failed commit can duplicate a deferred copy.
 - The counter `gregor.webhook.delivery.deferrals` and one `INFO` line record each acknowledged deferral on a best-effort basis.
 
-### Phase 3E: Half-open probing and breaker recovery
+### Phase 3E: Half-open probing and breaker recovery (IMPLEMENTED)
 
 **Goal:** Recover a breaker automatically without stampeding a recovering endpoint.
 
 #### Tasks
 
-- [ ] Claim bounded half-open probes per cooldown window with conditional state and fencing across concurrent workers.
-- [ ] Close the breaker on probe success and reopen it with the documented cooldown on probe failure.
-- [ ] Ensure probe selection neither starves an endpoint nor duplicates probe work.
-- [ ] Record probe attempts in the normal attempt stream.
-- [ ] Test probe limits under concurrency, failed probes, flapping endpoints, recovery, and restart during a probe window.
+- [x] Claim bounded half-open probes per endpoint with expiring claims, conditional state, and fencing across concurrent workers.
+- [x] Close the breaker on probe success and reopen it with the documented cooldown on probe failure.
+- [x] Ensure probe selection neither starves an endpoint nor duplicates probe work.
+- [x] Record probe attempts in the normal attempt stream.
+- [x] Test probe limits under concurrency, failed probes, flapping endpoints, recovery, and restart during a probe window.
 
 #### Completion gate
 
 Breakers close or reopen from bounded probe results, and a recovering endpoint receives no more concurrent probes than configured.
+
+#### Status notes
+
+- A `HALF_OPEN` delivery requires a confirmed probe claim before HTTP. `half-open-maximum-probes` limits the unexpired claims per endpoint.
+- The hold is the longer of `cooldown` and `response-timeout + 5s`. Only expiry releases a slot. A result never frees it early.
+- Claims are stored in the `endpoint_circuit_breaker` row and share its revision. Each claim cycle reads the row serially, then writes conditionally on the revision, for at most 10 cycles.
+- Breaker transitions keep all claims. Claims survive reopening, closing, and restart. A rebuild clears them.
+- An event without a free slot is deferred until a slot expires. An unconfirmed claim makes no HTTP request and defers the event for one minute.
+- A probe is an ordinary attempt. It uses retry budget, and its result closes or reopens the breaker through the normal attempt stream.
+- A crash or failed commit after probe HTTP can create a deferred copy that repeats HTTP later. A lost acknowledgement or failed commit can duplicate a deferred copy.
+- The counter `gregor.endpoint.circuit.breaker.probes` and one `INFO` line record each confirmed claim on a best-effort basis. Each unconfirmed claim writes one `WARN` line.
 
 ### Phase 3F: Endpoint lifecycle model and operator API
 

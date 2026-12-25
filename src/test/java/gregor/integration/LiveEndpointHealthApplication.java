@@ -33,7 +33,11 @@ final class LiveEndpointHealthApplication implements AutoCloseable {
     private final MockMvc mockMvc;
 
     LiveEndpointHealthApplication(UnaryOperator<Object> decorateBean, String... overrides) {
-        this.applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), decorateBean, overrides);
+        this(Clock.systemUTC(), decorateBean, overrides);
+    }
+
+    LiveEndpointHealthApplication(Clock clock, UnaryOperator<Object> decorateBean, String... overrides) {
+        this.applicationContext = LiveTestApplication.start("30d", clock, decorateBean, overrides);
         this.mockMvc = MockMvcBuilders
                 .standaloneSetup(this.get(EndpointHealthController.class))
                 .setControllerAdvice(this.get(EndpointHealthControllerAdvice.class))

@@ -146,7 +146,8 @@ final class CassandraTestRows {
     }
 
     List<Map<String, Object>> circuitBreakerRows(EndpointHealthKey endpointHealthKey) {
-        String cql = "SELECT revision, state, opened_at, open_until, closed_at, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_circuit_breaker") + " WHERE tenant_id = ? AND endpoint_id = ?";
+        String cql = "SELECT revision, state, opened_at, open_until, closed_at, probe_claims, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_circuit_breaker")
+                + " WHERE tenant_id = ? AND endpoint_id = ?";
         return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
     }
 

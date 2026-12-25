@@ -11,7 +11,7 @@ docker compose up -d --wait
 bash ./gradlew bootRun
 ```
 
-Gregor creates the Cassandra keyspace, tables, health signal type, replay index, and two endpoint health indexes on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
+Gregor creates the Cassandra keyspace, tables, health signal and probe claim types, replay index, and two endpoint health indexes on first storage access. The relay's first tick can trigger initialization. The local Cassandra data center is `datacenter1`. Include a port in an explicit contact point to use a non-default port. A host without a port uses `9042`.
 
 | Environment variable | Default |
 |---|---|
@@ -100,7 +100,7 @@ A pending command retains the original writer schema ID and unframed Avro datum 
 
 ## Delivery state and attempt numbering
 
-Each consumption of a valid source or retry record performs at most one HTTP request. It performs none when the circuit breaker is `OPEN`. The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
+Each consumption of a valid source or retry record performs at most one HTTP request. It performs none when the circuit breaker is `OPEN`, or when it is `HALF_OPEN` and the event has no confirmed probe claim with enough remaining hold. See [Half-open probes](#half-open-probes). The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
 
 Attempts used in a generation equal `deliveryAttemptCount - generationStartAttemptCount`. Ingest starts generation zero with both counts zero. Replay starts the next generation with its start set to the existing cumulative count and resets `retryCount` to zero and `nextEligibleAt` to null. For example, replaying an occurrence with four completed attempts starts with a fresh budget. With four configured attempts, the replay audits attempts 5 through 8.
 
@@ -149,7 +149,7 @@ For source and retry records, publication and commit order depend on the breaker
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
 
-Two separate consumers write to Cassandra. One persists attempts and updates endpoint health and the circuit breaker. The other persists dead-letter occurrences. Delivery offset commits do not wait for these writes.
+Two separate consumers persist delivery results in Cassandra. One persists attempts and updates endpoint health and the circuit breaker. The other persists dead-letter occurrences. Delivery workers also write probe claims before HTTP. Delivery offset commits do not wait for the consumer writes.
 
 A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same tenant, event, endpoint, and replay generation.
 
@@ -158,6 +158,11 @@ A failure before the attempt becomes durable can leave the first physical reques
 If Kafka stores a retry but its acknowledgement is lost, or if Kafka acknowledges the retry but the consumed offset does not commit, redelivery can publish another copy of the same logical successor. Copies have the same event ID and counters but can have different eligibility times. They can produce duplicate delayed HTTP requests and further duplicate successors. A later success does not cancel a published retry.
 
 A deferral has the same window. If its acknowledgement is lost, or the consumed offset does not commit, redelivery can publish another deferred copy. Each copy can produce its own HTTP request. A failed or unacknowledged deferral makes no HTTP request and leaves the offset uncommitted.
+
+[Half-open probes](#half-open-probes) add two duplicate windows:
+
+- **After probe HTTP:** a crash or failed commit redelivers the record. If its claim is unexpired, the record becomes a deferred copy. That copy can repeat HTTP later, in addition to any retry already published.
+- **During a deferral without a slot or with an unconfirmed claim:** a lost acknowledgement or failed commit can create another deferred copy.
 
 Redelivery, including after a consumer restart, can repeat HTTP with the same `webhook-id` and logical attempt number. The route uses the new HTTP result. A success on redelivery publishes no new dead letter and does not cancel one already stored. Cassandra keeps the first inserted audit for each `((tenant_id, event_id, endpoint_id), replay_count, attempt_number)` even when a repeated attempt has a different outcome or flag. It does not prevent HTTP requests or deduplicate Kafka records. Receivers must handle repeated IDs idempotently.
 
@@ -338,7 +343,7 @@ Gregor keeps circuit breaker state for each tenant and endpoint in the Cassandra
 | `half-open-success-threshold` | `1` through `100` |
 | `half-open-maximum-probes` | `1` through `100`, and at least `half-open-success-threshold` |
 
-Durations must be whole milliseconds. Invalid configuration fails startup. `half-open-maximum-probes` is the maximum number of probes per cooldown window. It is validated and currently has no effect. A configuration change affects later transitions only. It never changes a stored `open_until`.
+Durations must be whole milliseconds. Invalid configuration fails startup. `half-open-maximum-probes` limits the number of unexpired probe claims per endpoint. A configuration change affects later transitions, claims, and free-slot checks only. It never changes a stored `open_until` or claim expiry. Lowering the limit revokes no claim and can leave no free slot.
 
 ### Breaker states
 
@@ -368,41 +373,85 @@ Gregor reads the breaker at `LOCAL_QUORUM` immediately before HTTP. The rule is 
 |---|---|
 | `CLOSED` | Normal delivery |
 | `OPEN` | No HTTP request. The event is deferred to a retry topic. |
-| `HALF_OPEN` | Normal delivery without a limit |
+| `HALF_OPEN` | HTTP only with a confirmed probe claim. Otherwise the event is deferred. |
 
-One clock reading decides the state and the destination. Remaining cooldown is `open_until` minus that reading.
+Each deferral uses one clock reading to select its destination. A probe claim takes new readings. The target is `open_until` for an `OPEN` breaker, or the applicable slot expiry for a `HALF_OPEN` breaker. Remaining time is the target minus the clock reading.
 
-| Remaining cooldown | Topic | `nextEligibleAt` |
+| Remaining time | Topic | `nextEligibleAt` |
 |---|---|---|
 | At least 1 hour | `webhook-events-retry-1h` | Clock reading plus 1 hour |
 | At least 10 minutes and below 1 hour | `webhook-events-retry-10m` | Clock reading plus 10 minutes |
 | At least 1 minute and below 10 minutes | `webhook-events-retry-1m` | Clock reading plus 1 minute |
-| Below 1 minute | `webhook-events-retry-1m` | `open_until` |
+| Below 1 minute | `webhook-events-retry-1m` | The target |
 
-`nextEligibleAt` has millisecond precision and is never after `open_until`. No deferral waits longer than the normal delay of its topic. Other endpoints in that topic wait no longer than they do for normal retries. The destination does not depend on `retryCount` or the consumed topic. Each consumption checks the breaker again and can defer the event again.
+`nextEligibleAt` has millisecond precision. For an `OPEN` deferral, it is never after `open_until`. No deferral waits longer than the normal delay of its topic. Other endpoints in that topic wait no longer than they do for normal retries. The destination does not depend on `retryCount` or the consumed topic. Each consumption checks the breaker again and can defer the event again.
 
 - **Retry budget:** a deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt row or health signal, and never publishes a dead letter. The next real attempt keeps its attempt number, and a later retry selects its topic from the unchanged `retryCount`.
 - **Initial events:** a deferred initial event moves to a retry topic with `retryCount` unchanged. A later dead letter can have a non-null `nextEligibleAt` with `retryCount` 0.
-- **No deferral limit:** an event is deferred for as long as the breaker is `OPEN` at each check. Each republication gets a new Kafka timestamp, so topic retention does not end a deferral chain.
-- **No `HALF_OPEN` limit:** several requests can reach a recovering endpoint, including every event released at the same `open_until`.
+- **No deferral limit:** an event is deferred for as long as each check finds the breaker `OPEN`, or `HALF_OPEN` without a usable claim. Each republication gets a new Kafka timestamp, so topic retention does not end a deferral chain.
 - **Opening lag:** the breaker opens asynchronously. Requests already in progress, and requests sent before earlier attempts are persisted, still reach the endpoint.
 - **Permanent failures:** `PERMANENT_FAILURE` counts toward opening. Event-specific `4xx` responses can defer valid events of the same endpoint.
 
-If the breaker cannot be read, Gregor delivers the event as if the breaker is `CLOSED` and writes one `WARN` line. This applies to a Cassandra failure, an invalid row, and a non-UUID tenant or endpoint ID. Gregor does not retry the read. A Cassandra outage does not stop delivery. After the store is initialized, an outage delays each delivery by at most one driver request timeout. Before the first successful initialization, the delay can add up several driver timeouts.
+If the first breaker read fails, Gregor delivers the event as if the breaker is `CLOSED` and writes one `WARN` line. This applies to a Cassandra failure, an invalid row, and a non-UUID tenant or endpoint ID. Gregor does not retry the read.
 
-An interruption during the read fails processing. It restores the interrupt flag, makes no HTTP request, publishes nothing, and leaves the offset uncommitted.
+If the first read fails, an outage does not stop delivery. If a claim cannot be confirmed because of a failed read or repeated unknown writes, the event is deferred. After the store is initialized, an outage delays the first read by at most one driver request timeout. Before the first successful initialization, the delay can add up several driver timeouts. A claim adds at most 10 reads and 10 writes. Each is bounded by the driver request timeout (`spring.cassandra.request.timeout`, `2s` by default). The first read and the claim together take at most about 42 seconds at the default. This fits within the five minutes that Gregor reserves between the maximum eligibility wait and the Kafka poll interval.
+
+An interruption during the first read fails processing. It restores the interrupt flag, makes no HTTP request, publishes nothing, and leaves the offset uncommitted.
+
+### Half-open probes
+
+A `HALF_OPEN` endpoint receives only requests that hold a probe claim, apart from the exceptions below. A claim occupies one slot until it expires. `half-open-maximum-probes` is the number of slots per endpoint.
+
+- **Hold:** the hold is the longer of `cooldown` and `response-timeout + 5s`. The claim expiry is the clock reading of the claim plus the hold, truncated to milliseconds.
+- **Slot release:** a slot is free at its exact expiry. A result never frees it early. Claims survive reopening, closing, and restart, and count against the limit in any later `HALF_OPEN` period.
+- **Selection:** initial, retry, and replayed events are equal. The first valid event that wins a slot is the probe. A probe is an ordinary attempt and uses retry budget.
+
+An event that cannot probe is deferred. The target depends on the reason:
+
+| Reason | Target |
+|---|---|
+| No free slot, with `n` unexpired claims | Expiry number `n - limit + 1`, sorted earliest first |
+| An unexpired claim for the same logical attempt, even with a free slot | The expiry of the existing claim |
+| A confirmed claim with less than `response-timeout + 1s` left | Its own expiry, even if that has passed |
+
+A claim uses at most 10 cycles. Each cycle reads the breaker again. A cycle that finds the breaker `CLOSED` or absent delivers the event without a claim. A cycle that finds it `OPEN` defers the event until `open_until`. A failed read or 10 undecided cycles leaves the claim unconfirmed. An unconfirmed claim makes no HTTP request, writes one `WARN` line, and defers the event to `webhook-events-retry-1m` for one minute.
+
+An early closing does not release deferred events early. They wait for their stored `nextEligibleAt`.
+
+An interruption during the claim restores the interrupt flag, fails processing, makes no HTTP request, publishes nothing, and leaves the offset uncommitted. A stored claim keeps its slot until it expires. An interruption after the last check can still reach HTTP. It is then handled as a request failure.
+
+**Exceptions to the limit:** these requests are not bounded by the limit:
+
+- Requests sent as `CLOSED` after a failed first read. They can also close or reopen the breaker.
+- Requests sent when the clock error between workers is larger than the margin in the hold.
+- Requests sent after a long pause between the claim check and HTTP.
+
+**Lost probe capacity:** a crash after claiming can waste a slot until it expires. If an attempt row already exists for the logical attempt, a repeated probe adds no health signal, and the breaker waits for another probe.
 
 ### Breaker storage and failure behavior
 
 The table key is `((tenant_id, endpoint_id))`. Rows have a revision and no TTL. The first opening creates the row. An evaluation without a transition writes nothing. An existing endpoint is evaluated when its next attempt record is processed.
 
-Any `persist-delivery-attempt` consumer instance can write. Each cycle reads the breaker and then the health record at `LOCAL_SERIAL`. A write applies only if the row is still absent or still has the revision that was read. A lost or unknown write result starts a new cycle, for at most 10 cycles. An interrupted thread starts no further cycle.
+`probe_claims` is a list of probe claims. Each claim stores `event_id`, `replay_count`, `attempt_number`, `claim_token`, and `expires_at`. `event_id` is text, exactly as received. An empty or null list means no claims. Claims and breaker state share the row revision.
+
+Delivery workers also write the row, but only to add a claim. A claim write changes only the claims and the revision, and removes expired claims. It applies only if the row still has the revision that was read. A transition keeps all claims.
+
+Any `persist-delivery-attempt` consumer instance can write transitions. Each cycle reads the breaker and then the health record at `LOCAL_SERIAL`. A write applies only if the row is still absent or still has the revision that was read. A lost or unknown write result starts a new cycle, for at most 10 cycles. An interrupted thread starts no further cycle.
 
 Every processed attempt record evaluates the breaker, including a duplicate. Redelivery after a crash between the health and breaker writes completes the missing update. After a restart, evaluation continues from the stored row, and a stored cooldown keeps its deadline.
 
 If a breaker update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait. Webhook delivery does not wait. A missing or invalid health record also makes the update unconfirmed.
 
-A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, or a missing required timestamp blocks its `persist-delivery-attempt` partition. Webhook delivery treats the row as `CLOSED`. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
+A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, a missing required timestamp, or invalid claim data blocks its `persist-delivery-attempt` partition. The first read of a webhook delivery treats the row as `CLOSED`. An invalid row read during a claim makes the claim unconfirmed. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
+
+Claim data is invalid in these cases:
+
+- A claim has a null field.
+- `replay_count` is below 0, or `attempt_number` is below 1.
+- Two claims have the same `claim_token`.
+- Two claims have the same `event_id`, `replay_count`, and `attempt_number`.
+
+A blank `event_id`, an expired claim, and claims on a `CLOSED` row are valid.
 
 Inspect one row:
 
@@ -452,9 +501,31 @@ Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000010] [tenant
 
 The counter and log line are best effort. A failure to record does not fail or repeat delivery processing.
 
+### Probe metric and log
+
+The counter `gregor.endpoint.circuit.breaker.probes` counts confirmed probe claims. It has no tags. A confirmed claim counts even if too little hold remains to send.
+
+```bash
+curl http://localhost:8080/actuator/metrics/gregor.endpoint.circuit.breaker.probes
+```
+
+The path returns `404` before the first confirmed claim since startup. Each confirmed claim also writes one `INFO` line:
+
+```text
+Endpoint circuit breaker probe claimed [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [replayCount=0] [attemptNumber=1]
+```
+
+Each unconfirmed claim writes one `WARN` line:
+
+```text
+Endpoint circuit breaker probe claim is not confirmed, deferring delivery [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [replayCount=0] [attemptNumber=1]
+```
+
+The counter and log lines are best effort. A failure to record does not fail or repeat delivery processing. A claim records no breaker transition. Logs never contain the claim token.
+
 ### Rebuild endpoint health and circuit breakers
 
-A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update.
+A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update. It clears probe claims together with breaker state and does not recreate them.
 
 Rebuilt breaker state can differ from the earlier state, because late arrival and configuration changes affect which transitions occurred. A rebuild can store an `OPEN` breaker whose `open_until` is already in the past.
 

@@ -107,9 +107,17 @@ public record CassandraStore(
         );
         cqlSession.execute(
                 """
+                CREATE TYPE IF NOT EXISTS %s.endpoint_probe_claim (
+                    event_id text, replay_count int, attempt_number int, claim_token uuid, expires_at timestamp
+                )
+                """.formatted(qualifiedKeyspace)
+        );
+        cqlSession.execute(
+                """
                 CREATE TABLE IF NOT EXISTS %s.endpoint_circuit_breaker (
                     tenant_id uuid, endpoint_id uuid, revision bigint, state text,
                     opened_at timestamp, open_until timestamp, closed_at timestamp,
+                    probe_claims frozen<list<frozen<endpoint_probe_claim>>>,
                     PRIMARY KEY ((tenant_id, endpoint_id))
                 )
                 """.formatted(qualifiedKeyspace)

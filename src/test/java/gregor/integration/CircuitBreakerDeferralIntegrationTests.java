@@ -12,6 +12,7 @@ import gregor.entity.CircuitBreakerState;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointProbeClaim;
 import gregor.repository.EndpointCircuitBreakerRepository;
 import gregor.route.WebhookRoute;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -34,6 +35,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -51,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 class CircuitBreakerDeferralIntegrationTests {
 
@@ -61,6 +64,7 @@ class CircuitBreakerDeferralIntegrationTests {
     private static final String AUDIT_TOPIC = "persist-delivery-attempt";
     private static final String DEAD_LETTER_TOPIC = "webhook-events-dead-letter";
     private static final String COUNTER_NAME = "gregor.webhook.delivery.deferrals";
+    private static final String PROBE_COUNTER_NAME = "gregor.endpoint.circuit.breaker.probes";
     private static final int SHARED_PARTITION = 0;
     private static final Instant DECIDED_AT = Instant.parse("2026-01-01T12:00:00Z");
 
@@ -156,7 +160,8 @@ class CircuitBreakerDeferralIntegrationTests {
             WebhookEvent webhookEvent = event(UUID.randomUUID(), 0, null);
             Instant openUntil = DECIDED_AT.plusSeconds(30);
             deferralRun.openBreaker(webhookEvent, openUntil);
-            deferralRun.start(SOURCE_TOPIC, AUDIT_TOPIC);
+            // The audit consumer stays stopped, so the breaker is still half-open when the second copy arrives.
+            deferralRun.start(SOURCE_TOPIC);
 
             try (KafkaConsumer<String, Object> retryKafkaConsumer = deferralRun.consumer(ONE_MINUTE_TOPIC)) {
                 RecordMetadata recordMetadata = deferralRun.send(SOURCE_TOPIC, SHARED_PARTITION, webhookEvent);
@@ -171,12 +176,18 @@ class CircuitBreakerDeferralIntegrationTests {
                 }
 
                 // Camel replaces the consumer after the failed commit and receives the record again.
-                assertDeferral(KafkaTestRecords.awaitRecord(retryKafkaConsumer, webhookEvent.getEventId()), ONE_MINUTE_TOPIC, webhookEvent, openUntil);
+                ConsumerRecord<String, Object> copiedConsumerRecord = KafkaTestRecords.awaitRecord(retryKafkaConsumer, webhookEvent.getEventId());
+                assertDeferral(copiedConsumerRecord, ONE_MINUTE_TOPIC, webhookEvent, openUntil);
                 deferralRun.awaitCommit(recordMetadata);
                 Assertions.assertThat(deferralRun.webhookTestReceiver.count(webhookEvent.getEventId())).isZero();
 
-                deferralRun.currentInstantReference.set(openUntil);
-                deferralRun.start(ONE_MINUTE_TOPIC);
+                // The first copy claims the slot for one minute and is sent. The second copy waits for that claim.
+                Instant claimExpiresAt = openUntil.plusSeconds(60);
+                assertDeferral(deferralRun.consumeAt(openUntil, copiedConsumerRecord, retryKafkaConsumer), ONE_MINUTE_TOPIC, webhookEvent, claimExpiresAt);
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(webhookEvent.getEventId())).isEqualTo(1);
+
+                deferralRun.currentInstantReference.set(claimExpiresAt);
+                deferralRun.start(ONE_MINUTE_TOPIC, AUDIT_TOPIC);
                 deferralRun.webhookTestReceiver.awaitRequests(webhookEvent.getEventId(), 2);
                 Assertions.assertThat(deferralRun.rows().awaitAttempts(deliveryKey(webhookEvent), 1, "attempt_number, outcome")).containsExactly(Map.of("attempt_number", 1, "outcome", "SUCCEEDED"));
             }
@@ -227,6 +238,109 @@ class CircuitBreakerDeferralIntegrationTests {
         }
     }
 
+    @Test
+    void sendsOneProbeAndDefersTheNextEventWhileAnotherEndpointContinuesThenRecovers() throws Exception {
+        try (DeferralRun deferralRun = new DeferralRun(204, 4)) {
+            UUID halfOpenEndpointId = UUID.randomUUID();
+            WebhookEvent probeWebhookEvent = event(halfOpenEndpointId, 0, null);
+            WebhookEvent blockedWebhookEvent = event(halfOpenEndpointId, 0, null);
+            WebhookEvent otherWebhookEvent = event(UUID.randomUUID(), 0, null);
+            Instant claimExpiresAt = DECIDED_AT.plusSeconds(60);
+            deferralRun.openBreaker(probeWebhookEvent, DECIDED_AT);
+            // The audit consumer starts later, so the breaker stays half-open for all three events.
+            deferralRun.start(SOURCE_TOPIC);
+
+            try (
+                    KafkaConsumer<String, Object> retryKafkaConsumer = deferralRun.consumer(ONE_MINUTE_TOPIC);
+                    KafkaConsumer<String, Object> auditKafkaConsumer = deferralRun.consumer(AUDIT_TOPIC)
+            ) {
+                deferralRun.send(SOURCE_TOPIC, SHARED_PARTITION, probeWebhookEvent);
+                deferralRun.send(SOURCE_TOPIC, SHARED_PARTITION, blockedWebhookEvent);
+                RecordMetadata otherRecordMetadata = deferralRun.send(SOURCE_TOPIC, SHARED_PARTITION, otherWebhookEvent);
+
+                assertDeferral(KafkaTestRecords.awaitRecord(retryKafkaConsumer, blockedWebhookEvent.getEventId()), ONE_MINUTE_TOPIC, blockedWebhookEvent, claimExpiresAt);
+                deferralRun.awaitCommit(otherRecordMetadata);
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(probeWebhookEvent.getEventId())).isEqualTo(1);
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(blockedWebhookEvent.getEventId())).isZero();
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(otherWebhookEvent.getEventId())).isEqualTo(1);
+                Assertions.assertThat(deferralRun.publishedCount(ONE_MINUTE_TOPIC)).isEqualTo(1L);
+                Assertions.assertThat(deferralRun.publishedCount(DEAD_LETTER_TOPIC)).isZero();
+                Assertions.assertThat(deferralRun.publishedCount(AUDIT_TOPIC)).isEqualTo(2L);
+
+                deferralRun.start(AUDIT_TOPIC);
+                deferralRun.awaitCommit(KafkaTestRecords.awaitRecord(auditKafkaConsumer, probeWebhookEvent.getEventId()));
+                EndpointCircuitBreaker recoveredEndpointCircuitBreaker = deferralRun.breakers().findByKey(endpointHealthKey(probeWebhookEvent)).orElseThrow();
+                Assertions.assertThat(recoveredEndpointCircuitBreaker.withProbeClaims(List.of())).isEqualTo(EndpointCircuitBreakerFixtures.closed(endpointHealthKey(probeWebhookEvent), 3L, DECIDED_AT));
+                assertSingleClaim(recoveredEndpointCircuitBreaker, probeWebhookEvent, claimExpiresAt);
+
+                deferralRun.currentInstantReference.set(claimExpiresAt);
+                deferralRun.start(ONE_MINUTE_TOPIC);
+                deferralRun.awaitCommit(KafkaTestRecords.awaitRecord(auditKafkaConsumer, blockedWebhookEvent.getEventId()));
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(blockedWebhookEvent.getEventId())).isEqualTo(1);
+                Assertions.assertThat(deferralRun.breakers().findByKey(endpointHealthKey(probeWebhookEvent))).contains(recoveredEndpointCircuitBreaker);
+                Assertions.assertThat(deferralRun.application.get(MeterRegistry.class).get(PROBE_COUNTER_NAME).counter().count()).isEqualTo(1.0D);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({SOURCE_TOPIC + ", 0, " + ONE_MINUTE_TOPIC + ", 1, false", ONE_MINUTE_TOPIC + ", 3, " + DEAD_LETTER_TOPIC + ", 3, true"})
+    void aFailedProbeUsesTheRetryBudgetAndReopensTheBreaker(String topic, int priorAttempts, String expectedTopic, int expectedRetryCount, boolean deadLettered) throws Exception {
+        try (DeferralRun deferralRun = new DeferralRun(503, 4)) {
+            WebhookEvent webhookEvent = event(UUID.randomUUID(), priorAttempts, priorAttempts == 0 ? null : DECIDED_AT);
+            deferralRun.openBreaker(webhookEvent, DECIDED_AT);
+            deferralRun.start(topic, AUDIT_TOPIC);
+
+            try (
+                    KafkaConsumer<String, Object> outcomeKafkaConsumer = deferralRun.consumer(expectedTopic);
+                    KafkaConsumer<String, Object> auditKafkaConsumer = deferralRun.consumer(AUDIT_TOPIC)
+            ) {
+                deferralRun.send(topic, SHARED_PARTITION, webhookEvent);
+                WebhookEvent outcomeWebhookEvent = (WebhookEvent) KafkaTestRecords.awaitRecord(outcomeKafkaConsumer, webhookEvent.getEventId()).value();
+                ConsumerRecord<String, Object> auditConsumerRecord = KafkaTestRecords.awaitRecord(auditKafkaConsumer, webhookEvent.getEventId());
+                deferralRun.awaitCommit(auditConsumerRecord);
+
+                DeliveryAttempt deliveryAttempt = (DeliveryAttempt) auditConsumerRecord.value();
+                Assertions.assertThat(deliveryAttempt.getAttemptNumber()).isEqualTo(priorAttempts + 1);
+                Assertions.assertThat(deliveryAttempt.getRetryCount()).isEqualTo(priorAttempts);
+                Assertions.assertThat(deliveryAttempt.getDeadLettered()).isEqualTo(deadLettered);
+                Assertions.assertThat(outcomeWebhookEvent.getDeliveryAttemptCount()).isEqualTo(priorAttempts + 1);
+                Assertions.assertThat(outcomeWebhookEvent.getRetryCount()).isEqualTo(expectedRetryCount);
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(webhookEvent.getEventId())).isEqualTo(1);
+                EndpointCircuitBreaker reopenedEndpointCircuitBreaker = deferralRun.breakers().findByKey(endpointHealthKey(webhookEvent)).orElseThrow();
+                Assertions.assertThat(reopenedEndpointCircuitBreaker.withProbeClaims(List.of()))
+                        .isEqualTo(EndpointCircuitBreakerFixtures.open(endpointHealthKey(webhookEvent), 3L, deliveryAttempt.getAttemptedAt(), deliveryAttempt.getAttemptedAt().plusSeconds(60)));
+                assertSingleClaim(reopenedEndpointCircuitBreaker, webhookEvent, DECIDED_AT.plusSeconds(60));
+            }
+        }
+    }
+
+    // The limit of two leaves a free slot that the redelivered probe must not use.
+    @Test
+    void defersARedeliveredProbeUntilItsClaimExpiresThenSendsItAgain() throws Exception {
+        CountDownLatch commitReachedCountDownLatch = new CountDownLatch(1);
+        CountDownLatch openCountDownLatch = new CountDownLatch(0);
+        try (DeferralRun deferralRun = new DeferralRun(204, 4, UnaryOperator.identity(), failFirstSourceCommit(commitReachedCountDownLatch, openCountDownLatch), "--gregor.webhook.circuit-breaker.half-open-maximum-probes=2")) {
+            WebhookEvent webhookEvent = event(UUID.randomUUID(), 0, null);
+            Instant claimExpiresAt = DECIDED_AT.plusSeconds(60);
+            deferralRun.openBreaker(webhookEvent, DECIDED_AT);
+            deferralRun.start(SOURCE_TOPIC);
+
+            try (KafkaConsumer<String, Object> retryKafkaConsumer = deferralRun.consumer(ONE_MINUTE_TOPIC)) {
+                RecordMetadata recordMetadata = deferralRun.send(SOURCE_TOPIC, SHARED_PARTITION, webhookEvent);
+                assertDeferral(KafkaTestRecords.awaitRecord(retryKafkaConsumer, webhookEvent.getEventId()), ONE_MINUTE_TOPIC, webhookEvent, claimExpiresAt);
+                deferralRun.awaitCommit(recordMetadata);
+                Assertions.assertThat(commitReachedCountDownLatch.getCount()).as("the first commit failed").isZero();
+                Assertions.assertThat(deferralRun.webhookTestReceiver.count(webhookEvent.getEventId())).isEqualTo(1);
+
+                deferralRun.currentInstantReference.set(claimExpiresAt);
+                deferralRun.start(ONE_MINUTE_TOPIC);
+                deferralRun.webhookTestReceiver.awaitRequests(webhookEvent.getEventId(), 2);
+                assertSingleClaim(deferralRun.breakers().findByKey(endpointHealthKey(webhookEvent)).orElseThrow(), webhookEvent, claimExpiresAt.plusSeconds(60));
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void deliversWhenTheBreakerIsUnreadable(boolean storageFails) throws Exception {
@@ -257,6 +371,12 @@ class CircuitBreakerDeferralIntegrationTests {
         Assertions.assertThat(consumerRecord.topic()).isEqualTo(expectedTopic);
         Assertions.assertThat(consumerRecord.key()).isEqualTo(webhookEvent.getEndpointId());
         Assertions.assertThat(consumerRecord.value()).isEqualTo(WebhookEvent.newBuilder(webhookEvent).setNextEligibleAt(expectedNextEligibleAt).build());
+    }
+
+    private static void assertSingleClaim(EndpointCircuitBreaker endpointCircuitBreaker, WebhookEvent webhookEvent, Instant expectedExpiresAt) {
+        Assertions.assertThat(endpointCircuitBreaker.probeClaims())
+                .extracting(EndpointProbeClaim::eventId, EndpointProbeClaim::replayCount, EndpointProbeClaim::attemptNumber, EndpointProbeClaim::expiresAt)
+                .containsExactly(Assertions.tuple(webhookEvent.getEventId(), 0, webhookEvent.getDeliveryAttemptCount() + 1, expectedExpiresAt));
     }
 
     private static WebhookEvent event(UUID endpointId, int priorAttempts, Instant nextEligibleAt) {
@@ -343,7 +463,7 @@ class CircuitBreakerDeferralIntegrationTests {
             this(httpStatus, maximumAttempts, UnaryOperator.identity(), new DefaultKafkaClientFactory());
         }
 
-        private DeferralRun(int httpStatus, int maximumAttempts, UnaryOperator<Object> decorateBean, KafkaClientFactory kafkaClientFactory) throws Exception {
+        private DeferralRun(int httpStatus, int maximumAttempts, UnaryOperator<Object> decorateBean, KafkaClientFactory kafkaClientFactory, String... overrides) throws Exception {
             try {
                 this.replayTestStore = new ReplayTestStore();
                 this.webhookTestReceiver = WebhookTestReceiver.start(httpStatus);
@@ -355,10 +475,15 @@ class CircuitBreakerDeferralIntegrationTests {
                         "30d",
                         clock,
                         decorateBean,
-                        this.replayTestStore.option(),
-                        "--spring.kafka.admin.auto-create=true",
-                        "--gregor.webhook.maximum-attempts=" + maximumAttempts,
-                        "--gregor.webhook.receiver-url=" + this.webhookTestReceiver.uri()
+                        Stream.concat(
+                                Stream.of(
+                                        this.replayTestStore.option(),
+                                        "--spring.kafka.admin.auto-create=true",
+                                        "--gregor.webhook.maximum-attempts=" + maximumAttempts,
+                                        "--gregor.webhook.receiver-url=" + this.webhookTestReceiver.uri()
+                                ),
+                                Stream.of(overrides)
+                        ).toArray(String[]::new)
                 );
                 this.initialOffsets = KafkaTestRecords.endOffsets(this.adminClient, DeadLetterTestRecords.APPLICATION_TOPICS.toArray(String[]::new));
                 CamelContext camelContext = this.application.get(CamelContext.class);

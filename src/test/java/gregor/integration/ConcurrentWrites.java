@@ -4,6 +4,7 @@ import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.assertj.core.api.Assertions;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -14,13 +15,16 @@ import java.util.concurrent.TimeUnit;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class ConcurrentWrites {
 
-    static void overlap(Runnable first, Runnable second) throws Exception {
-        CountDownLatch ready = new CountDownLatch(2);
+    static void overlap(Runnable... writes) throws Exception {
+        CountDownLatch ready = new CountDownLatch(writes.length);
         CountDownLatch start = new CountDownLatch(1);
         @SuppressWarnings("resource")
         ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            List<Future<?>> futures = List.of(executorService.submit(gated(first, ready, start)), executorService.submit(gated(second, ready, start)));
+            List<Future<?>> futures = new ArrayList<>();
+            for (Runnable write : writes) {
+                futures.add(executorService.submit(gated(write, ready, start)));
+            }
             try {
                 Assertions.assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
             } finally {

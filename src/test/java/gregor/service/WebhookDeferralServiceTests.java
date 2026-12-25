@@ -1,24 +1,28 @@
 package gregor.service;
 
 import gregor.avro.WebhookEvent;
-import gregor.component.EndpointCircuitBreakerTransitionRecorder;
+import gregor.component.EndpointProbeRecorder;
 import gregor.component.WebhookDeferralRecorder;
 import gregor.component.WebhookEventPublisher;
 import gregor.config.CircuitBreakerPropertiesFixtures;
+import gregor.config.WebhookPropertiesFixtures;
 import gregor.dto.RetryPublication;
 import gregor.dto.WebhookRouteMessage;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointProbeClaimFixtures;
 import gregor.exception.CircuitBreakerReadInterruptedException;
+import gregor.exception.ProbeClaimInterruptedException;
 import gregor.repository.EndpointCircuitBreakerRepository;
-import gregor.repository.EndpointHealthRepository;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -26,7 +30,9 @@ import org.mockito.Mockito;
 import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 class WebhookDeferralServiceTests {
 
@@ -39,9 +45,11 @@ class WebhookDeferralServiceTests {
     private final EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = Mockito.mock(EndpointCircuitBreakerRepository.class);
     private final WebhookEventPublisher webhookEventPublisher = Mockito.mock(WebhookEventPublisher.class);
     private final WebhookDeferralRecorder webhookDeferralRecorder = Mockito.mock(WebhookDeferralRecorder.class);
+    private final EndpointProbeRecorder endpointProbeRecorder = Mockito.mock(EndpointProbeRecorder.class);
     private final Clock clock = Mockito.mock(Clock.class);
     private final WebhookDeferralService webhookDeferralService = new WebhookDeferralService(
-            new EndpointCircuitBreakerService(this.endpointCircuitBreakerRepository, Mockito.mock(EndpointHealthRepository.class), Mockito.mock(EndpointCircuitBreakerTransitionRecorder.class), CircuitBreakerPropertiesFixtures.create()),
+            this.endpointCircuitBreakerRepository,
+            new EndpointProbeClaimService(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, CircuitBreakerPropertiesFixtures.create(), WebhookPropertiesFixtures.create(), this.clock),
             this.webhookEventPublisher,
             this.webhookDeferralRecorder,
             this.clock
@@ -53,23 +61,38 @@ class WebhookDeferralServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "2026-01-02T00:00:00Z, webhook-events-retry-1h, 2026-01-01T13:00:00Z",
-            "2026-01-01T13:00:00.001Z, webhook-events-retry-1h, 2026-01-01T13:00:00Z",
-            "2026-01-01T13:00:00Z, webhook-events-retry-1h, 2026-01-01T13:00:00Z",
-            "2026-01-01T12:59:59.999Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z",
-            "2026-01-01T12:25:00Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z",
-            "2026-01-01T12:10:00Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z",
-            "2026-01-01T12:09:59.999Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z",
-            "2026-01-01T12:01:00Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z",
-            "2026-01-01T12:00:59.999Z, webhook-events-retry-1m, 2026-01-01T12:00:59.999Z",
-            "2026-01-01T12:00:00.001Z, webhook-events-retry-1m, 2026-01-01T12:00:00.001Z"
-    })
+    @MethodSource("remainingTimes")
     void selectsTheTopicAndEligibilityFromTheRemainingCooldown(Instant openUntil, String expectedTopic, Instant expectedNextEligibleAt) {
         this.returnBreaker(openUntil);
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
 
-        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).contains(new RetryPublication(expectedTopic, WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setNextEligibleAt(expectedNextEligibleAt).build()));
+        this.assertDeferred(expectedTopic, expectedNextEligibleAt);
+        this.verifyOneCurrentRead();
+    }
+
+    @ParameterizedTest
+    @MethodSource("remainingTimes")
+    void selectsTheTopicAndEligibilityFromTheSlotExpiry(Instant expiresAt, String expectedTopic, Instant expectedNextEligibleAt) {
+        this.returnBlockedHalfOpenBreaker(expiresAt);
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
+
+        this.assertDeferred(expectedTopic, expectedNextEligibleAt);
+        Mockito.verifyNoInteractions(this.endpointProbeRecorder, this.webhookDeferralRecorder);
+    }
+
+    private static Stream<Arguments> remainingTimes() {
+        return Stream.of(
+                Arguments.of("2026-01-02T00:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
+                Arguments.of("2026-01-01T13:00:00.001Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
+                Arguments.of("2026-01-01T13:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
+                Arguments.of("2026-01-01T12:59:59.999Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
+                Arguments.of("2026-01-01T12:25:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
+                Arguments.of("2026-01-01T12:10:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
+                Arguments.of("2026-01-01T12:09:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"),
+                Arguments.of("2026-01-01T12:01:00Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"),
+                Arguments.of("2026-01-01T12:00:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:00:59.999Z"),
+                Arguments.of("2026-01-01T12:00:00.001Z", "webhook-events-retry-1m", "2026-01-01T12:00:00.001Z")
+        );
     }
 
     @ParameterizedTest
@@ -103,11 +126,66 @@ class WebhookDeferralServiceTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"2026-01-01T12:00:30Z", "2026-01-01T12:00:30.001Z", "2026-01-02T12:00:00Z"})
-    void deliversAHalfOpenEndpoint(Instant now) {
+    void deliversAHalfOpenEndpointWithAConfirmedClaim(Instant now) {
         this.returnBreaker(OPEN_UNTIL);
         Mockito.when(this.clock.instant()).thenReturn(now);
+        Mockito.when(this.endpointCircuitBreakerRepository.replace(Mockito.any(), Mockito.eq(1L))).thenReturn(true);
 
         this.assertDelivered();
+
+        Mockito.verify(this.endpointCircuitBreakerRepository).replace(Mockito.any(), Mockito.eq(1L));
+        Mockito.verify(this.endpointProbeRecorder).recordConfirmedClaim(INITIAL_WEBHOOK_EVENT);
+    }
+
+    // The claim is made at openUntil and expires one minute later.
+    @Test
+    void usesThePassedExpiryOfAConfirmedClaimThatIsTooLateToSend() {
+        this.returnBreaker(OPEN_UNTIL);
+        Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL, OPEN_UNTIL, OPEN_UNTIL.plusSeconds(90));
+        Mockito.when(this.endpointCircuitBreakerRepository.replace(Mockito.any(), Mockito.eq(1L))).thenReturn(true);
+
+        this.assertDeferred("webhook-events-retry-1m", Instant.parse("2026-01-01T12:01:30Z"));
+    }
+
+    @Test
+    void defersAnUnconfirmedClaimForOneMinuteInsteadOfDeliveringAsClosed() {
+        this.returnBreaker(OPEN_UNTIL);
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenThrow(new IllegalStateException("Endpoint circuit breaker persistence not confirmed"));
+        Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL, OPEN_UNTIL.plusSeconds(2));
+
+        this.assertDeferred("webhook-events-retry-1m", Instant.parse("2026-01-01T12:01:32Z"));
+
+        Mockito.verify(this.endpointProbeRecorder).recordUnconfirmedClaim(INITIAL_WEBHOOK_EVENT);
+        Mockito.verifyNoMoreInteractions(this.endpointProbeRecorder);
+        Mockito.verifyNoInteractions(this.webhookDeferralRecorder);
+    }
+
+    @Test
+    void defersUnderTheOpenRulesWhenTheBreakerReopensBeforeTheClaim() {
+        this.returnBreaker(OPEN_UNTIL);
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 2L, OPEN_UNTIL, OPEN_UNTIL.plusSeconds(600))));
+        Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL);
+
+        this.assertDeferred("webhook-events-retry-10m", Instant.parse("2026-01-01T12:10:30Z"));
+
+        Mockito.verifyNoInteractions(this.endpointProbeRecorder);
+    }
+
+    @Test
+    void failsAnInterruptedClaimWithoutAnUnreadableReport() {
+        this.returnBreaker(OPEN_UNTIL);
+        Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL);
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenAnswer(_ -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Endpoint circuit breaker persistence not confirmed");
+        });
+
+        Throwable throwable = Assertions.catchThrowable(() -> this.plan(INITIAL_WEBHOOK_EVENT));
+        boolean interrupted = Thread.interrupted();
+
+        Assertions.assertThat(throwable).isExactlyInstanceOf(ProbeClaimInterruptedException.class);
+        Assertions.assertThat(interrupted).isTrue();
+        Mockito.verifyNoInteractions(this.webhookEventPublisher, this.webhookDeferralRecorder, this.endpointProbeRecorder);
     }
 
     @ParameterizedTest
@@ -118,23 +196,40 @@ class WebhookDeferralServiceTests {
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
 
         this.assertDelivered();
+        this.verifyOneCurrentRead();
     }
 
     @ParameterizedTest
     @CsvSource({
-            "0, 0, 0, 0, , ",
-            "1, 1, 0, 0, 2026-01-01T11:59:00Z, ",
-            "3, 3, 0, 0, 2026-01-01T11:59:00Z, ",
-            "0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077",
-            "2, 6, 1, 4, 2026-01-01T11:59:00Z, 00000000-0000-0000-0000-000000000077"
+            "false, 0, 0, 0, 0, , ",
+            "false, 1, 1, 0, 0, 2026-01-01T11:59:00Z, ",
+            "false, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ",
+            "false, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077",
+            "false, 2, 6, 1, 4, 2026-01-01T11:59:00Z, 00000000-0000-0000-0000-000000000077",
+            "true, 0, 0, 0, 0, , ",
+            "true, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ",
+            "true, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077"
     })
-    void changesOnlyTheEligibilityOfInitialRetriedAndReplayedEvents(int retryCount, int deliveryAttemptCount, int replayCount, int generationStartAttemptCount, Instant nextEligibleAt, String replayCommandId) {
-        this.returnBreaker(OPEN_UNTIL);
+    void changesOnlyTheEligibilityOfInitialRetriedAndReplayedEvents(
+            boolean halfOpen,
+            int retryCount,
+            int deliveryAttemptCount,
+            int replayCount,
+            int generationStartAttemptCount,
+            Instant nextEligibleAt,
+            String replayCommandId
+    ) {
+        Instant deferredUntil = Instant.parse("2026-01-01T12:00:30Z");
+        if (halfOpen) {
+            this.returnBlockedHalfOpenBreaker(deferredUntil);
+        } else {
+            this.returnBreaker(deferredUntil);
+        }
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
 
         Optional<RetryPublication> retryPublication = this.plan(event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, nextEligibleAt, replayCommandId));
 
-        Assertions.assertThat(retryPublication).contains(new RetryPublication("webhook-events-retry-1m", event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, OPEN_UNTIL, replayCommandId)));
+        Assertions.assertThat(retryPublication).contains(new RetryPublication("webhook-events-retry-1m", event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, deferredUntil, replayCommandId)));
     }
 
     @Test
@@ -150,12 +245,7 @@ class WebhookDeferralServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "tenant-1, 00000000-0000-0000-0000-000000000002",
-            "00000000-0000-0000-0000-000000000001, endpoint-1",
-            "'', 00000000-0000-0000-0000-000000000002",
-            "00000000-0000-0000-0000-000000000001, 0-0-0-0-2"
-    })
+    @CsvSource({"tenant-1, 00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000001, endpoint-1", "'', 00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000001, 0-0-0-0-2"})
     void deliversWithOneReportAndWithoutAReadForAnIdentityThatIsNotAUuid(String tenantId, String endpointId) {
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setTenantId(tenantId).setEndpointId(endpointId).build();
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
@@ -225,8 +315,28 @@ class WebhookDeferralServiceTests {
         return this.webhookDeferralService.planDeferral(new WebhookRouteMessage(webhookEvent, null));
     }
 
+    private void assertDeferred(String expectedTopic, Instant expectedNextEligibleAt) {
+        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).contains(new RetryPublication(expectedTopic, WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setNextEligibleAt(expectedNextEligibleAt).build()));
+    }
+
+    // A claim would read and write the breaker again.
+    private void verifyOneCurrentRead() {
+        Mockito.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
+        Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerRepository);
+    }
+
     private void returnBreaker(Instant openUntil) {
-        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, OPENED_AT, openUntil)));
+        this.returnBreaker(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, OPENED_AT, openUntil));
+    }
+
+    // One claim of another event occupies the only slot.
+    private void returnBlockedHalfOpenBreaker(Instant expiresAt) {
+        this.returnBreaker(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, OPENED_AT, DECIDED_AT).withProbeClaims(List.of(EndpointProbeClaimFixtures.claim(9, expiresAt))));
+    }
+
+    private void returnBreaker(EndpointCircuitBreaker endpointCircuitBreaker) {
+        Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(endpointCircuitBreaker));
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(endpointCircuitBreaker));
     }
 
     private static WebhookEvent event(int retryCount, int deliveryAttemptCount, int replayCount, int generationStartAttemptCount, Instant nextEligibleAt, String replayCommandId) {
