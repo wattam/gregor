@@ -10,14 +10,7 @@ import org.springframework.data.cassandra.core.mapping.PrimaryKeyColumn;
 import java.util.UUID;
 
 @PrimaryKeyClass
-public record DeadLetterOccurrenceKey(
-        @PrimaryKeyColumn(name = "bucket", ordinal = 0, type = PrimaryKeyType.PARTITIONED) int bucket,
-        @PrimaryKeyColumn(name = "row_kind", ordinal = 1, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) byte rowKind,
-        @PrimaryKeyColumn(name = "row_id", ordinal = 2, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID rowId,
-        @PrimaryKeyColumn(name = "key_tenant_id", ordinal = 3, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID keyTenantId,
-        @PrimaryKeyColumn(name = "key_endpoint_id", ordinal = 4, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID keyEndpointId,
-        @PrimaryKeyColumn(name = "replay_count", ordinal = 5, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.DESCENDING) int replayCount
-) {
+public record DeadLetterOccurrenceKey(@PrimaryKeyColumn(name = "bucket", ordinal = 0, type = PrimaryKeyType.PARTITIONED) int bucket, @PrimaryKeyColumn(name = "row_kind", ordinal = 1, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) byte rowKind, @PrimaryKeyColumn(name = "row_id", ordinal = 2, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID rowId, @PrimaryKeyColumn(name = "key_tenant_id", ordinal = 3, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID keyTenantId, @PrimaryKeyColumn(name = "key_endpoint_id", ordinal = 4, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.ASCENDING) UUID keyEndpointId, @PrimaryKeyColumn(name = "replay_count", ordinal = 5, type = PrimaryKeyType.CLUSTERED, ordering = Ordering.DESCENDING) int replayCount) {
 
     private static final UUID ZERO_UUID = new UUID(0L, 0L);
 

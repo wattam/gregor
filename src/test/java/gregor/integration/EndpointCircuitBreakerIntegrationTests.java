@@ -54,35 +54,18 @@ class EndpointCircuitBreakerIntegrationTests {
 
             Assertions.assertThat(endpointCircuitBreakerRepository.insertIfAbsent(openEndpointCircuitBreaker)).isTrue();
             Assertions.assertThat(endpointCircuitBreakerRepository.findByKey(endpointHealthKey)).contains(openEndpointCircuitBreaker);
-            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey))
-                    .containsEntry("revision", 1L)
-                    .containsEntry("state", "OPEN")
-                    .containsEntry("opened_at", OPENED_AT)
-                    .containsEntry("open_until", OPEN_UNTIL)
-                    .containsEntry("closed_at", null)
-                    .containsEntry("ttl", null);
+            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey)).containsEntry("revision", 1L).containsEntry("state", "OPEN").containsEntry("opened_at", OPENED_AT).containsEntry("open_until", OPEN_UNTIL).containsEntry("closed_at", null).containsEntry("ttl", null);
 
             Assertions.assertThat(endpointCircuitBreakerRepository.replace(closedEndpointCircuitBreaker, 1L)).isTrue();
             Assertions.assertThat(endpointCircuitBreakerRepository.findByKey(endpointHealthKey)).contains(closedEndpointCircuitBreaker);
-            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey))
-                    .containsEntry("revision", 2L)
-                    .containsEntry("state", "CLOSED")
-                    .containsEntry("opened_at", null)
-                    .containsEntry("open_until", null)
-                    .containsEntry("closed_at", OPEN_UNTIL)
-                    .containsEntry("ttl", null);
+            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey)).containsEntry("revision", 2L).containsEntry("state", "CLOSED").containsEntry("opened_at", null).containsEntry("open_until", null).containsEntry("closed_at", OPEN_UNTIL).containsEntry("ttl", null);
         }
     }
 
     // The claims differ from each other in one part of the logical attempt. One is blank and one is expired.
     @Test
     void readsBackProbeClaimsOnOpenAndClosedRowsAndTreatsANullColumnAsNoClaims() {
-        List<EndpointProbeClaim> endpointProbeClaims = List.of(
-                new EndpointProbeClaim("not-a-uuid", 0, 1, UUID.fromString(FIRST_TOKEN), Instant.parse("2026-01-01T12:02:04.123Z")),
-                new EndpointProbeClaim("not-a-uuid", 2, 1, UUID.fromString(SECOND_TOKEN), Instant.parse("2026-01-01T12:02:04.124Z")),
-                new EndpointProbeClaim("not-a-uuid", 2, 7, UUID.fromString("00000000-0000-0000-0000-000000000003"), Instant.parse("2025-01-01T00:00:00Z")),
-                new EndpointProbeClaim("", 0, 1, UUID.fromString("00000000-0000-0000-0000-000000000004"), Instant.parse("2026-01-01T12:02:04Z"))
-        );
+        List<EndpointProbeClaim> endpointProbeClaims = List.of(new EndpointProbeClaim("not-a-uuid", 0, 1, UUID.fromString(FIRST_TOKEN), Instant.parse("2026-01-01T12:02:04.123Z")), new EndpointProbeClaim("not-a-uuid", 2, 1, UUID.fromString(SECOND_TOKEN), Instant.parse("2026-01-01T12:02:04.124Z")), new EndpointProbeClaim("not-a-uuid", 2, 7, UUID.fromString("00000000-0000-0000-0000-000000000003"), Instant.parse("2025-01-01T00:00:00Z")), new EndpointProbeClaim("", 0, 1, UUID.fromString("00000000-0000-0000-0000-000000000004"), Instant.parse("2026-01-01T12:02:04Z")));
         try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(bean -> bean)) {
             EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = application.get(EndpointCircuitBreakerRepository.class);
             EndpointHealthKey endpointHealthKey = newKey();
@@ -269,28 +252,7 @@ class EndpointCircuitBreakerIntegrationTests {
     // One application start serves every mutation. Each mutation uses its own endpoint.
     @Test
     void failsForEveryInvalidRowWithoutChangingIt() {
-        List<String> mutations = List.of(
-                "revision = null",
-                "revision = 0",
-                "revision = -1",
-                "state = null",
-                "state = 'UNKNOWN'",
-                "state = 'HALF_OPEN'",
-                "state = 'CLOSED'",
-                "opened_at = null",
-                "open_until = null",
-                "open_until = '2026-01-01T12:00:04.000Z'",
-                "open_until = '2026-01-01T12:00:03.999Z'",
-                probeClaims(probeClaim("null", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "null", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "null", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "1", "null", "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "null")),
-                probeClaims(probeClaim("'first'", "-1", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "0", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'"), probeClaim("'second'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")),
-                probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'"), probeClaim("'first'", "0", "1", SECOND_TOKEN, "'2026-01-01T12:02:04.000Z'"))
-        );
+        List<String> mutations = List.of("revision = null", "revision = 0", "revision = -1", "state = null", "state = 'UNKNOWN'", "state = 'HALF_OPEN'", "state = 'CLOSED'", "opened_at = null", "open_until = null", "open_until = '2026-01-01T12:00:04.000Z'", "open_until = '2026-01-01T12:00:03.999Z'", probeClaims(probeClaim("null", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "null", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "null", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "1", "null", "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "null")), probeClaims(probeClaim("'first'", "-1", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "0", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'"), probeClaim("'second'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'")), probeClaims(probeClaim("'first'", "0", "1", FIRST_TOKEN, "'2026-01-01T12:02:04.000Z'"), probeClaim("'first'", "0", "1", SECOND_TOKEN, "'2026-01-01T12:02:04.000Z'")));
         try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(bean -> bean)) {
             EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = application.get(EndpointCircuitBreakerRepository.class);
             for (String mutation : mutations) {
@@ -300,11 +262,7 @@ class EndpointCircuitBreakerIntegrationTests {
                 Map<String, Object> invalidRow = application.rows().circuitBreakerRow(endpointHealthKey);
 
                 assertNotConfirmed(mutation, () -> endpointCircuitBreakerRepository.findByKey(endpointHealthKey));
-                Assertions.assertThatThrownBy(() -> endpointCircuitBreakerRepository.findCurrentByKey(endpointHealthKey))
-                        .as(mutation)
-                        .isExactlyInstanceOf(IllegalStateException.class)
-                        .hasMessage("Endpoint circuit breaker read failed")
-                        .hasNoCause();
+                Assertions.assertThatThrownBy(() -> endpointCircuitBreakerRepository.findCurrentByKey(endpointHealthKey)).as(mutation).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint circuit breaker read failed").hasNoCause();
                 assertNotConfirmed(mutation, () -> application.project(endpointHealthKey, "S", OPEN_UNTIL));
                 Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey)).as(mutation).isEqualTo(invalidRow);
             }
@@ -322,12 +280,7 @@ class EndpointCircuitBreakerIntegrationTests {
 
             application.project(endpointHealthKey, "S", OPEN_UNTIL);
 
-            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey))
-                    .containsEntry("revision", 2L)
-                    .containsEntry("state", "CLOSED")
-                    .containsEntry("opened_at", null)
-                    .containsEntry("open_until", null)
-                    .containsEntry("closed_at", OPEN_UNTIL);
+            Assertions.assertThat(application.rows().circuitBreakerRow(endpointHealthKey)).containsEntry("revision", 2L).containsEntry("state", "CLOSED").containsEntry("opened_at", null).containsEntry("open_until", null).containsEntry("closed_at", OPEN_UNTIL);
         }
     }
 
@@ -359,9 +312,7 @@ class EndpointCircuitBreakerIntegrationTests {
 
     private static void storeFailingHealth(LiveEndpointHealthApplication application, EndpointHealthKey endpointHealthKey) {
         Instant firstAttemptedAt = OPENED_AT.minus(Duration.ofMinutes(4));
-        boolean inserted = application
-                .get(EndpointHealthRepository.class)
-                .insertIfAbsent(EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.UNHEALTHY, OPENED_AT, 5, 0, EndpointHealthFixtures.signals("FFFFF", firstAttemptedAt)));
+        boolean inserted = application.get(EndpointHealthRepository.class).insertIfAbsent(EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.UNHEALTHY, OPENED_AT, 5, 0, EndpointHealthFixtures.signals("FFFFF", firstAttemptedAt)));
         Assertions.assertThat(inserted).isTrue();
     }
 
@@ -374,12 +325,7 @@ class EndpointCircuitBreakerIntegrationTests {
     }
 
     private static void assertNotConfirmed(String description, Runnable call) {
-        Assertions.assertThatThrownBy(call::run)
-                .as(description)
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Endpoint circuit breaker persistence not confirmed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(call::run).as(description).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint circuit breaker persistence not confirmed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static String probeClaims(String... probeClaimLiterals) {

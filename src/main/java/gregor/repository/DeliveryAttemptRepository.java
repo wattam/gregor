@@ -54,15 +54,7 @@ public class DeliveryAttemptRepository {
     }
 
     private static boolean isComplete(DeliveryAttempt deliveryAttempt) {
-        return Objects.nonNull(deliveryAttempt.deliveryAttemptKey())
-                && Objects.nonNull(deliveryAttempt.eventId())
-                && Objects.nonNull(deliveryAttempt.attemptId())
-                && Objects.nonNull(deliveryAttempt.tenantId())
-                && Objects.nonNull(deliveryAttempt.endpointId())
-                && Objects.nonNull(deliveryAttempt.eventType())
-                && Objects.nonNull(deliveryAttempt.outcome())
-                && Objects.nonNull(deliveryAttempt.attemptedAt())
-                && Objects.nonNull(deliveryAttempt.details());
+        return Objects.nonNull(deliveryAttempt.deliveryAttemptKey()) && Objects.nonNull(deliveryAttempt.eventId()) && Objects.nonNull(deliveryAttempt.attemptId()) && Objects.nonNull(deliveryAttempt.tenantId()) && Objects.nonNull(deliveryAttempt.endpointId()) && Objects.nonNull(deliveryAttempt.eventType()) && Objects.nonNull(deliveryAttempt.outcome()) && Objects.nonNull(deliveryAttempt.attemptedAt()) && Objects.nonNull(deliveryAttempt.details());
     }
 
     private static IllegalStateException notConfirmed() {

@@ -123,12 +123,6 @@ public class KafkaConfiguration {
     }
 
     private NewTopic newTopicWithDeleteCleanupPolicy(String topicName, long retentionMillis) {
-        return TopicBuilder
-                .name(topicName)
-                .partitions(this.kafkaTopicProperties.defaultPartitions())
-                .replicas(this.kafkaTopicProperties.replicationFactor())
-                .config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE)
-                .config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(retentionMillis))
-                .build();
+        return TopicBuilder.name(topicName).partitions(this.kafkaTopicProperties.defaultPartitions()).replicas(this.kafkaTopicProperties.replicationFactor()).config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE).config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(retentionMillis)).build();
     }
 }

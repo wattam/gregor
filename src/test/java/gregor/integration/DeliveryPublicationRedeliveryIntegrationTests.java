@@ -86,16 +86,8 @@ import java.util.function.BiFunction;
 @Import(CassandraTestRows.class)
 @ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {
-                "gregor.webhook.maximum-attempts=4",
-                "camel.main.auto-startup=false",
-                // The restart fixture pauses the next poll in the input group.
-                "gregor.kafka.source-concurrency=1",
-                "gregor.kafka.retry-concurrency=1"
-        }
-)
+// Concurrency is 1 because the restart fixture pauses the next poll in the input group.
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"gregor.webhook.maximum-attempts=4", "camel.main.auto-startup=false", "gregor.kafka.source-concurrency=1", "gregor.kafka.retry-concurrency=1"})
 class DeliveryPublicationRedeliveryIntegrationTests {
 
     private static final Instant NOW = Instant.parse("2026-07-25T12:00:00.123456789Z");
@@ -139,12 +131,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, ATTEMPT, webhook-events-retry-1m, 2026-07-25T12:01:00.123Z",
-            "webhook-events, RETRY, webhook-events-retry-1m, 2026-07-25T12:01:00.123Z",
-            "webhook-events-retry-1m, ATTEMPT, webhook-events-retry-1h, 2026-07-25T13:00:00.123Z",
-            "webhook-events-retry-1m, RETRY, webhook-events-retry-1h, 2026-07-25T13:00:00.123Z"
-    })
+    @CsvSource({"webhook-events, ATTEMPT, webhook-events-retry-1m, 2026-07-25T12:01:00.123Z", "webhook-events, RETRY, webhook-events-retry-1m, 2026-07-25T12:01:00.123Z", "webhook-events-retry-1m, ATTEMPT, webhook-events-retry-1h, 2026-07-25T13:00:00.123Z", "webhook-events-retry-1m, RETRY, webhook-events-retry-1h, 2026-07-25T13:00:00.123Z"})
     void redeliversTheSameLogicalAttemptAndCommitsOnlyAfterBothPublications(String inputTopic, FailedPublication failedPublication, String retryTopic, Instant due) throws Exception {
         AtomicReference<Instant> currentInstantReference = new AtomicReference<>(NOW);
         Mockito.when(this.clock.instant()).thenAnswer(_ -> currentInstantReference.get());
@@ -155,20 +142,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         int successorRetry = fromSourceTopic ? 1 : 3;
         String eventId = UUID.randomUUID().toString();
         byte[] payloadBytes = "{ \"private\": \"é\" }".getBytes(StandardCharsets.UTF_8);
-        WebhookEvent webhookEvent = new WebhookEvent(
-                eventId,
-                "publication-failure.test",
-                CassandraTestRows.TENANT_ID.toString(),
-                this.endpointId.toString(),
-                Instant.parse("2026-07-25T11:00:00Z"),
-                ByteBuffer.wrap(payloadBytes),
-                auditRetry,
-                Instant.parse("2026-07-25T11:55:00Z"),
-                fromSourceTopic ? 0 : 1,
-                replay,
-                0,
-                null
-        );
+        WebhookEvent webhookEvent = new WebhookEvent(eventId, "publication-failure.test", CassandraTestRows.TENANT_ID.toString(), this.endpointId.toString(), Instant.parse("2026-07-25T11:00:00Z"), ByteBuffer.wrap(payloadBytes), auditRetry, Instant.parse("2026-07-25T11:55:00Z"), fromSourceTopic ? 0 : 1, replay, 0, null);
         PublicationAcknowledgements publicationAcknowledgements = new PublicationAcknowledgements(eventId, auditNumber, failedPublication, inputTopic, false, false, false);
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             this.camelContext.getComponent("kafka", KafkaComponent.class).setKafkaClientFactory(publicationAcknowledgements);
@@ -183,23 +157,18 @@ class DeliveryPublicationRedeliveryIntegrationTests {
             Map<TopicPartition, Long> delayedOffsets = KafkaTestRecords.endOffsets(adminClient, DELAYED_TOPICS);
             Map<TopicPartition, Long> retryOffsets = new HashMap<>(delayedOffsets);
             Map<TopicPartition, Long> successorOffsets = KafkaTestRecords.endOffsets(adminClient, retryTopic);
-            try (
-                    AutoCloseable _ = () -> {
-                        TEST_RECEIVER.succeed(eventId);
-                        publicationAcknowledgements.releaseAll();
-                        try {
-                            // A misrouted successor can share the input topic.
-                            if (KafkaTestRecords.endOffsets(adminClient, inputTopic).get(inputTopicPartition) > inputOffset) {
-                                KafkaTestRecords.awaitCommit(adminClient, inputTopicPartition, inputOffset);
-                            }
-                        } finally {
-                            KafkaTestRecords.drainRetries(adminClient, routeController, delayedOffsets, currentInstantReference);
-                        }
-                    };
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets);
-                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(attemptOffsets);
-                    KafkaConsumer<String, Object> retryKafkaConsumer = KafkaTestRecords.consumer(successorOffsets)
-            ) {
+            try (AutoCloseable _ = () -> {
+                TEST_RECEIVER.succeed(eventId);
+                publicationAcknowledgements.releaseAll();
+                try {
+                    // A misrouted successor can share the input topic.
+                    if (KafkaTestRecords.endOffsets(adminClient, inputTopic).get(inputTopicPartition) > inputOffset) {
+                        KafkaTestRecords.awaitCommit(adminClient, inputTopicPartition, inputOffset);
+                    }
+                } finally {
+                    KafkaTestRecords.drainRetries(adminClient, routeController, delayedOffsets, currentInstantReference);
+                }
+            }; KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets); KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(attemptOffsets); KafkaConsumer<String, Object> retryKafkaConsumer = KafkaTestRecords.consumer(successorOffsets)) {
                 TEST_RECEIVER.fail(eventId);
                 this.producerTemplate.sendBodyAndHeaders("kafka:" + inputTopic, webhookEvent, Map.of(KafkaConstants.KEY, "wrong-inbound-key", KafkaConstants.PARTITION_KEY, inputTopicPartition.partition()));
                 ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(inputKafkaConsumer, eventId);
@@ -262,116 +231,91 @@ class DeliveryPublicationRedeliveryIntegrationTests {
 
     @Test
     void repeatsTerminalDeliveryAfterDeadLetterSendFailsBeforeStorage() throws Exception {
-        this.withTerminalDelivery(
-                TerminalInput.SOURCE,
-                FailedPublication.DEAD_LETTER,
-                Recovery.REPEAT_TERMINAL,
-                terminalDelivery -> {
-                    PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
-                    firstDeadLetterAcknowledgement.assertFailedBeforeStorage();
-                    terminalDelivery.assertDeadLetterOffsets();
-                    firstDeadLetterAcknowledgement.release();
-                    terminalDelivery.assertDeadLetterFailure();
+        this.withTerminalDelivery(TerminalInput.SOURCE, FailedPublication.DEAD_LETTER, Recovery.REPEAT_TERMINAL, terminalDelivery -> {
+            PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
+            firstDeadLetterAcknowledgement.assertFailedBeforeStorage();
+            terminalDelivery.assertDeadLetterOffsets();
+            firstDeadLetterAcknowledgement.release();
+            terminalDelivery.assertDeadLetterFailure();
 
-                    terminalDelivery.recoverDeadLetter();
-                    ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
-                    terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
-                }
-        );
+            terminalDelivery.recoverDeadLetter();
+            ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
+            terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
+        });
     }
 
     @Test
     void succeedsWithoutADeadLetterAfterDeadLetterSendFailsBeforeStorage() throws Exception {
-        this.withTerminalDelivery(
-                TerminalInput.SOURCE,
-                FailedPublication.DEAD_LETTER,
-                Recovery.SUCCEED,
-                terminalDelivery -> {
-                    PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
-                    firstDeadLetterAcknowledgement.assertFailedBeforeStorage();
-                    terminalDelivery.assertDeadLetterOffsets();
-                    TEST_RECEIVER.succeed(terminalDelivery.eventId());
-                    firstDeadLetterAcknowledgement.release();
-                    terminalDelivery.assertDeadLetterFailure();
+        this.withTerminalDelivery(TerminalInput.SOURCE, FailedPublication.DEAD_LETTER, Recovery.SUCCEED, terminalDelivery -> {
+            PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
+            firstDeadLetterAcknowledgement.assertFailedBeforeStorage();
+            terminalDelivery.assertDeadLetterOffsets();
+            TEST_RECEIVER.succeed(terminalDelivery.eventId());
+            firstDeadLetterAcknowledgement.release();
+            terminalDelivery.assertDeadLetterFailure();
 
-                    ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(SUCCESSFUL_AUDIT);
-                    terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, SUCCESSFUL_AUDIT);
-                }
-        );
+            ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(SUCCESSFUL_AUDIT);
+            terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, SUCCESSFUL_AUDIT);
+        });
     }
 
     @Test
     void retainsTwoDeadLettersAfterLostDeadLetterAcknowledgementAndSourceRestart() throws Exception {
-        this.withTerminalDelivery(
-                TerminalInput.SOURCE,
-                FailedPublication.LOST_DEAD_LETTER_ACK,
-                Recovery.RESTART_AND_REPEAT_TERMINAL,
-                terminalDelivery -> {
-                    PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
-                    firstDeadLetterAcknowledgement.assertStoredButFailedOn(DEAD_LETTER_TOPIC);
-                    ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
-                    firstDeadLetterAcknowledgement.release();
-                    terminalDelivery.assertDeadLetterFailure();
-                    terminalDelivery.restartInputConsumer(0);
+        this.withTerminalDelivery(TerminalInput.SOURCE, FailedPublication.LOST_DEAD_LETTER_ACK, Recovery.RESTART_AND_REPEAT_TERMINAL, terminalDelivery -> {
+            PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
+            firstDeadLetterAcknowledgement.assertStoredButFailedOn(DEAD_LETTER_TOPIC);
+            ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
+            firstDeadLetterAcknowledgement.release();
+            terminalDelivery.assertDeadLetterFailure();
+            terminalDelivery.restartInputConsumer(0);
 
-                    assertLaterRecord(firstDeadLetterConsumerRecord, terminalDelivery.recoverDeadLetter());
-                    ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
-                    terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
-                }
-        );
+            assertLaterRecord(firstDeadLetterConsumerRecord, terminalDelivery.recoverDeadLetter());
+            ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
+            terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
+        });
     }
 
     @Test
     void retainsTwoDeadLettersAfterTerminalAuditSendFailsAndRetryConsumerRestarts() throws Exception {
-        this.withTerminalDelivery(
-                TerminalInput.LAST_RETRY,
-                FailedPublication.ATTEMPT,
-                Recovery.RESTART_AND_REPEAT_TERMINAL,
-                terminalDelivery -> {
-                    PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
-                    firstDeadLetterAcknowledgement.assertSucceededOn(DEAD_LETTER_TOPIC);
-                    ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
-                    firstDeadLetterAcknowledgement.release();
+        this.withTerminalDelivery(TerminalInput.LAST_RETRY, FailedPublication.ATTEMPT, Recovery.RESTART_AND_REPEAT_TERMINAL, terminalDelivery -> {
+            PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
+            firstDeadLetterAcknowledgement.assertSucceededOn(DEAD_LETTER_TOPIC);
+            ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
+            firstDeadLetterAcknowledgement.release();
 
-                    PendingAcknowledgement firstAttemptAcknowledgement = terminalDelivery.holdAttempt();
-                    firstAttemptAcknowledgement.assertFailedBeforeStorage();
-                    terminalDelivery.assertNoStoredAttempts();
-                    firstAttemptAcknowledgement.release();
-                    terminalDelivery.assertAuditFailure();
-                    terminalDelivery.restartInputConsumer(1);
+            PendingAcknowledgement firstAttemptAcknowledgement = terminalDelivery.holdAttempt();
+            firstAttemptAcknowledgement.assertFailedBeforeStorage();
+            terminalDelivery.assertNoStoredAttempts();
+            firstAttemptAcknowledgement.release();
+            terminalDelivery.assertAuditFailure();
+            terminalDelivery.restartInputConsumer(1);
 
-                    assertLaterRecord(firstDeadLetterConsumerRecord, terminalDelivery.recoverDeadLetter());
-                    ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
-                    terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
-                }
-        );
+            assertLaterRecord(firstDeadLetterConsumerRecord, terminalDelivery.recoverDeadLetter());
+            ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(terminalDelivery.terminalAudit);
+            terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
+        });
     }
 
     @Test
     void succeedsButKeepsTheFirstDeadLetterAndAuditAfterLostAuditAcknowledgement() throws Exception {
-        this.withTerminalDelivery(
-                TerminalInput.LAST_RETRY,
-                FailedPublication.LOST_ATTEMPT_ACK,
-                Recovery.SUCCEED,
-                terminalDelivery -> {
-                    PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
-                    firstDeadLetterAcknowledgement.assertSucceededOn(DEAD_LETTER_TOPIC);
-                    ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
-                    firstDeadLetterAcknowledgement.release();
+        this.withTerminalDelivery(TerminalInput.LAST_RETRY, FailedPublication.LOST_ATTEMPT_ACK, Recovery.SUCCEED, terminalDelivery -> {
+            PendingAcknowledgement firstDeadLetterAcknowledgement = terminalDelivery.holdFirstDeadLetter();
+            firstDeadLetterAcknowledgement.assertSucceededOn(DEAD_LETTER_TOPIC);
+            ConsumerRecord<String, Object> firstDeadLetterConsumerRecord = terminalDelivery.readDeadLetter();
+            firstDeadLetterAcknowledgement.release();
 
-                    PendingAcknowledgement firstAttemptAcknowledgement = terminalDelivery.holdAttempt();
-                    firstAttemptAcknowledgement.assertStoredButFailedOn(ATTEMPT_TOPIC);
-                    ConsumerRecord<String, Object> firstAttemptConsumerRecord = terminalDelivery.readAudit(terminalDelivery.terminalAudit);
-                    TEST_RECEIVER.succeed(terminalDelivery.eventId());
-                    firstAttemptAcknowledgement.release();
-                    terminalDelivery.assertAuditFailure();
+            PendingAcknowledgement firstAttemptAcknowledgement = terminalDelivery.holdAttempt();
+            firstAttemptAcknowledgement.assertStoredButFailedOn(ATTEMPT_TOPIC);
+            ConsumerRecord<String, Object> firstAttemptConsumerRecord = terminalDelivery.readAudit(terminalDelivery.terminalAudit);
+            TEST_RECEIVER.succeed(terminalDelivery.eventId());
+            firstAttemptAcknowledgement.release();
+            terminalDelivery.assertAuditFailure();
 
-                    ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(SUCCESSFUL_AUDIT);
-                    terminalDelivery.assertDeadLetterStillRetained(firstDeadLetterConsumerRecord);
-                    assertLaterRecord(firstAttemptConsumerRecord, recoveredAttemptConsumerRecord);
-                    terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
-                }
-        );
+            ConsumerRecord<String, Object> recoveredAttemptConsumerRecord = terminalDelivery.recoverAudit(SUCCESSFUL_AUDIT);
+            terminalDelivery.assertDeadLetterStillRetained(firstDeadLetterConsumerRecord);
+            assertLaterRecord(firstAttemptConsumerRecord, recoveredAttemptConsumerRecord);
+            terminalDelivery.assertPersistedAudit(recoveredAttemptConsumerRecord, terminalDelivery.terminalAudit);
+        });
     }
 
     private void withTerminalDelivery(TerminalInput terminalInput, FailedPublication failedPublication, Recovery recovery, TerminalScenario terminalScenario) throws Exception {
@@ -381,15 +325,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         String eventId = inputWebhookEvent.getEventId();
         String inputTopic = terminalInput.topic();
         int attemptNumber = inputWebhookEvent.getDeliveryAttemptCount() + 1;
-        PublicationAcknowledgements publicationAcknowledgements = new PublicationAcknowledgements(
-                eventId,
-                attemptNumber,
-                failedPublication,
-                inputTopic,
-                true,
-                Objects.equals(recovery, Recovery.SUCCEED),
-                Objects.equals(recovery, Recovery.RESTART_AND_REPEAT_TERMINAL)
-        );
+        PublicationAcknowledgements publicationAcknowledgements = new PublicationAcknowledgements(eventId, attemptNumber, failedPublication, inputTopic, true, Objects.equals(recovery, Recovery.SUCCEED), Objects.equals(recovery, Recovery.RESTART_AND_REPEAT_TERMINAL));
         this.camelContext.getComponent("kafka", KafkaComponent.class).setKafkaClientFactory(publicationAcknowledgements);
         this.observeDeliveryCommits(inputTopic, eventId, publicationAcknowledgements);
         this.startRoutes(inputTopic);
@@ -402,31 +338,22 @@ class DeliveryPublicationRedeliveryIntegrationTests {
             long inputOffset = inputOffsets.get(inputTopicPartition);
             Map<TopicPartition, Long> retryOffsets = KafkaTestRecords.retryEndOffsets(adminClient);
             TerminalOffsets terminalOffsets = new TerminalOffsets(KafkaTestRecords.endOffsets(adminClient, ATTEMPT_TOPIC), new HashMap<>(retryOffsets), new HashMap<>(KafkaTestRecords.endOffsets(adminClient, DEAD_LETTER_TOPIC)));
-            try (
-                    AutoCloseable _ = () -> {
-                        TEST_RECEIVER.succeed(eventId);
-                        publicationAcknowledgements.releaseAll();
-                        try {
-                            if (routeController.getRouteStatus(inputRoute).isStopped()) {
-                                routeController.startRoute(inputRoute);
-                            }
-                            if (KafkaTestRecords.endOffsets(adminClient, inputTopic).get(inputTopicPartition) > inputOffset) {
-                                KafkaTestRecords.awaitCommit(adminClient, inputTopicPartition, inputOffset);
-                            }
-                        } finally {
-                            KafkaTestRecords.drainRetries(adminClient, routeController, retryOffsets, currentInstantReference);
-                        }
-                    };
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets);
-                    KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.attemptOffsets());
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.deadLetterOffsets())
-            ) {
+            try (AutoCloseable _ = () -> {
+                TEST_RECEIVER.succeed(eventId);
+                publicationAcknowledgements.releaseAll();
+                try {
+                    if (routeController.getRouteStatus(inputRoute).isStopped()) {
+                        routeController.startRoute(inputRoute);
+                    }
+                    if (KafkaTestRecords.endOffsets(adminClient, inputTopic).get(inputTopicPartition) > inputOffset) {
+                        KafkaTestRecords.awaitCommit(adminClient, inputTopicPartition, inputOffset);
+                    }
+                } finally {
+                    KafkaTestRecords.drainRetries(adminClient, routeController, retryOffsets, currentInstantReference);
+                }
+            }; KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(inputOffsets); KafkaConsumer<String, Object> attemptKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.attemptOffsets()); KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(terminalOffsets.deadLetterOffsets())) {
                 TEST_RECEIVER.fail(eventId, terminalInput.audit().httpStatus());
-                this.producerTemplate.sendBodyAndHeaders(
-                        "kafka:" + inputTopic,
-                        inputWebhookEvent,
-                        Map.of(KafkaConstants.KEY, "wrong-inbound-key", KafkaConstants.PARTITION_KEY, 0, "source-metadata", "discard", "webhook-signature", "discard", "signing-secret", "discard")
-                );
+                this.producerTemplate.sendBodyAndHeaders("kafka:" + inputTopic, inputWebhookEvent, Map.of(KafkaConstants.KEY, "wrong-inbound-key", KafkaConstants.PARTITION_KEY, 0, "source-metadata", "discard", "webhook-signature", "discard", "signing-secret", "discard"));
                 ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(inputKafkaConsumer, eventId);
                 Assertions.assertThat(inputConsumerRecord.key()).isEqualTo("wrong-inbound-key");
                 Assertions.assertThat(inputConsumerRecord.headers().lastHeader("source-metadata")).isNotNull();
@@ -434,16 +361,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
                     countRecord(terminalOffsets.retryOffsets(), inputConsumerRecord);
                 }
 
-                terminalScenario.run(new TerminalDelivery(
-                        adminClient,
-                        inputConsumerRecord,
-                        WebhookEvent.newBuilder(inputWebhookEvent).setDeliveryAttemptCount(attemptNumber).build(),
-                        terminalInput.audit(),
-                        publicationAcknowledgements,
-                        terminalOffsets,
-                        attemptKafkaConsumer,
-                        deadLetterKafkaConsumer
-                ));
+                terminalScenario.run(new TerminalDelivery(adminClient, inputConsumerRecord, WebhookEvent.newBuilder(inputWebhookEvent).setDeliveryAttemptCount(attemptNumber).build(), terminalInput.audit(), publicationAcknowledgements, terminalOffsets, attemptKafkaConsumer, deadLetterKafkaConsumer));
             }
         }
     }
@@ -481,34 +399,30 @@ class DeliveryPublicationRedeliveryIntegrationTests {
 
     private void observeDeliveryCommits(String topic, String eventId, PublicationAcknowledgements publicationAcknowledgements) throws Exception {
         AtomicInteger deliveryCounter = new AtomicInteger();
-        AdviceWith.adviceWith(
-                this.camelContext,
-                KafkaTestRecords.consumerRoute(topic),
-                adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveByType(ProcessDefinition.class).selectFirst().after().process(exchange -> {
-                    if (Objects.equals(eventId, exchange.getMessage().getBody(WebhookEvent.class).getEventId())) {
-                        int delivery = deliveryCounter.incrementAndGet();
-                        if (delivery == 1 && publicationAcknowledgements.terminal) {
-                            exchange.getUnitOfWork().addSynchronization(new Synchronization() {
-                                @Override
-                                public void onComplete(@NonNull Exchange exchange) {
-                                    publicationAcknowledgements.firstFailureFuture.completeExceptionally(new AssertionError("The first delivery unexpectedly succeeded"));
-                                }
-
-                                @Override
-                                public void onFailure(@NonNull Exchange exchange) {
-                                    publicationAcknowledgements.firstFailureFuture.complete(exchange.getException());
-                                }
-                            });
+        AdviceWith.adviceWith(this.camelContext, KafkaTestRecords.consumerRoute(topic), adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveByType(ProcessDefinition.class).selectFirst().after().process(exchange -> {
+            if (Objects.equals(eventId, exchange.getMessage().getBody(WebhookEvent.class).getEventId())) {
+                int delivery = deliveryCounter.incrementAndGet();
+                if (delivery == 1 && publicationAcknowledgements.terminal) {
+                    exchange.getUnitOfWork().addSynchronization(new Synchronization() {
+                        @Override
+                        public void onComplete(@NonNull Exchange exchange) {
+                            publicationAcknowledgements.firstFailureFuture.completeExceptionally(new AssertionError("The first delivery unexpectedly succeeded"));
                         }
-                        KafkaManualCommit originalKafkaManualCommit = exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT, KafkaManualCommit.class);
-                        KafkaManualCommit observedKafkaManualCommit = () -> {
-                            publicationAcknowledgements.observeCommit(delivery);
-                            originalKafkaManualCommit.commit();
-                        };
-                        exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, observedKafkaManualCommit);
-                    }
-                })
-        );
+
+                        @Override
+                        public void onFailure(@NonNull Exchange exchange) {
+                            publicationAcknowledgements.firstFailureFuture.complete(exchange.getException());
+                        }
+                    });
+                }
+                KafkaManualCommit originalKafkaManualCommit = exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT, KafkaManualCommit.class);
+                KafkaManualCommit observedKafkaManualCommit = () -> {
+                    publicationAcknowledgements.observeCommit(delivery);
+                    originalKafkaManualCommit.commit();
+                };
+                exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, observedKafkaManualCommit);
+            }
+        }));
     }
 
     private static void countRecord(Map<TopicPartition, Long> offsets, ConsumerRecord<String, Object> consumerRecord) {
@@ -580,20 +494,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
 
         WebhookEvent newEvent(UUID endpointId) {
             byte[] payloadBytes = ("{ \"private\": \"" + PAYLOAD_MARKER + " é\" }").getBytes(StandardCharsets.UTF_8);
-            return new WebhookEvent(
-                    UUID.randomUUID().toString(),
-                    "terminal-publication.test",
-                    CassandraTestRows.TENANT_ID.toString(),
-                    endpointId.toString(),
-                    Instant.parse("2026-07-25T11:00:00Z"),
-                    ByteBuffer.wrap(payloadBytes),
-                    this.retryCount,
-                    this.nextEligibleAt,
-                    this.previousAttempts,
-                    this.replayCount,
-                    0,
-                    null
-            );
+            return new WebhookEvent(UUID.randomUUID().toString(), "terminal-publication.test", CassandraTestRows.TENANT_ID.toString(), endpointId.toString(), Instant.parse("2026-07-25T11:00:00Z"), ByteBuffer.wrap(payloadBytes), this.retryCount, this.nextEligibleAt, this.previousAttempts, this.replayCount, 0, null);
         }
     }
 
@@ -650,16 +551,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
         ConsumerRecord<String, Object> readAudit(ExpectedAudit expectedAudit) {
             ConsumerRecord<String, Object> attemptConsumerRecord = KafkaTestRecords.awaitRecord(this.attemptKafkaConsumer, this.eventId());
             WebhookEvent webhookEvent = this.expectedDeadLetterWebhookEvent;
-            DeliveryPublicationRedeliveryIntegrationTests.this.assertAudit(
-                    attemptConsumerRecord,
-                    this.eventId(),
-                    webhookEvent.getDeliveryAttemptCount(),
-                    webhookEvent.getRetryCount(),
-                    webhookEvent.getReplayCount(),
-                    expectedAudit.deliveryOutcome(),
-                    expectedAudit.httpStatus(),
-                    expectedAudit.deadLettered()
-            );
+            DeliveryPublicationRedeliveryIntegrationTests.this.assertAudit(attemptConsumerRecord, this.eventId(), webhookEvent.getDeliveryAttemptCount(), webhookEvent.getRetryCount(), webhookEvent.getReplayCount(), expectedAudit.deliveryOutcome(), expectedAudit.httpStatus(), expectedAudit.deadLettered());
             return attemptConsumerRecord;
         }
 
@@ -718,15 +610,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
             DeliveryPublicationRedeliveryIntegrationTests.this.camelContext.getRouteController().startRoute(KafkaTestRecords.consumerRoute(ATTEMPT_TOPIC));
             KafkaTestRecords.awaitCommit(this.adminClient, recoveredAttemptConsumerRecord);
             WebhookEvent webhookEvent = this.expectedDeadLetterWebhookEvent;
-            Assertions.assertThat(DeliveryPublicationRedeliveryIntegrationTests.this.attemptRows(this.eventId()))
-                    .containsExactly(expectedAttemptRow(
-                            webhookEvent.getDeliveryAttemptCount(),
-                            webhookEvent.getRetryCount(),
-                            webhookEvent.getReplayCount(),
-                            expectedAudit.deliveryOutcome(),
-                            expectedAudit.httpStatus(),
-                            expectedAudit.deadLettered()
-                    ));
+            Assertions.assertThat(DeliveryPublicationRedeliveryIntegrationTests.this.attemptRows(this.eventId())).containsExactly(expectedAttemptRow(webhookEvent.getDeliveryAttemptCount(), webhookEvent.getRetryCount(), webhookEvent.getReplayCount(), expectedAudit.deliveryOutcome(), expectedAudit.httpStatus(), expectedAudit.deadLettered()));
         }
 
         private void assertRequests(int count) {
@@ -851,14 +735,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
             };
         }
 
-        private Future<RecordMetadata> holdReply(
-                ProducerRecord<Object, Object> producerRecord,
-                Callback callback,
-                BiFunction<ProducerRecord<Object, Object>, Callback, Future<RecordMetadata>> sendFunction,
-                BlockingQueue<PendingAcknowledgement> pendingAcknowledgements,
-                Runnable onAcknowledged,
-                SendFailure sendFailure
-        ) {
+        private Future<RecordMetadata> holdReply(ProducerRecord<Object, Object> producerRecord, Callback callback, BiFunction<ProducerRecord<Object, Object>, Callback, Future<RecordMetadata>> sendFunction, BlockingQueue<PendingAcknowledgement> pendingAcknowledgements, Runnable onAcknowledged, SendFailure sendFailure) {
             PendingAcknowledgement pendingAcknowledgement = new PendingAcknowledgement(callback, onAcknowledged, this.closedFuture);
             String message = "Injected send failure on " + producerRecord.topic();
             if (Objects.equals(DEAD_LETTER_TOPIC, producerRecord.topic())) {
@@ -939,22 +816,19 @@ class DeliveryPublicationRedeliveryIntegrationTests {
 
         PendingAcknowledgement(Callback callback, Runnable onAcknowledged, CompletableFuture<Void> closedFuture) {
             // Withhold both Kafka send completion APIs without blocking the producer's I/O thread.
-            this.brokerReplyFuture.thenAcceptBoth(
-                    this.releaseFuture.applyToEither(closedFuture, _ -> null),
-                    (brokerReply, _) -> {
-                        if (Objects.isNull(brokerReply.exception())) {
-                            onAcknowledged.run();
-                        }
-                        if (Objects.nonNull(callback)) {
-                            callback.onCompletion(brokerReply.recordMetadata(), brokerReply.exception());
-                        }
-                        if (Objects.isNull(brokerReply.exception())) {
-                            this.clientResultFuture.complete(brokerReply.recordMetadata());
-                        } else {
-                            this.clientResultFuture.completeExceptionally(brokerReply.exception());
-                        }
-                    }
-            );
+            this.brokerReplyFuture.thenAcceptBoth(this.releaseFuture.applyToEither(closedFuture, _ -> null), (brokerReply, _) -> {
+                if (Objects.isNull(brokerReply.exception())) {
+                    onAcknowledged.run();
+                }
+                if (Objects.nonNull(callback)) {
+                    callback.onCompletion(brokerReply.recordMetadata(), brokerReply.exception());
+                }
+                if (Objects.isNull(brokerReply.exception())) {
+                    this.clientResultFuture.complete(brokerReply.recordMetadata());
+                } else {
+                    this.clientResultFuture.completeExceptionally(brokerReply.exception());
+                }
+            });
         }
 
         void receive(RecordMetadata recordMetadata, Exception exception) {
@@ -1040,9 +914,7 @@ class DeliveryPublicationRedeliveryIntegrationTests {
             try (httpExchange) {
                 byte[] bodyBytes = httpExchange.getRequestBody().readAllBytes();
                 String eventId = httpExchange.getRequestHeaders().getFirst("webhook-id");
-                this.capturedRequestsByEventId
-                        .computeIfAbsent(eventId, _ -> new ConcurrentLinkedQueue<>())
-                        .add(new CapturedRequest(eventId, httpExchange.getRequestHeaders().getFirst("webhook-timestamp"), httpExchange.getRequestHeaders().getFirst("webhook-signature"), bodyBytes));
+                this.capturedRequestsByEventId.computeIfAbsent(eventId, _ -> new ConcurrentLinkedQueue<>()).add(new CapturedRequest(eventId, httpExchange.getRequestHeaders().getFirst("webhook-timestamp"), httpExchange.getRequestHeaders().getFirst("webhook-signature"), bodyBytes));
                 Integer failureStatus = this.failureStatusesByEventId.get(eventId);
                 if (Objects.isNull(failureStatus)) {
                     httpExchange.sendResponseHeaders(204, -1L);

@@ -11,9 +11,4 @@ import java.time.Duration;
 
 @Validated
 @ConfigurationProperties("gregor.kafka.topics")
-public record KafkaTopicProperties(
-        @Min(1) int defaultPartitions,
-        @Min(1) @Max(Short.MAX_VALUE) int replicationFactor,
-        @NotNull @DurationMin(hours = 1, inclusive = false) Duration retryRetention,
-        @NotNull @DurationMin(millis = 1) Duration deadLetterRetention
-) {}
+public record KafkaTopicProperties(@Min(1) int defaultPartitions, @Min(1) @Max(Short.MAX_VALUE) int replicationFactor, @NotNull @DurationMin(hours = 1, inclusive = false) Duration retryRetention, @NotNull @DurationMin(millis = 1) Duration deadLetterRetention) {}

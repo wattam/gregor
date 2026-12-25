@@ -25,11 +25,7 @@ public final class EndpointHealthPolicy {
     private static final int UNHEALTHY_FAILURES = 5;
     private static final int RECOVERY_SUCCESSES = 3;
     // Event IDs are compared as text because UUID.compareTo is signed.
-    private static final Comparator<EndpointHealthSignal> OLDEST_TO_NEWEST = Comparator
-            .comparing(EndpointHealthSignal::attemptedAt)
-            .thenComparing(endpointHealthSignal -> endpointHealthSignal.eventId().toString())
-            .thenComparingInt(EndpointHealthSignal::replayCount)
-            .thenComparingInt(EndpointHealthSignal::attemptNumber);
+    private static final Comparator<EndpointHealthSignal> OLDEST_TO_NEWEST = Comparator.comparing(EndpointHealthSignal::attemptedAt).thenComparing(endpointHealthSignal -> endpointHealthSignal.eventId().toString()).thenComparingInt(EndpointHealthSignal::replayCount).thenComparingInt(EndpointHealthSignal::attemptNumber);
 
     public static Optional<EndpointHealth> apply(@Nullable EndpointHealth storedEndpointHealth, EndpointHealthKey endpointHealthKey, EndpointHealthSignal endpointHealthSignal) {
         List<EndpointHealthSignal> storedSignals = Objects.isNull(storedEndpointHealth) ? List.of() : storedEndpointHealth.signals();

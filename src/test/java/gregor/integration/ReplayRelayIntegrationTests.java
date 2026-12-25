@@ -80,11 +80,7 @@ class ReplayRelayIntegrationTests {
             Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, TOPIC);
             UUID occurrenceId;
             UUID commandId;
-            try (
-                    LiveReplayApplication application = new LiveReplayApplication("5s", clock, bean -> bean, replayTestStore.option());
-                    ServerSocket unavailableBroker = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-                    ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor()
-            ) {
+            try (LiveReplayApplication application = new LiveReplayApplication("5s", clock, bean -> bean, replayTestStore.option()); ServerSocket unavailableBroker = new ServerSocket(0, 1, InetAddress.getLoopbackAddress()); ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor()) {
                 CompletableFuture<Void> producerInitialized = new CompletableFuture<>();
                 CompletableFuture<Void> brokerFailure = new CompletableFuture<>();
                 disconnectProducer(application, unavailableBroker, producerInitialized);
@@ -133,11 +129,7 @@ class ReplayRelayIntegrationTests {
         WebhookEvent sourceEvent = WebhookEvent.newBuilder(sourceEvent()).setNextEligibleAt(null).setPayload(ByteBuffer.wrap(payloadBytes)).build();
         Assertions.assertThat(WebhookEnvelopeFixtures.writeDatum(sourceEvent)).hasSize(datumSize);
         Instant timestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication("30d", Clock.systemUTC(), bean -> bean, replayTestStore.option());
-                AdminClient adminClient = KafkaTestRecords.adminClient()
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = new LiveReplayApplication("30d", Clock.systemUTC(), bean -> bean, replayTestStore.option()); AdminClient adminClient = KafkaTestRecords.adminClient()) {
             ReplayTestStore.ensureSourceTopic(adminClient);
             Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, TOPIC);
             DeadLetterOccurrence source = ReplayTestStore.persist(application, sourceEvent, timestamp, writerSchemaId);
@@ -175,15 +167,7 @@ class ReplayRelayIntegrationTests {
             ConsumerRecord<String, Object> first;
             AtomicReference<UUID> commandToFault = new AtomicReference<>();
             try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(offsets)) {
-                try (
-                        LiveReplayApplication application = new LiveReplayApplication(
-                                "30d",
-                                clock,
-                                faultPublicationConfirmation(commandToFault, confirmationReply),
-                                replayTestStore.option(),
-                                "--gregor.webhook.signing-secret=" + SIGNING_SECRET
-                        )
-                ) {
+                try (LiveReplayApplication application = new LiveReplayApplication("30d", clock, faultPublicationConfirmation(commandToFault, confirmationReply), replayTestStore.option(), "--gregor.webhook.signing-secret=" + SIGNING_SECRET)) {
                     DeadLetterOccurrence source = ReplayTestStore.persist(application, sourceEvent, publishedAt.minusSeconds(60), writerSchemaId);
                     occurrenceId = source.occurrenceId();
                     commandId = this.acceptedCommand(application.post(occurrenceId), sourceEvent.getEventId());
@@ -231,10 +215,7 @@ class ReplayRelayIntegrationTests {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         Instant now = Instant.parse("2026-12-05T12:10:00Z");
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication("30d", clock, ReplayRelayIntegrationTests::observeSynchronousQueries, replayTestStore.option())
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = new LiveReplayApplication("30d", clock, ReplayRelayIntegrationTests::observeSynchronousQueries, replayTestStore.option())) {
             List<UUID> acceptedIds = new ArrayList<>();
             for (int index = 0; index < 33; index++) {
                 WebhookEvent webhookEvent = sourceEvent();
@@ -251,10 +232,7 @@ class ReplayRelayIntegrationTests {
             }
 
             Assertions.assertThat(pendingIds).containsExactlyInAnyOrderElementsOf(acceptedIds);
-            Mockito.verify(observedSession).execute(
-                    Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && statement.getPageSize() == 32 && Objects.equals(statement.getConsistencyLevel(), DefaultConsistencyLevel.LOCAL_QUORUM)),
-                    Mockito.any()
-            );
+            Mockito.verify(observedSession).execute(Mockito.<Request>argThat(request -> request instanceof Statement<?> statement && statement.getPageSize() == 32 && Objects.equals(statement.getConsistencyLevel(), DefaultConsistencyLevel.LOCAL_QUORUM)), Mockito.any());
         }
     }
 
@@ -263,11 +241,7 @@ class ReplayRelayIntegrationTests {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         Instant now = Instant.parse("2026-12-05T12:10:00Z");
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                AdminClient adminClient = KafkaTestRecords.adminClient();
-                LiveReplayApplication application = new LiveReplayApplication("30d", clock, bean -> bean, replayTestStore.option())
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); AdminClient adminClient = KafkaTestRecords.adminClient(); LiveReplayApplication application = new LiveReplayApplication("30d", clock, bean -> bean, replayTestStore.option())) {
             ReplayTestStore.ensureSourceTopic(adminClient);
             Map<TopicPartition, Long> offsets = KafkaTestRecords.endOffsets(adminClient, TOPIC);
             WebhookEvent webhookEvent = sourceEvent();
@@ -281,14 +255,7 @@ class ReplayRelayIntegrationTests {
             while (DeadLetterOccurrenceIds.bucketForEvent(foreignEventId) == DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId)) {
                 foreignEventId = UUID.randomUUID();
             }
-            List<PendingMutation> mutations = List.of(
-                    new PendingMutation("target_tenant_id", null),
-                    new PendingMutation("target_event_id", foreignEventId),
-                    new PendingMutation("replay_command_id", null),
-                    new PendingMutation("command_replay_count", 2),
-                    new PendingMutation("delivery_attempt_count", -1),
-                    new PendingMutation("writer_schema_id", 0)
-            );
+            List<PendingMutation> mutations = List.of(new PendingMutation("target_tenant_id", null), new PendingMutation("target_event_id", foreignEventId), new PendingMutation("replay_command_id", null), new PendingMutation("command_replay_count", 2), new PendingMutation("delivery_attempt_count", -1), new PendingMutation("writer_schema_id", 0));
             for (PendingMutation mutation : mutations) {
                 setCommandColumn(cassandraTestRows, occurrenceId, mutation.column(), mutation.value());
                 Row malformedRow = replayCommandRepository.pendingRows().iterator().next();
@@ -314,12 +281,7 @@ class ReplayRelayIntegrationTests {
     }
 
     private static void setCommandColumn(CassandraTestRows cassandraTestRows, UUID occurrenceId, String column, Object value) {
-        cassandraTestRows.query(
-                "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " SET " + column + " = ? WHERE bucket = ? AND row_kind = 2 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                value,
-                DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                occurrenceId
-        );
+        cassandraTestRows.query("UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " SET " + column + " = ? WHERE bucket = ? AND row_kind = 2 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS, value, DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId);
     }
 
     private static UnaryOperator<Object> faultPublicationConfirmation(AtomicReference<UUID> commandToFault, ConfirmationReply confirmationReply) {
@@ -329,36 +291,26 @@ class ReplayRelayIntegrationTests {
             }
             CqlSession observedSession = Mockito.spy(cqlSession);
             Mockito.doAnswer(invocation -> {
-                        BoundStatement statement = invocation.getArgument(0);
-                        commandToFault.set(null);
-                        Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
-                        Assertions.assertThat(statement.getSerialConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
-                        Assertions.assertThat(statement.isTracing()).isFalse();
-                        Assertions.assertThat(statement.isIdempotent()).isFalse();
-                        return switch (confirmationReply) {
-                            case FAILED_BEFORE_APPLY -> throw new IllegalStateException(PRIVATE_PAYLOAD_DETAIL, new IllegalStateException(SIGNING_SECRET));
-                            case NOT_APPLIED -> {
-                                ResultSet notApplied = observedSession.execute(statement.setUuid("command_id", UUID.randomUUID()));
-                                Assertions.assertThat(notApplied.wasApplied()).isFalse();
-                                yield notApplied;
-                            }
-                            case LOST_APPLIED -> {
-                                ResultSet applied = (ResultSet) invocation.callRealMethod();
-                                Assertions.assertThat(applied.wasApplied()).isTrue();
-                                throw new IllegalStateException(PRIVATE_PAYLOAD_DETAIL, new IllegalStateException(SIGNING_SECRET));
-                            }
-                        };
-                    })
-                    .when(observedSession)
-                    .execute(
-                            Mockito.<Request>argThat(
-                                    request -> Objects.nonNull(commandToFault.get())
-                                            && request instanceof BoundStatement statement
-                                            && statement.getPreparedStatement().getVariableDefinitions().firstIndexOf("command_id") >= 0
-                                            && Objects.equals(commandToFault.get(), statement.getUuid("command_id"))
-                            ),
-                            Mockito.any()
-                    );
+                BoundStatement statement = invocation.getArgument(0);
+                commandToFault.set(null);
+                Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
+                Assertions.assertThat(statement.getSerialConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
+                Assertions.assertThat(statement.isTracing()).isFalse();
+                Assertions.assertThat(statement.isIdempotent()).isFalse();
+                return switch (confirmationReply) {
+                    case FAILED_BEFORE_APPLY -> throw new IllegalStateException(PRIVATE_PAYLOAD_DETAIL, new IllegalStateException(SIGNING_SECRET));
+                    case NOT_APPLIED -> {
+                        ResultSet notApplied = observedSession.execute(statement.setUuid("command_id", UUID.randomUUID()));
+                        Assertions.assertThat(notApplied.wasApplied()).isFalse();
+                        yield notApplied;
+                    }
+                    case LOST_APPLIED -> {
+                        ResultSet applied = (ResultSet) invocation.callRealMethod();
+                        Assertions.assertThat(applied.wasApplied()).isTrue();
+                        throw new IllegalStateException(PRIVATE_PAYLOAD_DETAIL, new IllegalStateException(SIGNING_SECRET));
+                    }
+                };
+            }).when(observedSession).execute(Mockito.<Request>argThat(request -> Objects.nonNull(commandToFault.get()) && request instanceof BoundStatement statement && statement.getPreparedStatement().getVariableDefinitions().firstIndexOf("command_id") >= 0 && Objects.equals(commandToFault.get(), statement.getUuid("command_id"))), Mockito.any());
             return observedSession;
         };
     }

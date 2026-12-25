@@ -59,17 +59,7 @@ class CassandraRepositoryIntegrationTests {
     private static final Instant CANDIDATE_TIME = Instant.parse("2026-01-01T12:00:00.123456789Z");
     private static final Instant DEADLINE = Instant.parse("2026-01-01T12:10:00.000000001Z");
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
-    private static final List<String> CANONICAL_COLUMNS = List.of(
-            "occurrence_id",
-            "writer_schema_id",
-            "datum_bytes",
-            "delivery_attempt_count",
-            "replay_datum_size",
-            "replay_counters_valid",
-            "dead_lettered_at",
-            "expires_epoch_second",
-            "expires_nano"
-    );
+    private static final List<String> CANONICAL_COLUMNS = List.of("occurrence_id", "writer_schema_id", "datum_bytes", "delivery_attempt_count", "replay_datum_size", "replay_counters_valid", "dead_lettered_at", "expires_epoch_second", "expires_nano");
     private static final List<String> LOCATOR_COLUMNS = List.of("target_tenant_id", "target_event_id", "target_endpoint_id", "target_replay_count");
 
     @Test
@@ -94,79 +84,17 @@ class CassandraRepositoryIntegrationTests {
                 Map<String, String> replication = keyspaceRow.getMap("replication", String.class, String.class);
                 Assertions.assertThat(replication).containsOnlyKeys("class", "datacenter1").containsEntry("datacenter1", "1");
                 Assertions.assertThat(replication.get("class")).endsWith(".NetworkTopologyStrategy");
-                assertKeys(
-                        cassandraTestRows,
-                        keyspace,
-                        "delivery_attempt",
-                        "tenant_id:partition_key:0:none",
-                        "event_id:partition_key:1:none",
-                        "endpoint_id:partition_key:2:none",
-                        "replay_count:clustering:0:asc",
-                        "attempt_number:clustering:1:asc"
-                );
-                assertKeys(
-                        cassandraTestRows,
-                        keyspace,
-                        "dead_letter_occurrence",
-                        "bucket:partition_key:0:none",
-                        "row_kind:clustering:0:asc",
-                        "row_id:clustering:1:asc",
-                        "key_tenant_id:clustering:2:asc",
-                        "key_endpoint_id:clustering:3:asc",
-                        "replay_count:clustering:4:desc"
-                );
+                assertKeys(cassandraTestRows, keyspace, "delivery_attempt", "tenant_id:partition_key:0:none", "event_id:partition_key:1:none", "endpoint_id:partition_key:2:none", "replay_count:clustering:0:asc", "attempt_number:clustering:1:asc");
+                assertKeys(cassandraTestRows, keyspace, "dead_letter_occurrence", "bucket:partition_key:0:none", "row_kind:clustering:0:asc", "row_id:clustering:1:asc", "key_tenant_id:clustering:2:asc", "key_endpoint_id:clustering:3:asc", "replay_count:clustering:4:desc");
                 assertKeys(cassandraTestRows, keyspace, "endpoint_health", "tenant_id:partition_key:0:none", "endpoint_id:partition_key:1:none");
-                Assertions.assertThat(cassandraTestRows.query("SELECT column_name FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace))
-                        .extracting(row -> row.getString("column_name"))
-                        .containsExactlyInAnyOrder("tenant_id", "endpoint_id", "revision", "state", "transitioned_at", "newest_attempted_at", "consecutive_failures", "consecutive_successes", "signals");
-                Assertions.assertThat(cassandraTestRows.query("SELECT index_name, options FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace))
-                        .extracting(row -> row.getString("index_name"), row -> row.getMap("options", String.class, String.class))
-                        .containsExactlyInAnyOrder(
-                                Assertions.tuple("endpoint_health_tenant_id_idx", Map.of("class_name", "StorageAttachedIndex", "target", "tenant_id")),
-                                Assertions.tuple("endpoint_health_state_idx", Map.of("class_name", "StorageAttachedIndex", "target", "state"))
-                        );
+                Assertions.assertThat(cassandraTestRows.query("SELECT column_name FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace)).extracting(row -> row.getString("column_name")).containsExactlyInAnyOrder("tenant_id", "endpoint_id", "revision", "state", "transitioned_at", "newest_attempted_at", "consecutive_failures", "consecutive_successes", "signals");
+                Assertions.assertThat(cassandraTestRows.query("SELECT index_name, options FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = 'endpoint_health'", keyspace)).extracting(row -> row.getString("index_name"), row -> row.getMap("options", String.class, String.class)).containsExactlyInAnyOrder(Assertions.tuple("endpoint_health_tenant_id_idx", Map.of("class_name", "StorageAttachedIndex", "target", "tenant_id")), Assertions.tuple("endpoint_health_state_idx", Map.of("class_name", "StorageAttachedIndex", "target", "state")));
                 assertKeys(cassandraTestRows, keyspace, "endpoint_circuit_breaker", "tenant_id:partition_key:0:none", "endpoint_id:partition_key:1:none");
-                Assertions.assertThat(cassandraTestRows.query("SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_circuit_breaker'", keyspace))
-                        .extracting(row -> row.getString("column_name"), row -> row.getString("type"))
-                        .containsExactlyInAnyOrder(
-                                Assertions.tuple("tenant_id", "uuid"),
-                                Assertions.tuple("endpoint_id", "uuid"),
-                                Assertions.tuple("revision", "bigint"),
-                                Assertions.tuple("state", "text"),
-                                Assertions.tuple("opened_at", "timestamp"),
-                                Assertions.tuple("open_until", "timestamp"),
-                                Assertions.tuple("closed_at", "timestamp"),
-                                Assertions.tuple("probe_claims", "frozen<list<frozen<endpoint_probe_claim>>>")
-                        );
-                Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace))
-                        .extracting(row -> row.getString("type_name"), row -> row.getList("field_names", String.class))
-                        .containsExactlyInAnyOrder(
-                                Assertions.tuple("endpoint_health_signal", List.of("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type")),
-                                Assertions.tuple("endpoint_probe_claim", List.of("event_id", "replay_count", "attempt_number", "claim_token", "expires_at"))
-                        );
-                cassandraTestRows.query(
-                        "INSERT INTO " + cassandraTestRows.table("delivery_attempt")
-                                + " (event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered, generation_start_attempt_count)"
-                                + " VALUES (?, 3, ?, ?, ?, 'audit.test', 'RETRYABLE_FAILURE', 12, ?, {'type': 'TIMEOUT', 'message': 'Webhook request timed out.'}, 1, 2, false, 1)",
-                        eventId,
-                        attemptId,
-                        TENANT_ID,
-                        ENDPOINT_ID,
-                        STORED_TIME
-                );
+                Assertions.assertThat(cassandraTestRows.query("SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'endpoint_circuit_breaker'", keyspace)).extracting(row -> row.getString("column_name"), row -> row.getString("type")).containsExactlyInAnyOrder(Assertions.tuple("tenant_id", "uuid"), Assertions.tuple("endpoint_id", "uuid"), Assertions.tuple("revision", "bigint"), Assertions.tuple("state", "text"), Assertions.tuple("opened_at", "timestamp"), Assertions.tuple("open_until", "timestamp"), Assertions.tuple("closed_at", "timestamp"), Assertions.tuple("probe_claims", "frozen<list<frozen<endpoint_probe_claim>>>"));
+                Assertions.assertThat(cassandraTestRows.query("SELECT type_name, field_names FROM system_schema.types WHERE keyspace_name = ?", keyspace)).extracting(row -> row.getString("type_name"), row -> row.getList("field_names", String.class)).containsExactlyInAnyOrder(Assertions.tuple("endpoint_health_signal", List.of("event_id", "replay_count", "attempt_number", "attempted_at", "outcome", "http_status", "failure_type")), Assertions.tuple("endpoint_probe_claim", List.of("event_id", "replay_count", "attempt_number", "claim_token", "expires_at")));
+                cassandraTestRows.query("INSERT INTO " + cassandraTestRows.table("delivery_attempt") + " (event_id, attempt_number, attempt_id, tenant_id, endpoint_id, event_type, outcome, latency_ms, attempted_at, details, retry_count, replay_count, dead_lettered, generation_start_attempt_count)" + " VALUES (?, 3, ?, ?, ?, 'audit.test', 'RETRYABLE_FAILURE', 12, ?, {'type': 'TIMEOUT', 'message': 'Webhook request timed out.'}, 1, 2, false, 1)", eventId, attemptId, TENANT_ID, ENDPOINT_ID, STORED_TIME);
                 int bucket = DeadLetterOccurrenceIds.bucketForEvent(eventId);
-                cassandraTestRows.query(
-                        "INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence")
-                                + " (bucket, row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at,"
-                                + " expires_epoch_second, expires_nano, delivery_attempt_count, replay_datum_size, replay_counters_valid)"
-                                + " VALUES (?, 0, ?, ?, ?, 2, ?, 17, 0x7f01, ?, 1767269400, 1, 4, 180, false) USING TTL 60",
-                        bucket,
-                        eventId,
-                        TENANT_ID,
-                        ENDPOINT_ID,
-                        occurrenceId,
-                        STORED_TIME
-                );
+                cassandraTestRows.query("INSERT INTO " + cassandraTestRows.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at," + " expires_epoch_second, expires_nano, delivery_attempt_count, replay_datum_size, replay_counters_valid)" + " VALUES (?, 0, ?, ?, ?, 2, ?, 17, 0x7f01, ?, 1767269400, 1, 4, 180, false) USING TTL 60", bucket, eventId, TENANT_ID, ENDPOINT_ID, occurrenceId, STORED_TIME);
                 cassandraTestRows.insertLocator(occurrenceId, eventId, 2, 60);
 
                 Assertions.assertThat(cassandraTemplate.selectOneById(new DeliveryAttemptKey(TENANT_ID, eventId, ENDPOINT_ID, 2, 3), DeliveryAttempt.class)).isEqualTo(audit(attemptId, eventId, TENANT_ID, STORED_TIME));
@@ -192,19 +120,7 @@ class CassandraRepositoryIntegrationTests {
             UUID attemptId = UUID.randomUUID();
             DeliveryAttempt first = audit(attemptId, eventId, TENANT_ID, CANDIDATE_TIME);
             DeliveryAttempt expected = audit(attemptId, eventId, TENANT_ID, STORED_TIME);
-            DeliveryAttempt duplicate = new DeliveryAttempt(
-                    new DeliveryAttemptKey(TENANT_ID, eventId, ENDPOINT_ID, 2, 3),
-                    UUID.randomUUID(),
-                    "other.test",
-                    DeliveryOutcome.RETRYABLE_FAILURE,
-                    503,
-                    55L,
-                    STORED_TIME.plusSeconds(1),
-                    Map.of("type", "HTTP_FAILURE"),
-                    2,
-                    3,
-                    true
-            );
+            DeliveryAttempt duplicate = new DeliveryAttempt(new DeliveryAttemptKey(TENANT_ID, eventId, ENDPOINT_ID, 2, 3), UUID.randomUUID(), "other.test", DeliveryOutcome.RETRYABLE_FAILURE, 503, 55L, STORED_TIME.plusSeconds(1), Map.of("type", "HTTP_FAILURE"), 2, 3, true);
 
             Assertions.assertThat(deliveryAttemptRepository.insertIfAbsent(first)).isEqualTo(expected);
             Map<String, WrittenCell> originalCells = auditCells(cassandraTestRows, eventId);
@@ -256,53 +172,35 @@ class CassandraRepositoryIntegrationTests {
         AtomicBoolean injectFault = new AtomicBoolean();
         AtomicInteger confirmationReads = new AtomicInteger();
         AtomicReference<String> attemptTable = new AtomicReference<>();
-        try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        CLOCK,
-                        bean -> {
-                            if (!(bean instanceof CqlSession cqlSession)) {
-                                return bean;
-                            }
-                            CqlSession observedSession = Mockito.spy(cqlSession);
-                            Mockito.doAnswer(invocation -> {
-                                        Statement<?> statement = invocation.getArgument(0);
-                                        if (!injectFault.get()) {
-                                            return invocation.callRealMethod();
-                                        }
-                                        if (CassandraTestRows.isSelect(statement)) {
-                                            confirmationReads.incrementAndGet();
-                                        }
-                                        if (!isConditionalWrite(statement)) {
-                                            return invocation.callRealMethod();
-                                        }
-                                        return switch (confirmationFault) {
-                                            case THROWN -> {
-                                                DriverTimeoutException exception = new DriverTimeoutException("private driver diagnostic");
-                                                exception.addSuppressed(new IllegalStateException("private bound value"));
-                                                throw exception;
-                                            }
-                                            case NO_APPLIED_EVIDENCE -> cqlSession.execute("SELECT key FROM system.local");
-                                            case WRONG_APPLIED_TYPE, NO_RESULT_ROW, NULL_APPLIED -> corruptAppliedEvidence((ResultSet) invocation.callRealMethod(), confirmationFault);
-                                            case MISSING_ROW, WRONG_ID -> cqlSession.execute(
-                                                    SimpleStatement
-                                                            .newInstance(
-                                                                    "INSERT INTO " + attemptTable.get() + " (tenant_id, event_id, endpoint_id, replay_count, attempt_number) VALUES (?, ?, ?, 2, 3) IF NOT EXISTS",
-                                                                    TENANT_ID,
-                                                                    UUID.randomUUID(),
-                                                                    ENDPOINT_ID
-                                                            )
-                                                            .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
-                                                            .setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL)
-                                            );
-                                        };
-                                    })
-                                    .when(observedSession)
-                                    .execute(Mockito.<Request>argThat(Statement.class::isInstance), Mockito.any());
-                            return observedSession;
-                        }
-                )
-        ) {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", CLOCK, bean -> {
+            if (!(bean instanceof CqlSession cqlSession)) {
+                return bean;
+            }
+            CqlSession observedSession = Mockito.spy(cqlSession);
+            Mockito.doAnswer(invocation -> {
+                Statement<?> statement = invocation.getArgument(0);
+                if (!injectFault.get()) {
+                    return invocation.callRealMethod();
+                }
+                if (CassandraTestRows.isSelect(statement)) {
+                    confirmationReads.incrementAndGet();
+                }
+                if (!isConditionalWrite(statement)) {
+                    return invocation.callRealMethod();
+                }
+                return switch (confirmationFault) {
+                    case THROWN -> {
+                        DriverTimeoutException exception = new DriverTimeoutException("private driver diagnostic");
+                        exception.addSuppressed(new IllegalStateException("private bound value"));
+                        throw exception;
+                    }
+                    case NO_APPLIED_EVIDENCE -> cqlSession.execute("SELECT key FROM system.local");
+                    case WRONG_APPLIED_TYPE, NO_RESULT_ROW, NULL_APPLIED -> corruptAppliedEvidence((ResultSet) invocation.callRealMethod(), confirmationFault);
+                    case MISSING_ROW, WRONG_ID -> cqlSession.execute(SimpleStatement.newInstance("INSERT INTO " + attemptTable.get() + " (tenant_id, event_id, endpoint_id, replay_count, attempt_number) VALUES (?, ?, ?, 2, 3) IF NOT EXISTS", TENANT_ID, UUID.randomUUID(), ENDPOINT_ID).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM).setSerialConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL));
+                };
+            }).when(observedSession).execute(Mockito.<Request>argThat(Statement.class::isInstance), Mockito.any());
+            return observedSession;
+        })) {
             UUID eventId = UUID.randomUUID();
             DeliveryAttemptRepository deliveryAttemptRepository = applicationContext.getBean(DeliveryAttemptRepository.class);
             DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
@@ -333,11 +231,7 @@ class CassandraRepositoryIntegrationTests {
             DeadLetterOccurrence first = occurrence(eventId, STORED_TIME, DEADLINE, false);
             deadLetterOccurrenceRepository.insertIfAbsent(first);
             cassandraTestRows.query("DELETE attempt_id FROM " + cassandraTestRows.table("delivery_attempt") + " WHERE event_id = ? AND replay_count = 2 AND attempt_number = 3" + CassandraTestRows.FIXTURE_ATTEMPT_KEYS, eventId);
-            cassandraTestRows.query(
-                    "DELETE occurrence_id FROM " + cassandraTestRows.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 2" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
-                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                    eventId
-            );
+            cassandraTestRows.query("DELETE occurrence_id FROM " + cassandraTestRows.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 2" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS, DeadLetterOccurrenceIds.bucketForEvent(eventId), eventId);
             CqlSession cqlSession = applicationContext.getBean(CqlSession.class);
             long readsBefore = CassandraTestRows.observedStatements(cqlSession).stream().filter(CassandraTestRows::isSelect).count();
 
@@ -366,9 +260,7 @@ class CassandraRepositoryIntegrationTests {
             DeliveryAttempt duplicate = audit(UUID.randomUUID(), eventId, TENANT_ID, STORED_TIME);
 
             assertPersistenceFailure(() -> repository.insertIfAbsent(duplicate), "Delivery attempt");
-            Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "attempt_id, event_type"))
-                    .singleElement()
-                    .satisfies(columns -> Assertions.assertThat(columns).containsEntry("attempt_id", attemptId).containsEntry("event_type", null));
+            Assertions.assertThat(cassandraTestRows.attempts(eventId.toString(), "attempt_id, event_type")).singleElement().satisfies(columns -> Assertions.assertThat(columns).containsEntry("attempt_id", attemptId).containsEntry("event_type", null));
         }
     }
 
@@ -412,23 +304,17 @@ class CassandraRepositoryIntegrationTests {
     @ValueSource(booleans = {false, true})
     void aMissingOrWrongBucketDoesNotConfirmADuplicateOrProveACollision(boolean missingBucket) {
         AtomicBoolean corruptBucket = new AtomicBoolean();
-        try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        CLOCK,
-                        bean -> {
-                            if (!(bean instanceof CqlSession cqlSession)) {
-                                return bean;
-                            }
-                            CqlSession observedSession = Mockito.spy(cqlSession);
-                            Mockito.doAnswer(invocation -> {
-                                ResultSet resultSet = (ResultSet) invocation.callRealMethod();
-                                return corruptBucket.get() ? withInvalidBucket(resultSet, missingBucket) : resultSet;
-                            }).when(observedSession).execute(Mockito.<Request>argThat(BatchStatement.class::isInstance), Mockito.any());
-                            return observedSession;
-                        }
-                )
-        ) {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", CLOCK, bean -> {
+            if (!(bean instanceof CqlSession cqlSession)) {
+                return bean;
+            }
+            CqlSession observedSession = Mockito.spy(cqlSession);
+            Mockito.doAnswer(invocation -> {
+                ResultSet resultSet = (ResultSet) invocation.callRealMethod();
+                return corruptBucket.get() ? withInvalidBucket(resultSet, missingBucket) : resultSet;
+            }).when(observedSession).execute(Mockito.<Request>argThat(BatchStatement.class::isInstance), Mockito.any());
+            return observedSession;
+        })) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             CqlSession cqlSession = applicationContext.getBean(CqlSession.class);
@@ -483,11 +369,7 @@ class CassandraRepositoryIntegrationTests {
     }
 
     private static void assertPersistenceFailure(Runnable write, String subject) {
-        Assertions.assertThatThrownBy(write::run)
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage(subject + " persistence not confirmed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(write::run).isExactlyInstanceOf(IllegalStateException.class).hasMessage(subject + " persistence not confirmed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static List<String> tablesIn(CqlSession cqlSession, String keyspace) {
@@ -495,12 +377,7 @@ class CassandraRepositoryIntegrationTests {
     }
 
     private static void assertKeys(CassandraTestRows cassandraTestRows, String keyspace, String table, String... expectedKeys) {
-        List<String> keys = cassandraTestRows
-                .query("SELECT column_name, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?", keyspace, table)
-                .stream()
-                .filter(row -> !Objects.equals(row.getString("kind"), "regular"))
-                .map(row -> "%s:%s:%d:%s".formatted(row.getString("column_name"), row.getString("kind"), row.getInt("position"), row.getString("clustering_order")))
-                .toList();
+        List<String> keys = cassandraTestRows.query("SELECT column_name, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?", keyspace, table).stream().filter(row -> !Objects.equals(row.getString("kind"), "regular")).map(row -> "%s:%s:%d:%s".formatted(row.getString("column_name"), row.getString("kind"), row.getInt("position"), row.getString("clustering_order"))).toList();
         Assertions.assertThat(keys).containsExactlyInAnyOrder(expectedKeys);
     }
 
@@ -551,35 +428,15 @@ class CassandraRepositoryIntegrationTests {
     }
 
     private static Map<String, WrittenCell> auditCells(CassandraTestRows cassandraTestRows, UUID eventId) {
-        return writtenCells(
-                cassandraTestRows,
-                "delivery_attempt",
-                List.of("attempt_id", "event_type", "outcome", "http_status", "latency_ms", "attempted_at", "details", "retry_count", "generation_start_attempt_count", "dead_lettered"),
-                "event_id = ? AND replay_count = 2 AND attempt_number = 3" + CassandraTestRows.FIXTURE_ATTEMPT_KEYS,
-                eventId
-        );
+        return writtenCells(cassandraTestRows, "delivery_attempt", List.of("attempt_id", "event_type", "outcome", "http_status", "latency_ms", "attempted_at", "details", "retry_count", "generation_start_attempt_count", "dead_lettered"), "event_id = ? AND replay_count = 2 AND attempt_number = 3" + CassandraTestRows.FIXTURE_ATTEMPT_KEYS, eventId);
     }
 
     private static Map<String, WrittenCell> canonicalCells(CassandraTestRows cassandraTestRows, UUID eventId) {
-        return writtenCells(
-                cassandraTestRows,
-                "dead_letter_occurrence",
-                CANONICAL_COLUMNS,
-                "bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 2" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
-                DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                eventId
-        );
+        return writtenCells(cassandraTestRows, "dead_letter_occurrence", CANONICAL_COLUMNS, "bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 2" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS, DeadLetterOccurrenceIds.bucketForEvent(eventId), eventId);
     }
 
     private static Map<String, WrittenCell> locatorCells(CassandraTestRows cassandraTestRows, UUID occurrenceId) {
-        return writtenCells(
-                cassandraTestRows,
-                "dead_letter_occurrence",
-                LOCATOR_COLUMNS,
-                "bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                occurrenceId
-        );
+        return writtenCells(cassandraTestRows, "dead_letter_occurrence", LOCATOR_COLUMNS, "bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS, DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId);
     }
 
     private static Map<String, WrittenCell> writtenCells(CassandraTestRows cassandraTestRows, String table, List<String> columns, String keyPredicate, Object... keyValues) {
@@ -615,19 +472,7 @@ class CassandraRepositoryIntegrationTests {
     }
 
     private static DeliveryAttempt audit(UUID attemptId, UUID eventId, UUID tenantId, Instant attemptedAt) {
-        return new DeliveryAttempt(
-                new DeliveryAttemptKey(tenantId, eventId, ENDPOINT_ID, 2, 3),
-                attemptId,
-                "audit.test",
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                null,
-                12L,
-                attemptedAt,
-                Map.of("type", "TIMEOUT", "message", "Webhook request timed out."),
-                1,
-                1,
-                false
-        );
+        return new DeliveryAttempt(new DeliveryAttemptKey(tenantId, eventId, ENDPOINT_ID, 2, 3), attemptId, "audit.test", DeliveryOutcome.RETRYABLE_FAILURE, null, 12L, attemptedAt, Map.of("type", "TIMEOUT", "message", "Webhook request timed out."), 1, 1, false);
     }
 
     private static DeadLetterOccurrence occurrence(UUID eventId, Instant deadLetteredAt, Instant expiresAt, boolean replayCountersValid) {

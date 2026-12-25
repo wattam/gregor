@@ -117,12 +117,7 @@ class EndpointHealthIntegrationTests {
             DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
             EndpointHealthRepository endpointHealthRepository = applicationContext.getBean(EndpointHealthRepository.class);
             EndpointHealthKey endpointHealthKey = newKey();
-            List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                    signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT, DeliveryOutcome.SUCCEEDED),
-                    signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(1), DeliveryOutcome.RETRYABLE_FAILURE),
-                    signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(2), DeliveryOutcome.RETRYABLE_FAILURE),
-                    signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(3), DeliveryOutcome.RETRYABLE_FAILURE)
-            );
+            List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT, DeliveryOutcome.SUCCEEDED), signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(1), DeliveryOutcome.RETRYABLE_FAILURE), signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(2), DeliveryOutcome.RETRYABLE_FAILURE), signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(3), DeliveryOutcome.RETRYABLE_FAILURE));
 
             // The first round races to insert the record. The second round races to replace it.
             for (int first = 0; first < endpointHealthSignals.size(); first += 2) {
@@ -206,11 +201,7 @@ class EndpointHealthIntegrationTests {
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             EndpointHealthKey endpointHealthKey = newKey();
             UUID eventId = UUID.randomUUID();
-            DeliveryAttempt firstDeliveryAttempt = DeliveryAttempt
-                    .newBuilder(attempt(endpointHealthKey, signal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE)))
-                    .setHttpStatus(503)
-                    .setDetails(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null))
-                    .build();
+            DeliveryAttempt firstDeliveryAttempt = DeliveryAttempt.newBuilder(attempt(endpointHealthKey, signal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE))).setHttpStatus(503).setDetails(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)).build();
             DeliveryAttempt conflictingDeliveryAttempt = DeliveryAttempt.newBuilder(attempt(endpointHealthKey, signal(eventId, 0, 1, ATTEMPTED_AT.plusSeconds(60), DeliveryOutcome.SUCCEEDED))).setHttpStatus(204).build();
             UUID droppedEventId = UUID.randomUUID();
             DeliveryAttempt droppedDeliveryAttempt = attempt(endpointHealthKey, signal(droppedEventId, 0, 1, ATTEMPTED_AT.minus(Duration.ofHours(24)).minusMillis(1), DeliveryOutcome.SUCCEEDED));
@@ -218,15 +209,7 @@ class EndpointHealthIntegrationTests {
             deliveryAttemptPersistenceService.persist(firstDeliveryAttempt);
             Map<String, Object> healthRow = cassandraTestRows.healthRow(endpointHealthKey);
             List<Map<String, Object>> auditRows = cassandraTestRows.attempts(deliveryKey(endpointHealthKey, eventId), "*");
-            Assertions.assertThat(applicationContext.getBean(EndpointHealthRepository.class).findByKey(endpointHealthKey)).contains(EndpointHealthFixtures.health(
-                    endpointHealthKey,
-                    1L,
-                    EndpointHealthState.DEGRADED,
-                    ATTEMPTED_AT,
-                    1,
-                    0,
-                    List.of(new EndpointHealthSignal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE, 503, "HTTP_FAILURE"))
-            ));
+            Assertions.assertThat(applicationContext.getBean(EndpointHealthRepository.class).findByKey(endpointHealthKey)).contains(EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 1, 0, List.of(new EndpointHealthSignal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE, 503, "HTTP_FAILURE"))));
 
             for (DeliveryAttempt deliveryAttempt : List.of(firstDeliveryAttempt, conflictingDeliveryAttempt, droppedDeliveryAttempt)) {
                 deliveryAttemptPersistenceService.persist(deliveryAttempt);
@@ -249,8 +232,7 @@ class EndpointHealthIntegrationTests {
             EndpointHealthSignal conflictingEndpointHealthSignal = signal(storedEndpointHealthSignal.eventId(), 0, 1, ATTEMPTED_AT.plusSeconds(60), DeliveryOutcome.SUCCEEDED);
             applicationContext.getBean(DeliveryAttemptPersistenceService.class).persist(attempt(endpointHealthKey, conflictingEndpointHealthSignal));
 
-            Assertions.assertThat(applicationContext.getBean(EndpointHealthRepository.class).findByKey(endpointHealthKey))
-                    .contains(EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 1, 0, List.of(storedEndpointHealthSignal)));
+            Assertions.assertThat(applicationContext.getBean(EndpointHealthRepository.class).findByKey(endpointHealthKey)).contains(EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 1, 0, List.of(storedEndpointHealthSignal)));
         }
     }
 
@@ -263,12 +245,8 @@ class EndpointHealthIntegrationTests {
             EndpointHealthKey endpointHealthKey = newKey();
             EndpointHealthKey otherTenantKey = new EndpointHealthKey(UUID.randomUUID(), endpointHealthKey.endpointId());
             EndpointHealthKey otherEndpointKey = new EndpointHealthKey(endpointHealthKey.tenantId(), UUID.randomUUID());
-            List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                    signal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE),
-                    signal(eventId, 0, 2, ATTEMPTED_AT.plusSeconds(60), DeliveryOutcome.PERMANENT_FAILURE),
-                    // A replay generation can reuse an attempt number.
-                    signal(eventId, 1, 2, ATTEMPTED_AT.plusSeconds(120), DeliveryOutcome.RETRYABLE_FAILURE)
-            );
+            // A replay generation can reuse an attempt number.
+            List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE), signal(eventId, 0, 2, ATTEMPTED_AT.plusSeconds(60), DeliveryOutcome.PERMANENT_FAILURE), signal(eventId, 1, 2, ATTEMPTED_AT.plusSeconds(120), DeliveryOutcome.RETRYABLE_FAILURE));
             EndpointHealthSignal successfulEndpointHealthSignal = signal(eventId, 0, 1, ATTEMPTED_AT, DeliveryOutcome.SUCCEEDED);
 
             endpointHealthSignals.forEach(endpointHealthSignal -> deliveryAttemptPersistenceService.persist(attempt(endpointHealthKey, endpointHealthSignal)));
@@ -287,11 +265,7 @@ class EndpointHealthIntegrationTests {
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
             EndpointHealthKey endpointHealthKey = newKey();
             UUID eventId = UUID.randomUUID();
-            List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                    signal(eventId, Integer.MIN_VALUE, Integer.MIN_VALUE, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE),
-                    signal(eventId, -1, -1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE),
-                    signal(eventId, Integer.MAX_VALUE, Integer.MAX_VALUE, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE)
-            );
+            List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(eventId, Integer.MIN_VALUE, Integer.MIN_VALUE, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE), signal(eventId, -1, -1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE), signal(eventId, Integer.MAX_VALUE, Integer.MAX_VALUE, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE));
             DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
 
             endpointHealthSignals.reversed().forEach(endpointHealthSignal -> deliveryAttemptPersistenceService.persist(attempt(endpointHealthKey, endpointHealthSignal)));
@@ -334,12 +308,7 @@ class EndpointHealthIntegrationTests {
             DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             String storedSignal = StringUtils.substringBetween(signalsLiteral(Map.of()), "[", "]");
-            List<String> mutations = List.of(
-                    "consecutive_failures = -1",
-                    "state = 'UNHEALTHY'",
-                    "transitioned_at = '2026-01-01T12:00:00.124Z'",
-                    "signals = [" + storedSignal + ", " + storedSignal + "]"
-            );
+            List<String> mutations = List.of("consecutive_failures = -1", "state = 'UNHEALTHY'", "transitioned_at = '2026-01-01T12:00:00.124Z'", "signals = [" + storedSignal + ", " + storedSignal + "]");
 
             for (String mutation : mutations) {
                 EndpointHealthKey endpointHealthKey = newKey();
@@ -358,20 +327,7 @@ class EndpointHealthIntegrationTests {
     }
 
     private static List<String> unreadableMutations() {
-        List<String> mutations = new ArrayList<>(List.of(
-                "revision = null",
-                "revision = 0",
-                "revision = -1",
-                "state = null",
-                "state = 'UNKNOWN'",
-                "transitioned_at = null",
-                "newest_attempted_at = null",
-                "consecutive_failures = null",
-                "consecutive_successes = null",
-                "signals = null",
-                "signals = []",
-                "signals = " + signalsLiteral(Map.of("outcome", "'UNKNOWN'"))
-        ));
+        List<String> mutations = new ArrayList<>(List.of("revision = null", "revision = 0", "revision = -1", "state = null", "state = 'UNKNOWN'", "transitioned_at = null", "newest_attempted_at = null", "consecutive_failures = null", "consecutive_successes = null", "signals = null", "signals = []", "signals = " + signalsLiteral(Map.of("outcome", "'UNKNOWN'"))));
         for (String fieldName : List.of("event_id", "replay_count", "attempt_number", "attempted_at", "outcome")) {
             mutations.add("signals = " + signalsLiteral(Map.of(fieldName, "")));
         }
@@ -391,12 +347,7 @@ class EndpointHealthIntegrationTests {
     }
 
     private static void assertNotConfirmed(String description, Runnable call) {
-        Assertions.assertThatThrownBy(call::run)
-                .as(description)
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Endpoint health persistence not confirmed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(call::run).as(description).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint health persistence not confirmed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static EndpointHealthKey newKey() {
@@ -416,13 +367,6 @@ class EndpointHealthIntegrationTests {
     }
 
     private static DeliveryAttempt attempt(EndpointHealthKey endpointHealthKey, EndpointHealthSignal endpointHealthSignal) {
-        return DeliveryAttempt
-                .newBuilder(DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), endpointHealthSignal.eventId().toString(), endpointHealthSignal.attemptNumber(), null))
-                .setTenantId(endpointHealthKey.tenantId().toString())
-                .setEndpointId(endpointHealthKey.endpointId().toString())
-                .setReplayCount(endpointHealthSignal.replayCount())
-                .setAttemptedAt(endpointHealthSignal.attemptedAt())
-                .setOutcome(gregor.avro.DeliveryOutcome.valueOf(endpointHealthSignal.outcome().name()))
-                .build();
+        return DeliveryAttempt.newBuilder(DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), endpointHealthSignal.eventId().toString(), endpointHealthSignal.attemptNumber(), null)).setTenantId(endpointHealthKey.tenantId().toString()).setEndpointId(endpointHealthKey.endpointId().toString()).setReplayCount(endpointHealthSignal.replayCount()).setAttemptedAt(endpointHealthSignal.attemptedAt()).setOutcome(gregor.avro.DeliveryOutcome.valueOf(endpointHealthSignal.outcome().name())).build();
     }
 }

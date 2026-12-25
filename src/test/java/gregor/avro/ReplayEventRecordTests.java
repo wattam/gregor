@@ -15,41 +15,13 @@ class ReplayEventRecordTests {
     private static final Instant MAXIMUM_TIMESTAMP = Instant.ofEpochMilli(Long.MAX_VALUE);
 
     @ParameterizedTest
-    @CsvSource({
-            "4, 0, 8, 1, 3",
-            "59, 62, 63, 63, 4096",
-            "60, 63, 64, 64, 4096",
-            "60, 63, 64, 64, 0",
-            "8188, 8191, 8192, 8192, 8192",
-            "2147483643, 2147483646, 2147483647, 2147483647, 3",
-            "2147483646, 2147483646, 2147483647, 2147483647, 4096"
-    })
+    @CsvSource({"4, 0, 8, 1, 3", "59, 62, 63, 63, 4096", "60, 63, 64, 64, 4096", "60, 63, 64, 64, 0", "8188, 8191, 8192, 8192, 8192", "2147483643, 2147483646, 2147483647, 2147483647, 3", "2147483646, 2147483646, 2147483647, 2147483647, 4096"})
     void boundsFlushedReplayRetryTerminalAndAuditDatums(int attempts, int generation, int lastAttempt, int nextGeneration, int payloadSize) throws IOException {
-        WebhookEvent sourceWebhookEvent = WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, generation, null))
-                .setDeliveryAttemptCount(attempts)
-                .setPayload(ByteBuffer.allocate(payloadSize))
-                .build();
+        WebhookEvent sourceWebhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, generation, null)).setDeliveryAttemptCount(attempts).setPayload(ByteBuffer.allocate(payloadSize)).build();
         WebhookEvent replayWebhookEvent = WebhookEvent.newBuilder(sourceWebhookEvent).setReplayCommandId(COMMAND_ID).setReplayCount(nextGeneration).setGenerationStartAttemptCount(attempts).setRetryCount(0).build();
         WebhookEvent retryWebhookEvent = WebhookEvent.newBuilder(replayWebhookEvent).setNextEligibleAt(MAXIMUM_TIMESTAMP).setDeliveryAttemptCount(attempts + 1).setRetryCount(1).build();
         WebhookEvent terminalWebhookEvent = WebhookEvent.newBuilder(retryWebhookEvent).setDeliveryAttemptCount(lastAttempt).setRetryCount(3).build();
-        DeliveryAttempt deliveryAttempt = new DeliveryAttempt(
-                "22222222-2222-4222-8222-222222222222",
-                WebhookEnvelopeFixtures.EVENT_ID,
-                WebhookEnvelopeFixtures.TENANT_ID,
-                WebhookEnvelopeFixtures.ENDPOINT_ID,
-                WebhookEnvelopeFixtures.EVENT_TYPE,
-                lastAttempt,
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                Integer.MAX_VALUE,
-                Long.MAX_VALUE,
-                MAXIMUM_TIMESTAMP,
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128)),
-                3,
-                nextGeneration,
-                true,
-                attempts
-        );
+        DeliveryAttempt deliveryAttempt = new DeliveryAttempt("22222222-2222-4222-8222-222222222222", WebhookEnvelopeFixtures.EVENT_ID, WebhookEnvelopeFixtures.TENANT_ID, WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_TYPE, lastAttempt, DeliveryOutcome.RETRYABLE_FAILURE, Integer.MAX_VALUE, Long.MAX_VALUE, MAXIMUM_TIMESTAMP, new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128)), 3, nextGeneration, true, attempts);
         int replaySize = WebhookEnvelopeFixtures.writeDatum(replayWebhookEvent).length;
         int retrySize = WebhookEnvelopeFixtures.writeDatum(retryWebhookEvent).length;
         int terminalSize = WebhookEnvelopeFixtures.writeDatum(terminalWebhookEvent).length;

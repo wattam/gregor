@@ -65,12 +65,7 @@ class ReplayRequestBodyTests {
     }
 
     private HttpResponse<String> post(String contentType, HttpRequest.BodyPublisher bodyPublisher) throws Exception {
-        HttpRequest httpRequest = HttpRequest
-                .newBuilder(URI.create("http://localhost:" + this.port + "/api/dead-letter-occurrences/" + OCCURRENCE_ID + "/replay"))
-                .header("Content-Type", contentType)
-                .timeout(Duration.ofSeconds(10))
-                .POST(bodyPublisher)
-                .build();
+        HttpRequest httpRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + this.port + "/api/dead-letter-occurrences/" + OCCURRENCE_ID + "/replay")).header("Content-Type", contentType).timeout(Duration.ofSeconds(10)).POST(bodyPublisher).build();
         try (HttpClient httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
             return httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
         }

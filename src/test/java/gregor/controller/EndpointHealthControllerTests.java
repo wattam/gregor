@@ -73,9 +73,7 @@ class EndpointHealthControllerTests {
 
         MockHttpServletResponse response = this.getRecord();
 
-        this.assertJson(
-                response,
-                """
+        this.assertJson(response, """
                 {
                     "tenantId": "00000000-0000-0000-0000-000000000001",
                     "endpointId": "00000000-0000-0000-0000-000000000002",
@@ -94,8 +92,7 @@ class EndpointHealthControllerTests {
                         "failureType": "HTTP_FAILURE"
                     }]
                 }
-                """
-        );
+                """);
     }
 
     @Test
@@ -104,9 +101,7 @@ class EndpointHealthControllerTests {
 
         MockHttpServletResponse response = this.getRecord();
 
-        this.assertJson(
-                response,
-                """
+        this.assertJson(response, """
                 {
                     "tenantId": "00000000-0000-0000-0000-000000000001",
                     "endpointId": "00000000-0000-0000-0000-000000000002",
@@ -117,8 +112,7 @@ class EndpointHealthControllerTests {
                     "consecutiveSuccesses": 1,
                     "recentFailures": []
                 }
-                """
-        );
+                """);
     }
 
     @ParameterizedTest
@@ -141,8 +135,7 @@ class EndpointHealthControllerTests {
 
         JsonNode responseJsonNode = this.objectMapper.readTree(this.getRecord().getContentAsString());
 
-        Assertions.assertThat(responseJsonNode.get("recentFailures").valueStream().map(failureJsonNode -> UUID.fromString(failureJsonNode.get("eventId").asString())))
-                .containsExactlyElementsOf(IntStream.rangeClosed(3, 12).mapToObj(eventNumber -> new UUID(0L, eventNumber)).toList().reversed());
+        Assertions.assertThat(responseJsonNode.get("recentFailures").valueStream().map(failureJsonNode -> UUID.fromString(failureJsonNode.get("eventId").asString()))).containsExactlyElementsOf(IntStream.rangeClosed(3, 12).mapToObj(eventNumber -> new UUID(0L, eventNumber)).toList().reversed());
     }
 
     @Test
@@ -175,18 +168,11 @@ class EndpointHealthControllerTests {
     void returnsValidAndInvalidItemsWithACursorForTheLastReturnedItem() throws Exception {
         EndpointHealthKey thirdEndpointHealthKey = new EndpointHealthKey(ENDPOINT_HEALTH_KEY.tenantId(), UUID.fromString("00000000-0000-0000-0000-000000000004"));
         EndpointHealthQuery endpointHealthQuery = new EndpointHealthQuery(null, null, 3, null);
-        Mockito.when(this.endpointHealthRepository.findStored(endpointHealthQuery, 4)).thenReturn(List.of(
-                stored(5L, healthy(SECOND_ENDPOINT_HEALTH_KEY)),
-                stored(6L, inconsistent(thirdEndpointHealthKey)),
-                new StoredEndpointHealth(ENDPOINT_HEALTH_KEY, 7L, null),
-                stored(8L, healthy(new EndpointHealthKey(ENDPOINT_HEALTH_KEY.tenantId(), UUID.fromString("00000000-0000-0000-0000-000000000005"))))
-        ));
+        Mockito.when(this.endpointHealthRepository.findStored(endpointHealthQuery, 4)).thenReturn(List.of(stored(5L, healthy(SECOND_ENDPOINT_HEALTH_KEY)), stored(6L, inconsistent(thirdEndpointHealthKey)), new StoredEndpointHealth(ENDPOINT_HEALTH_KEY, 7L, null), stored(8L, healthy(new EndpointHealthKey(ENDPOINT_HEALTH_KEY.tenantId(), UUID.fromString("00000000-0000-0000-0000-000000000005"))))));
 
         MockHttpServletResponse response = this.perform(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "3"));
 
-        this.assertJson(
-                response,
-                """
+        this.assertJson(response, """
                 {
                     "items": [
                         {
@@ -203,16 +189,12 @@ class EndpointHealthControllerTests {
                     ],
                     "nextCursor": "%s"
                 }
-                """.formatted(CURSOR)
-        );
+                """.formatted(CURSOR));
     }
 
     @Test
     void omitsTheCursorWhenTheRemainingRecordsFillThePage() throws Exception {
-        Mockito.when(this.endpointHealthRepository.findStored(new EndpointHealthQuery(null, null, 2, null), 3)).thenReturn(List.of(
-                new StoredEndpointHealth(ENDPOINT_HEALTH_KEY, 7L, null),
-                new StoredEndpointHealth(SECOND_ENDPOINT_HEALTH_KEY, 8L, null)
-        ));
+        Mockito.when(this.endpointHealthRepository.findStored(new EndpointHealthQuery(null, null, 2, null), 3)).thenReturn(List.of(new StoredEndpointHealth(ENDPOINT_HEALTH_KEY, 7L, null), new StoredEndpointHealth(SECOND_ENDPOINT_HEALTH_KEY, 8L, null)));
 
         JsonNode responseJsonNode = this.objectMapper.readTree(this.perform(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "2")).getContentAsString());
 
@@ -238,25 +220,7 @@ class EndpointHealthControllerTests {
 
     private static Stream<Arguments> validListRequests() {
         UUID canonicalId = UUID.fromString(CANONICAL_ID);
-        return Stream.of(
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH), DEFAULT_QUERY, 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "1"), new EndpointHealthQuery(null, null, 1, null), 2),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "10"), new EndpointHealthQuery(null, null, 10, null), 11),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "99"), new EndpointHealthQuery(null, null, 99, null), 100),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "100"), new EndpointHealthQuery(null, null, 100, null), 101),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", CANONICAL_ID), new EndpointHealthQuery(canonicalId, null, 50, null), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"), new EndpointHealthQuery(canonicalId, null, 50, null), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "HEALTHY"), new EndpointHealthQuery(null, EndpointHealthState.HEALTHY, 50, null), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "DEGRADED"), new EndpointHealthQuery(null, EndpointHealthState.DEGRADED, 50, null), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "UNHEALTHY"), new EndpointHealthQuery(null, EndpointHealthState.UNHEALTHY, 50, null), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("cursor", CURSOR), new EndpointHealthQuery(null, null, 50, ENDPOINT_HEALTH_CURSOR), 51),
-                Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("unknown", "", "value").queryParam("State", "ignored"), DEFAULT_QUERY, 51),
-                Arguments.of(
-                        MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", CANONICAL_ID).queryParam("state", "DEGRADED").queryParam("limit", "20").queryParam("cursor", CURSOR),
-                        new EndpointHealthQuery(canonicalId, EndpointHealthState.DEGRADED, 20, ENDPOINT_HEALTH_CURSOR),
-                        21
-                )
-        );
+        return Stream.of(Arguments.of(MockMvcRequestBuilders.get(LIST_PATH), DEFAULT_QUERY, 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "1"), new EndpointHealthQuery(null, null, 1, null), 2), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "10"), new EndpointHealthQuery(null, null, 10, null), 11), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "99"), new EndpointHealthQuery(null, null, 99, null), 100), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("limit", "100"), new EndpointHealthQuery(null, null, 100, null), 101), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", CANONICAL_ID), new EndpointHealthQuery(canonicalId, null, 50, null), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"), new EndpointHealthQuery(canonicalId, null, 50, null), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "HEALTHY"), new EndpointHealthQuery(null, EndpointHealthState.HEALTHY, 50, null), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "DEGRADED"), new EndpointHealthQuery(null, EndpointHealthState.DEGRADED, 50, null), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("state", "UNHEALTHY"), new EndpointHealthQuery(null, EndpointHealthState.UNHEALTHY, 50, null), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("cursor", CURSOR), new EndpointHealthQuery(null, null, 50, ENDPOINT_HEALTH_CURSOR), 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("unknown", "", "value").queryParam("State", "ignored"), DEFAULT_QUERY, 51), Arguments.of(MockMvcRequestBuilders.get(LIST_PATH).queryParam("tenantId", CANONICAL_ID).queryParam("state", "DEGRADED").queryParam("limit", "20").queryParam("cursor", CURSOR), new EndpointHealthQuery(canonicalId, EndpointHealthState.DEGRADED, 20, ENDPOINT_HEALTH_CURSOR), 21));
     }
 
     @Test

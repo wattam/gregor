@@ -115,18 +115,14 @@ class ConfluentWriterSchemaResolverTests {
 
     @Test
     void resolvesPinnedWriterNamespaceNameBeforeAnInlineEmptyNamespaceHomonym() throws Exception {
-        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith(
-                """
+        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith("""
                 {"name":"inlineContext","type":{"type":"record","name":"ArchivedContext","namespace":"","fields":[{"name":"inlineFlag","type":"boolean"}]}},
                 {"name":"registeredContext","type":"ArchivedContext"}
-                """
-        );
+                """);
         Mockito.when(this.schemaRegistryRestService.getId(17)).thenReturn(root(schemaJson, "AVRO", new SchemaReference("gregor.avro.ArchivedContext", "reference-archive", 2)));
-        Mockito.when(this.schemaRegistryRestService.getVersion("reference-archive", 2)).thenReturn(reference(
-                """
+        Mockito.when(this.schemaRegistryRestService.getVersion("reference-archive", 2)).thenReturn(reference("""
                 {"type":"record","name":"gregor.avro.ArchivedContext","fields":[{"name":"archived","type":"boolean"}]}
-                """
-        ));
+                """));
 
         Schema writerSchema = this.confluentWriterSchemaResolver.resolve(17);
         assertContext(writerSchema.getField("inlineContext").schema(), "ArchivedContext", "inlineFlag");
@@ -136,25 +132,19 @@ class ConfluentWriterSchemaResolverTests {
 
     @Test
     void retainsPinnedEmptyNamespaceNameWhenAnInlineHomonymUsesTheWriterNamespace() throws Exception {
-        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith(
-                """
+        String schemaJson = WebhookEnvelopeFixtures.currentSchemaJsonWith("""
                 {"name":"firstContext","type":"ArchivedContext"},
                 {"name":"inlineContext","type":{"type":"record","name":"ArchivedContext","fields":[{"name":"inlineFlag","type":"boolean"}]}},
                 {"name":"wrapper","type":"ContextWrapper"}
-                """
-        );
+                """);
         SchemaReference archiveReference = new SchemaReference("ArchivedContext", "reference-archive", 2);
         Mockito.when(this.schemaRegistryRestService.getId(17)).thenReturn(root(schemaJson, "AVRO", archiveReference, new SchemaReference("gregor.avro.ContextWrapper", "reference-wrapper", 3)));
-        Mockito.when(this.schemaRegistryRestService.getVersion("reference-archive", 2)).thenReturn(reference(
-                """
+        Mockito.when(this.schemaRegistryRestService.getVersion("reference-archive", 2)).thenReturn(reference("""
                 {"type":"record","name":"ArchivedContext","fields":[{"name":"archived","type":"boolean"}]}
-                """
-        ));
-        io.confluent.kafka.schemaregistry.client.rest.entities.Schema wrapperSchema = reference(
-                """
+                """));
+        io.confluent.kafka.schemaregistry.client.rest.entities.Schema wrapperSchema = reference("""
                 {"type":"record","name":"gregor.avro.ContextWrapper","fields":[{"name":"context","type":"ArchivedContext"}]}
-                """
-        );
+                """);
         wrapperSchema.setReferences(List.of(archiveReference));
         Mockito.when(this.schemaRegistryRestService.getVersion("reference-wrapper", 3)).thenReturn(wrapperSchema);
 
@@ -179,11 +169,7 @@ class ConfluentWriterSchemaResolverTests {
 
     @Test
     void rejectsMissingReferenceMetadataBeforeRequestingAVersion() throws Exception {
-        Mockito.when(this.schemaRegistryRestService.getId(17)).thenReturn(
-                root(RECORD, "AVRO", new SchemaReference(" ", "reference-detail", 1)),
-                root(RECORD, "AVRO", new SchemaReference("fixture.Detail", " ", 1)),
-                root(RECORD, "AVRO", new SchemaReference("fixture.Detail", "reference-detail", 0))
-        );
+        Mockito.when(this.schemaRegistryRestService.getId(17)).thenReturn(root(RECORD, "AVRO", new SchemaReference(" ", "reference-detail", 1)), root(RECORD, "AVRO", new SchemaReference("fixture.Detail", " ", 1)), root(RECORD, "AVRO", new SchemaReference("fixture.Detail", "reference-detail", 0)));
 
         for (int index = 0; index < 3; index++) {
             this.assertFailure(17, INVALID);
@@ -396,14 +382,10 @@ class ConfluentWriterSchemaResolverTests {
     }
 
     private static void assertSanitizedFailure(Throwable throwable, String message) {
-        Assertions.assertThat(throwable)
-                .isExactlyInstanceOf(InvalidWebhookEnvelopeException.class)
-                .hasMessage(message)
-                .hasNoCause()
-                .satisfies(exception -> {
-                    Assertions.assertThat(exception.toString()).doesNotContain(PRIVATE_MARKER);
-                    Assertions.assertThat(exception.getSuppressed()).isEmpty();
-                });
+        Assertions.assertThat(throwable).isExactlyInstanceOf(InvalidWebhookEnvelopeException.class).hasMessage(message).hasNoCause().satisfies(exception -> {
+            Assertions.assertThat(exception.toString()).doesNotContain(PRIVATE_MARKER);
+            Assertions.assertThat(exception.getSuppressed()).isEmpty();
+        });
     }
 
     private static SchemaString root(String schemaJson, String schemaType, SchemaReference... schemaReferences) {

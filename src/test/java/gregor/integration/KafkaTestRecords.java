@@ -54,19 +54,11 @@ final class KafkaTestRecords {
     }
 
     static KafkaProducer<String, byte[]> rawProducer() {
-        return new KafkaProducer<>(Map.of(
-                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers(),
-                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
-                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class,
-                ProducerConfig.ACKS_CONFIG, "all"
-        ));
+        return new KafkaProducer<>(Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers(), ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class, ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class, ProducerConfig.ACKS_CONFIG, "all"));
     }
 
     static Map<TopicPartition, Long> endOffsets(AdminClient adminClient, String... topics) throws Exception {
-        Map<TopicPartition, OffsetSpec> partitions = adminClient.describeTopics(List.of(topics))
-                .allTopicNames().get(5, TimeUnit.SECONDS).values().stream()
-                .flatMap(topicDescription -> topicDescription.partitions().stream().map(topicPartitionInfo -> new TopicPartition(topicDescription.name(), topicPartitionInfo.partition())))
-                .collect(Collectors.toMap(topicPartition -> topicPartition, _ -> OffsetSpec.latest()));
+        Map<TopicPartition, OffsetSpec> partitions = adminClient.describeTopics(List.of(topics)).allTopicNames().get(5, TimeUnit.SECONDS).values().stream().flatMap(topicDescription -> topicDescription.partitions().stream().map(topicPartitionInfo -> new TopicPartition(topicDescription.name(), topicPartitionInfo.partition()))).collect(Collectors.toMap(topicPartition -> topicPartition, _ -> OffsetSpec.latest()));
         return adminClient.listOffsets(partitions).all().get(5, TimeUnit.SECONDS).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
     }
 
@@ -126,11 +118,7 @@ final class KafkaTestRecords {
                 Consumer<?, ?> consumer = kafkaClientFactory.getConsumer(isolatedProperties);
                 // Seed each group once. A restarted consumer resumes from its committed offset.
                 if (initializedGroupIds.add(groupId)) {
-                    Map<TopicPartition, OffsetAndMetadata> topicOffsets = offsets
-                            .entrySet()
-                            .stream()
-                            .filter(entry -> Objects.equals(entry.getKey().topic(), topic))
-                            .collect(Collectors.toMap(Map.Entry::getKey, entry -> new OffsetAndMetadata(entry.getValue())));
+                    Map<TopicPartition, OffsetAndMetadata> topicOffsets = offsets.entrySet().stream().filter(entry -> Objects.equals(entry.getKey().topic(), topic)).collect(Collectors.toMap(Map.Entry::getKey, entry -> new OffsetAndMetadata(entry.getValue())));
                     consumer.assign(topicOffsets.keySet());
                     consumer.commitSync(topicOffsets, Duration.ofSeconds(10));
                     consumer.unsubscribe();
@@ -172,26 +160,11 @@ final class KafkaTestRecords {
     }
 
     static KafkaProducer<String, Object> confluentProducer() {
-        return new KafkaProducer<>(Map.of(
-                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers(),
-                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
-                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class,
-                ProducerConfig.ACKS_CONFIG, "all",
-                "schema.registry.url", registryUrl(),
-                "value.schema.id.serializer", "io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer"
-        ));
+        return new KafkaProducer<>(Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers(), ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class, ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class, ProducerConfig.ACKS_CONFIG, "all", "schema.registry.url", registryUrl(), "value.schema.id.serializer", "io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer"));
     }
 
     static KafkaConsumer<String, Object> consumer(Map<TopicPartition, Long> offsets) {
-        return consumer(
-                offsets,
-                Map.of(
-                        ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class,
-                        "schema.registry.url", registryUrl(),
-                        "specific.avro.reader", true,
-                        "value.schema.id.deserializer", PrefixSchemaIdDeserializer.class
-                )
-        );
+        return consumer(offsets, Map.of(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class, "schema.registry.url", registryUrl(), "specific.avro.reader", true, "value.schema.id.deserializer", PrefixSchemaIdDeserializer.class));
     }
 
     static KafkaConsumer<String, byte[]> rawConsumer(Map<TopicPartition, Long> offsets) {

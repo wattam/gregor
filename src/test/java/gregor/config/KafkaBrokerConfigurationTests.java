@@ -24,12 +24,7 @@ class KafkaBrokerConfigurationTests {
     @ValueSource(strings = {"--camel.component.kafka.max-request-size=1049599", "--camel.component.kafka.additional-properties[max.request.size]=1049599"})
     void rejectsProducerLimitsTooSmallForReplayAtStartup(String sizeOverride) {
         Assertions.assertThatThrownBy(() -> {
-            try (
-                    ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class)
-                            .web(WebApplicationType.NONE)
-                            .environment(new MockEnvironment())
-                            .run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", sizeOverride)
-            ) {
+            try (ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class).web(WebApplicationType.NONE).environment(new MockEnvironment()).run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", sizeOverride)) {
                 Assertions.fail("Application started with an undersized producer limit");
             }
         }).hasRootCauseMessage("Kafka producer max.request.size must be at least 1049600 bytes for replay");
@@ -39,12 +34,7 @@ class KafkaBrokerConfigurationTests {
     @ValueSource(strings = {"--camel.component.kafka.request-required-acks=0", "--camel.component.kafka.additional-properties[acks]=0"})
     void rejectsUnacknowledgedProducersAtStartup(String acksOverride) {
         Assertions.assertThatThrownBy(() -> {
-            try (
-                    ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class)
-                            .web(WebApplicationType.NONE)
-                            .environment(new MockEnvironment())
-                            .run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", "--camel.component.kafka.enable-idempotence=false", acksOverride)
-            ) {
+            try (ConfigurableApplicationContext _ = new SpringApplicationBuilder(Application.class).web(WebApplicationType.NONE).environment(new MockEnvironment()).run("--spring.config.location=classpath:/kafka-indexed-brokers.yaml", "--camel.component.kafka.enable-idempotence=false", acksOverride)) {
                 Assertions.fail("Application started without requiring Kafka acknowledgements");
             }
         }).hasRootCauseMessage("Kafka producer acks must require broker acknowledgement for replay");

@@ -60,22 +60,19 @@ class RestComponentTests {
         ByteBuffer payloadByteBuffer = ByteBuffer.wrap(new byte[]{9, '{', '"', 'x', '"', ':', '1', '}', 9}, 1, 7);
         byte[] expectedPayloadBytes = "{\"x\":1}".getBytes(StandardCharsets.UTF_8);
         Mockito.when(fixture.signatureComponent().sign(Mockito.eq("event-123"), Mockito.eq(attemptedAt.getEpochSecond()), AdditionalMatchers.aryEq(expectedPayloadBytes))).thenReturn("v1,exact-body-signature");
-        fixture
-                .mockRestServiceServer()
-                .expect(clientHttpRequest -> {
-                    Assertions.assertThat(clientHttpRequest.getURI()).isEqualTo(TEST_RECEIVER_URI);
-                    Assertions.assertThat(clientHttpRequest.getMethod()).isEqualTo(HttpMethod.POST);
-                    Assertions.assertThat(((MockClientHttpRequest) clientHttpRequest).getBodyAsBytes()).isEqualTo(expectedPayloadBytes);
-                    Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-id")).isEqualTo("event-123");
-                    Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-event-type")).isEqualTo("order.created");
-                    Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-timestamp")).isEqualTo("1700000000");
-                    Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-signature")).isEqualTo("v1,exact-body-signature");
-                    Assertions.assertThat(clientHttpRequest.getHeaders().getContentType()).isEqualTo(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8));
-                })
-                .andRespond(clientHttpRequest -> {
-                    currentInstantReference.set(completedAt);
-                    return MockRestResponseCreators.withNoContent().createResponse(clientHttpRequest);
-                });
+        fixture.mockRestServiceServer().expect(clientHttpRequest -> {
+            Assertions.assertThat(clientHttpRequest.getURI()).isEqualTo(TEST_RECEIVER_URI);
+            Assertions.assertThat(clientHttpRequest.getMethod()).isEqualTo(HttpMethod.POST);
+            Assertions.assertThat(((MockClientHttpRequest) clientHttpRequest).getBodyAsBytes()).isEqualTo(expectedPayloadBytes);
+            Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-id")).isEqualTo("event-123");
+            Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-event-type")).isEqualTo("order.created");
+            Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-timestamp")).isEqualTo("1700000000");
+            Assertions.assertThat(clientHttpRequest.getHeaders().getFirst("webhook-signature")).isEqualTo("v1,exact-body-signature");
+            Assertions.assertThat(clientHttpRequest.getHeaders().getContentType()).isEqualTo(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8));
+        }).andRespond(clientHttpRequest -> {
+            currentInstantReference.set(completedAt);
+            return MockRestResponseCreators.withNoContent().createResponse(clientHttpRequest);
+        });
 
         DeliveryAttemptResult deliveryAttemptResult = fixture.restComponent().sendWebhook(event(payloadByteBuffer));
 
@@ -90,19 +87,7 @@ class RestComponentTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "101, RETRYABLE_FAILURE",
-            "200, SUCCEEDED",
-            "299, SUCCEEDED",
-            "301, PERMANENT_FAILURE",
-            "400, PERMANENT_FAILURE",
-            "408, RETRYABLE_FAILURE",
-            "429, RETRYABLE_FAILURE",
-            "499, PERMANENT_FAILURE",
-            "500, RETRYABLE_FAILURE",
-            "503, RETRYABLE_FAILURE",
-            "599, RETRYABLE_FAILURE"
-    })
+    @CsvSource({"101, RETRYABLE_FAILURE", "200, SUCCEEDED", "299, SUCCEEDED", "301, PERMANENT_FAILURE", "400, PERMANENT_FAILURE", "408, RETRYABLE_FAILURE", "429, RETRYABLE_FAILURE", "499, PERMANENT_FAILURE", "500, RETRYABLE_FAILURE", "503, RETRYABLE_FAILURE", "599, RETRYABLE_FAILURE"})
     void classifiesHttpStatuses(int status, DeliveryOutcome expectedDeliveryOutcome) {
         Fixture fixture = fixture();
         fixture.mockRestServiceServer().expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI)).andRespond(MockRestResponseCreators.withRawStatus(status).body("failure"));
@@ -117,11 +102,7 @@ class RestComponentTests {
 
     @Test
     void classifiesTransportFailuresAndOmitsRawExceptionMessages() {
-        Map<IOException, DeliveryFailureType> failures = Map.of(
-                new HttpTimeoutException("upstream timed out"), DeliveryFailureType.TIMEOUT,
-                new ProtocolException("malformed response"), DeliveryFailureType.INVALID_RESPONSE,
-                new IOException("Failed https://user:password@example.test/path?token=secret Authorization: Bearer header-secret\n\tat example.Stack.method(Stack.java:1)"), DeliveryFailureType.CONNECTION_FAILURE
-        );
+        Map<IOException, DeliveryFailureType> failures = Map.of(new HttpTimeoutException("upstream timed out"), DeliveryFailureType.TIMEOUT, new ProtocolException("malformed response"), DeliveryFailureType.INVALID_RESPONSE, new IOException("Failed https://user:password@example.test/path?token=secret Authorization: Bearer header-secret\n\tat example.Stack.method(Stack.java:1)"), DeliveryFailureType.CONNECTION_FAILURE);
         Instant completedAt = Instant.EPOCH.plusSeconds(2);
         failures.forEach((exception, type) -> {
             AtomicReference<Instant> currentInstantReference = new AtomicReference<>(Instant.EPOCH);
@@ -221,11 +202,7 @@ class RestComponentTests {
     void sendsOpaquePayloadBytesAndOmitsReceiverContentOnHttpFailure(String receiverText) {
         Fixture fixture = fixture();
         byte[] payloadBytes = {'i', 'd', '=', '4', '2', (byte) 0xFF};
-        fixture
-                .mockRestServiceServer()
-                .expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI))
-                .andExpect(MockRestRequestMatchers.content().bytes(payloadBytes))
-                .andRespond(MockRestResponseCreators.withRawStatus(400).body(receiverText));
+        fixture.mockRestServiceServer().expect(MockRestRequestMatchers.requestTo(TEST_RECEIVER_URI)).andExpect(MockRestRequestMatchers.content().bytes(payloadBytes)).andRespond(MockRestResponseCreators.withRawStatus(400).body(receiverText));
 
         DeliveryAttemptResult deliveryAttemptResult = fixture.restComponent().sendWebhook(event(ByteBuffer.wrap(payloadBytes)));
 
@@ -266,9 +243,7 @@ class RestComponentTests {
         Assertions.assertThat(mockClientHttpRequests).extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-id")).containsExactly("event-123", "event-123", "event-123");
         Assertions.assertThat(mockClientHttpRequests).extracting(MockClientHttpRequest::getBodyAsBytes).containsExactly(payloadBytes, payloadBytes, payloadBytes);
         Assertions.assertThat(mockClientHttpRequests).extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-timestamp")).containsExactlyElementsOf(expectedTimestamps);
-        Assertions.assertThat(mockClientHttpRequests)
-                .extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-signature"))
-                .containsExactly("v1,be/0ce/GUHTLY9FXoTZWcC42Y0mQywe4hDUY5XZwL04=", "v1,zJx4J8t2kx/xzd4K1XaIrHeXzVfGna9RgkT6dWQjIbc=", "v1,vvkp/XTjFoY57pkfFvuWNagTFQPkAiU5raUZ3UIjgKY=");
+        Assertions.assertThat(mockClientHttpRequests).extracting(mockClientHttpRequest -> mockClientHttpRequest.getHeaders().getFirst("webhook-signature")).containsExactly("v1,be/0ce/GUHTLY9FXoTZWcC42Y0mQywe4hDUY5XZwL04=", "v1,zJx4J8t2kx/xzd4K1XaIrHeXzVfGna9RgkT6dWQjIbc=", "v1,vvkp/XTjFoY57pkfFvuWNagTFQPkAiU5raUZ3UIjgKY=");
     }
 
     private static Fixture fixture() {

@@ -100,11 +100,7 @@ class DeadLetterConsumerIntegrationTests {
     @ParameterizedTest
     @CsvSource({"ATTEMPT, false, RESUME", "ATTEMPT, true, RESUME", "ATTEMPT, false, RECONNECT", "OCCURRENCE, false, RESUME", "OCCURRENCE, true, RESUME", "OCCURRENCE, false, RECONNECT"})
     void recoversThePendingRowBeforeAReadableBeyondEndCommit(StreamKind streamKind, boolean appliesBeforeFailure, SameProcessRecovery sameProcessRecovery) throws Exception {
-        try (
-                Input input = new Input(streamKind, TimestampType.CREATE_TIME);
-                WriteFault writeFault = new WriteFault(streamKind, appliesBeforeFailure);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)
-        ) {
+        try (Input input = new Input(streamKind, TimestampType.CREATE_TIME); WriteFault writeFault = new WriteFault(streamKind, appliesBeforeFailure); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)) {
             PendingRecovery pendingRecovery = suspendWithPendingRecord(input, writeFault, applicationContext);
             switch (sameProcessRecovery) {
                 case RESUME -> input.camelConsumer(applicationContext).resume();
@@ -129,10 +125,7 @@ class DeadLetterConsumerIntegrationTests {
     void restartsAtTheReadableBrokerCommitRatherThanTheOldPendingRecord(StreamKind streamKind) throws Exception {
         try (Input input = new Input(streamKind, TimestampType.CREATE_TIME)) {
             PendingRecovery pendingRecovery;
-            try (
-                    WriteFault writeFault = new WriteFault(streamKind, false);
-                    ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)
-            ) {
+            try (WriteFault writeFault = new WriteFault(streamKind, false); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), writeFault::decorateSession)) {
                 pendingRecovery = suspendWithPendingRecord(input, writeFault, applicationContext);
             }
             Assertions.assertThat(input.committed(partition(pendingRecovery.seeded()))).isEqualTo(pendingRecovery.seeded().offset());
@@ -162,22 +155,16 @@ class DeadLetterConsumerIntegrationTests {
             AtomicReference<Object> originalCommitHeader = new AtomicReference<>();
             WriteSnapshot firstWrite;
             try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
-                input.start(
-                        applicationContext,
-                        exchange -> {
-                            if (Objects.equals(exchange.getMessage().getHeader(KafkaConstants.OFFSET), pending.offset())) {
-                                originalCommitHeader.set(exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT));
-                                exchange.getMessage().setHeader(
-                                        KafkaConstants.MANUAL_COMMIT,
-                                        (KafkaManualCommit) () -> {
-                                            commitReached.countDown();
-                                            awaitGate(releaseCommit, "release offset commit gate");
-                                            throw new IllegalStateException(PAYLOAD_MARKER + SCHEMA_MARKER + SIGNING_MARKER);
-                                        }
-                                );
-                            }
-                        }
-                );
+                input.start(applicationContext, exchange -> {
+                    if (Objects.equals(exchange.getMessage().getHeader(KafkaConstants.OFFSET), pending.offset())) {
+                        originalCommitHeader.set(exchange.getMessage().getHeader(KafkaConstants.MANUAL_COMMIT));
+                        exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, (KafkaManualCommit) () -> {
+                            commitReached.countDown();
+                            awaitGate(releaseCommit, "release offset commit gate");
+                            throw new IllegalStateException(PAYLOAD_MARKER + SCHEMA_MARKER + SIGNING_MARKER);
+                        });
+                    }
+                });
                 try {
                     assertSuccess(input.next(), anchor);
                     awaitGate(commitReached, "persistence reached offset commit");
@@ -252,10 +239,7 @@ class DeadLetterConsumerIntegrationTests {
         AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
         Clock clock = Mockito.mock(Clock.class);
         Mockito.when(clock.instant()).thenAnswer(_ -> now.get());
-        try (
-                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.LOG_APPEND_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)
-        ) {
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.LOG_APPEND_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean)) {
             UUID eventId = UUID.randomUUID();
             RecordMetadata recordMetadata = input.send(eventId, 0, EXPIRED_TIMESTAMP, input.value(eventId), new RecordHeaders());
             TopicPartition topicPartition = partition(recordMetadata);
@@ -291,10 +275,7 @@ class DeadLetterConsumerIntegrationTests {
         Instant now = Instant.parse("2026-02-15T12:00:00.123Z");
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
         Instant recordTime = now.minus(Duration.ofDays(30)).minusMillis(millisPastDeadline);
-        try (
-                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)
-        ) {
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock, bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)) {
             UUID eventId = UUID.randomUUID();
             RecordMetadata recordMetadata = input.send(eventId, 0, recordTime, input.value(eventId), new RecordHeaders());
             input.start(applicationContext);
@@ -369,8 +350,7 @@ class DeadLetterConsumerIntegrationTests {
 
             assertSuccess(input.next(), accepted);
             input.awaitCommit(accepted);
-            Assertions.assertThat(LiveTestApplication.rows(applicationContext).attempts(eventId.toString(), "details"))
-                    .containsExactly(Map.of("details", Map.of("type", "CONNECTION_FAILURE", "exceptionClass", exceptionClass, "message", "Webhook connection failed.")));
+            Assertions.assertThat(LiveTestApplication.rows(applicationContext).attempts(eventId.toString(), "details")).containsExactly(Map.of("details", Map.of("type", "CONNECTION_FAILURE", "exceptionClass", exceptionClass, "message", "Webhook connection failed.")));
             assertFailure(input.next(), rejected, "Delivery attempt details are invalid");
             assertFailure(input.next(), rejected, "Delivery attempt details are invalid");
             Assertions.assertThat(input.committed(partition(rejected))).isEqualTo(rejected.offset());
@@ -398,11 +378,7 @@ class DeadLetterConsumerIntegrationTests {
     @Test
     void holdsTheOffsetAndLaterRecordsUntilTheHealthUpdateIsConfirmed() throws Exception {
         AtomicBoolean failHealthWrites = new AtomicBoolean(true);
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failHealthWrites(bean, failHealthWrites), replayTestStore.option())
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); Input input = new Input(StreamKind.ATTEMPT, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failHealthWrites(bean, failHealthWrites), replayTestStore.option())) {
             UUID pendingId = UUID.randomUUID();
             UUID followerId = UUID.randomUUID();
             RecordMetadata pending = input.send(pendingId, 0);
@@ -546,8 +522,7 @@ class DeadLetterConsumerIntegrationTests {
                 assertSuccess(input.next(), blocked);
                 assertSuccess(input.next(), follower);
                 input.awaitCommit(follower);
-                Assertions.assertThat(applicationContext.getBean(EndpointCircuitBreakerRepository.class).findByKey(ENDPOINT_HEALTH_KEY))
-                        .contains(EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 2L, Instant.parse("2026-01-01T12:05:00Z")));
+                Assertions.assertThat(applicationContext.getBean(EndpointCircuitBreakerRepository.class).findByKey(ENDPOINT_HEALTH_KEY)).contains(EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 2L, Instant.parse("2026-01-01T12:05:00Z")));
             }
         }
     }
@@ -566,21 +541,14 @@ class DeadLetterConsumerIntegrationTests {
         Assertions.assertThat(endpointHealth.state()).isEqualTo(EndpointHealthState.DEGRADED);
         Assertions.assertThat(endpointHealth.consecutiveFailures()).isEqualTo(1);
         Assertions.assertThat(endpointHealth.consecutiveSuccesses()).isZero();
-        Assertions.assertThat(endpointHealth.signals()).containsExactly(
-                new EndpointHealthSignal(eventIds.get(0), 1, 1, Instant.parse("2026-01-01T12:00:00.123Z"), gregor.dto.DeliveryOutcome.RETRYABLE_FAILURE, null, null),
-                new EndpointHealthSignal(eventIds.get(1), 1, 1, Instant.parse("2026-01-01T12:01:00.123Z"), gregor.dto.DeliveryOutcome.SUCCEEDED, null, null),
-                new EndpointHealthSignal(eventIds.get(2), 1, 1, Instant.parse("2026-01-01T12:02:00.123Z"), gregor.dto.DeliveryOutcome.PERMANENT_FAILURE, null, null)
-        );
+        Assertions.assertThat(endpointHealth.signals()).containsExactly(new EndpointHealthSignal(eventIds.get(0), 1, 1, Instant.parse("2026-01-01T12:00:00.123Z"), gregor.dto.DeliveryOutcome.RETRYABLE_FAILURE, null, null), new EndpointHealthSignal(eventIds.get(1), 1, 1, Instant.parse("2026-01-01T12:01:00.123Z"), gregor.dto.DeliveryOutcome.SUCCEEDED, null, null), new EndpointHealthSignal(eventIds.get(2), 1, 1, Instant.parse("2026-01-01T12:02:00.123Z"), gregor.dto.DeliveryOutcome.PERMANENT_FAILURE, null, null));
     }
 
     @ParameterizedTest
     @EnumSource(InvalidRecord.class)
     void rejectsInvalidDeadLettersEvenPastDeadlineAndDoesNotAdvance(InvalidRecord invalidRecord) throws Exception {
         PinnedSchemaFixture pinnedSchemaFixture = Objects.equals(invalidRecord, InvalidRecord.MISSING_REFERENCE) ? PinnedSchemaFixture.register() : null;
-        try (
-                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failPinnedLookup(bean, pinnedSchemaFixture))
-        ) {
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> failPinnedLookup(bean, pinnedSchemaFixture))) {
             UUID eventId = UUID.randomUUID();
             UUID followerId = UUID.randomUUID();
             byte[] valueBytes = input.value(eventId);
@@ -613,14 +581,11 @@ class DeadLetterConsumerIntegrationTests {
             }
             RecordMetadata rejected = input.send(eventId, 0, EXPIRED_TIMESTAMP, valueBytes, headers);
             input.send(followerId, 0);
-            input.start(
-                    applicationContext,
-                    exchange -> {
-                        if (Objects.equals(invalidRecord, InvalidRecord.TIMESTAMP)) {
-                            exchange.getMessage().setHeader(KafkaConstants.TIMESTAMP, -1L);
-                        }
-                    }
-            );
+            input.start(applicationContext, exchange -> {
+                if (Objects.equals(invalidRecord, InvalidRecord.TIMESTAMP)) {
+                    exchange.getMessage().setHeader(KafkaConstants.TIMESTAMP, -1L);
+                }
+            });
 
             assertFailure(input.next(), rejected, invalidRecord.message);
             assertFailure(input.next(), rejected, invalidRecord.message);
@@ -633,25 +598,18 @@ class DeadLetterConsumerIntegrationTests {
     @ValueSource(strings = {"SELECT key FROM system.local WHERE key = 'no-such-node'", "SELECT key FROM system.local", "SELECT key AS \"[applied]\" FROM system.local"})
     void doesNotCommitWithoutAnExplicitOccurrenceWriteResult(String query) throws Exception {
         AtomicInteger returnedResults = new AtomicInteger();
-        try (
-                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        Clock.systemUTC(),
-                        bean -> {
-                            if (!(bean instanceof CqlSession cqlSession)) {
-                                return bean;
-                            }
-                            CqlSession faultingSession = Mockito.spy(cqlSession);
-                            Mockito.doAnswer(_ -> {
-                                ResultSet resultSet = cqlSession.execute(SimpleStatement.newInstance(query));
-                                returnedResults.incrementAndGet();
-                                return resultSet;
-                            }).when(faultingSession).execute(Mockito.<Statement<?>>argThat(BatchStatement.class::isInstance));
-                            return faultingSession;
-                        }
-                )
-        ) {
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
+            if (!(bean instanceof CqlSession cqlSession)) {
+                return bean;
+            }
+            CqlSession faultingSession = Mockito.spy(cqlSession);
+            Mockito.doAnswer(_ -> {
+                ResultSet resultSet = cqlSession.execute(SimpleStatement.newInstance(query));
+                returnedResults.incrementAndGet();
+                return resultSet;
+            }).when(faultingSession).execute(Mockito.<Statement<?>>argThat(BatchStatement.class::isInstance));
+            return faultingSession;
+        })) {
             UUID eventId = UUID.randomUUID();
             UUID followerId = UUID.randomUUID();
             RecordMetadata rejected = input.send(eventId, 0);
@@ -673,25 +631,18 @@ class DeadLetterConsumerIntegrationTests {
         DeadLetterOccurrenceIds deadLetterOccurrenceIds = new DeadLetterOccurrenceIds();
         UUID occurrenceId = deadLetterOccurrenceIds.create(eventId);
         UUID laterOccurrenceId = deadLetterOccurrenceIds.create(eventId);
-        try (
-                Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME);
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        Clock.systemUTC(),
-                        bean -> {
-                            if (bean instanceof DeadLetterOccurrenceIds generator) {
-                                DeadLetterOccurrenceIds spy = Mockito.spy(generator);
-                                if (generationAlreadyStored) {
-                                    Mockito.doReturn(occurrenceId, laterOccurrenceId, occurrenceId).when(spy).create(eventId);
-                                } else {
-                                    Mockito.doReturn(occurrenceId).when(spy).create(eventId);
-                                }
-                                return spy;
-                            }
-                            return bean;
-                        }
-                )
-        ) {
+        try (Input input = new Input(StreamKind.OCCURRENCE, TimestampType.CREATE_TIME); ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", Clock.systemUTC(), bean -> {
+            if (bean instanceof DeadLetterOccurrenceIds generator) {
+                DeadLetterOccurrenceIds spy = Mockito.spy(generator);
+                if (generationAlreadyStored) {
+                    Mockito.doReturn(occurrenceId, laterOccurrenceId, occurrenceId).when(spy).create(eventId);
+                } else {
+                    Mockito.doReturn(occurrenceId).when(spy).create(eventId);
+                }
+                return spy;
+            }
+            return bean;
+        })) {
             input.start(applicationContext);
             RecordMetadata original = input.send(eventId, 0);
             input.awaitCommit(original);
@@ -811,10 +762,7 @@ class DeadLetterConsumerIntegrationTests {
             Instant recordTime = Instant.ofEpochMilli(recordMetadata.timestamp());
             Assertions.assertThat(occurrence.deadLetteredAt()).isEqualTo(recordTime);
             Assertions.assertThat(occurrence.expiresAt()).isEqualTo(recordTime.plus(Duration.ofDays(30)));
-            List<WrittenCell> writtenCells = List.of(
-                    WrittenCell.expiring(cassandraTestRows.canonicalRows(eventId).getFirst()),
-                    WrittenCell.expiring(cassandraTestRows.locatorRows(occurrence.occurrenceId()).getFirst())
-            );
+            List<WrittenCell> writtenCells = List.of(WrittenCell.expiring(cassandraTestRows.canonicalRows(eventId).getFirst()), WrittenCell.expiring(cassandraTestRows.locatorRows(occurrence.occurrenceId()).getFirst()));
             return new WriteSnapshot(storedRecord, writtenCells);
         }
         List<Map<String, Object>> attemptRows = cassandraTestRows.attempts(eventId.toString(), "attempt_number, TTL(attempt_id) AS ttl, WRITETIME(attempt_id) AS written_at");
@@ -898,16 +846,7 @@ class DeadLetterConsumerIntegrationTests {
 
     private record ExpectedRecord(RecordMetadata recordMetadata, UUID retainedId, UUID skippedId) {}
 
-    private record PendingRecovery(
-            UUID trimmedId,
-            UUID firstId,
-            RecordMetadata first,
-            UUID followerId,
-            RecordMetadata follower,
-            UUID seededId,
-            RecordMetadata seeded,
-            WriteSnapshot unacknowledgedWrite
-    ) {}
+    private record PendingRecovery(UUID trimmedId, UUID firstId, RecordMetadata first, UUID followerId, RecordMetadata follower, UUID seededId, RecordMetadata seeded, WriteSnapshot unacknowledgedWrite) {}
 
     private record WriteSnapshot(Object record, List<WrittenCell> writtenCells) {
 
@@ -1016,10 +955,8 @@ class DeadLetterConsumerIntegrationTests {
         }
 
         void start(ConfigurableApplicationContext applicationContext) throws Exception {
-            this.start(
-                    applicationContext, _ -> {
-                    }
-            );
+            this.start(applicationContext, _ -> {
+            });
         }
 
         void start(ConfigurableApplicationContext applicationContext, Consumer<Exchange> adjustExchange) throws Exception {
@@ -1028,28 +965,23 @@ class DeadLetterConsumerIntegrationTests {
             String originalUri = model.getRouteDefinition(this.routeId).getInput().getEndpointUri();
             Assertions.assertThat(originalUri).startsWith("kafka:" + this.streamKind.topic + "?").contains("kafkaClientFactory=");
             String consumerUri = originalUri.replace(this.streamKind.topic, this.topic);
-            AdviceWith.adviceWith(
-                    camelContext,
-                    this.routeId,
-                    false,
-                    advice -> {
-                        advice.replaceFromWith(consumerUri);
-                        advice.weaveAddFirst().process(exchange -> {
-                            adjustExchange.accept(exchange);
-                            exchange.getUnitOfWork().addSynchronization(new Synchronization() {
-                                @Override
-                                public void onComplete(@NonNull Exchange completedExchange) {
-                                    Input.this.observe(completedExchange, null);
-                                }
+            AdviceWith.adviceWith(camelContext, this.routeId, false, advice -> {
+                advice.replaceFromWith(consumerUri);
+                advice.weaveAddFirst().process(exchange -> {
+                    adjustExchange.accept(exchange);
+                    exchange.getUnitOfWork().addSynchronization(new Synchronization() {
+                        @Override
+                        public void onComplete(@NonNull Exchange completedExchange) {
+                            Input.this.observe(completedExchange, null);
+                        }
 
-                                @Override
-                                public void onFailure(@NonNull Exchange failedExchange) {
-                                    Input.this.observe(failedExchange, failedExchange.getException());
-                                }
-                            });
-                        });
-                    }
-            );
+                        @Override
+                        public void onFailure(@NonNull Exchange failedExchange) {
+                            Input.this.observe(failedExchange, failedExchange.getException());
+                        }
+                    });
+                });
+            });
             camelContext.start();
             camelContext.getRouteController().startRoute(this.routeId);
         }

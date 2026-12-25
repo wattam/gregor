@@ -29,26 +29,8 @@ public class DeliveryAttemptPersistenceService {
     private final EndpointCircuitBreakerService endpointCircuitBreakerService;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
-        DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(
-                parseId(deliveryAttempt.getTenantId()),
-                parseId(deliveryAttempt.getEventId()),
-                parseId(deliveryAttempt.getEndpointId()),
-                deliveryAttempt.getReplayCount(),
-                deliveryAttempt.getAttemptNumber()
-        );
-        gregor.entity.DeliveryAttempt storedDeliveryAttempt = this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(
-                deliveryAttemptKey,
-                parseId(deliveryAttempt.getAttemptId()),
-                deliveryAttempt.getEventType(),
-                DeliveryOutcome.valueOf(deliveryAttempt.getOutcome().name()),
-                deliveryAttempt.getHttpStatus(),
-                deliveryAttempt.getLatencyMs(),
-                deliveryAttempt.getAttemptedAt(),
-                mapDetails(deliveryAttempt.getDetails()),
-                deliveryAttempt.getRetryCount(),
-                deliveryAttempt.getGenerationStartAttemptCount(),
-                deliveryAttempt.getDeadLettered()
-        ));
+        DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(parseId(deliveryAttempt.getTenantId()), parseId(deliveryAttempt.getEventId()), parseId(deliveryAttempt.getEndpointId()), deliveryAttempt.getReplayCount(), deliveryAttempt.getAttemptNumber());
+        gregor.entity.DeliveryAttempt storedDeliveryAttempt = this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(deliveryAttemptKey, parseId(deliveryAttempt.getAttemptId()), deliveryAttempt.getEventType(), DeliveryOutcome.valueOf(deliveryAttempt.getOutcome().name()), deliveryAttempt.getHttpStatus(), deliveryAttempt.getLatencyMs(), deliveryAttempt.getAttemptedAt(), mapDetails(deliveryAttempt.getDetails()), deliveryAttempt.getRetryCount(), deliveryAttempt.getGenerationStartAttemptCount(), deliveryAttempt.getDeadLettered()));
         this.endpointHealthService.project(storedDeliveryAttempt);
         this.endpointCircuitBreakerService.evaluate(new EndpointHealthKey(storedDeliveryAttempt.tenantId(), storedDeliveryAttempt.endpointId()));
     }
@@ -63,9 +45,7 @@ public class DeliveryAttemptPersistenceService {
         }
         DeliveryFailureType deliveryFailureType = deliveryFailureDetails.getType();
         String exceptionClass = deliveryFailureDetails.getExceptionClass();
-        if (Objects.isNull(deliveryFailureType)
-                || Objects.nonNull(exceptionClass)
-                && (Objects.equals(deliveryFailureType, DeliveryFailureType.HTTP_FAILURE) || exceptionClass.length() > DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH || !SIMPLE_CLASS_NAME.matcher(exceptionClass).matches())) {
+        if (Objects.isNull(deliveryFailureType) || Objects.nonNull(exceptionClass) && (Objects.equals(deliveryFailureType, DeliveryFailureType.HTTP_FAILURE) || exceptionClass.length() > DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH || !SIMPLE_CLASS_NAME.matcher(exceptionClass).matches())) {
             throw new IllegalArgumentException("Delivery attempt details are invalid");
         }
 

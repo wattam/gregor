@@ -47,13 +47,7 @@ class WebhookDeferralServiceTests {
     private final WebhookDeferralRecorder webhookDeferralRecorder = Mockito.mock(WebhookDeferralRecorder.class);
     private final EndpointProbeRecorder endpointProbeRecorder = Mockito.mock(EndpointProbeRecorder.class);
     private final Clock clock = Mockito.mock(Clock.class);
-    private final WebhookDeferralService webhookDeferralService = new WebhookDeferralService(
-            this.endpointCircuitBreakerRepository,
-            new EndpointProbeClaimService(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, CircuitBreakerPropertiesFixtures.create(), WebhookPropertiesFixtures.create(), this.clock),
-            this.webhookEventPublisher,
-            this.webhookDeferralRecorder,
-            this.clock
-    );
+    private final WebhookDeferralService webhookDeferralService = new WebhookDeferralService(this.endpointCircuitBreakerRepository, new EndpointProbeClaimService(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, CircuitBreakerPropertiesFixtures.create(), WebhookPropertiesFixtures.create(), this.clock), this.webhookEventPublisher, this.webhookDeferralRecorder, this.clock);
 
     @AfterEach
     void clearInterruption() {
@@ -81,28 +75,11 @@ class WebhookDeferralServiceTests {
     }
 
     private static Stream<Arguments> remainingTimes() {
-        return Stream.of(
-                Arguments.of("2026-01-02T00:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
-                Arguments.of("2026-01-01T13:00:00.001Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
-                Arguments.of("2026-01-01T13:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"),
-                Arguments.of("2026-01-01T12:59:59.999Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
-                Arguments.of("2026-01-01T12:25:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
-                Arguments.of("2026-01-01T12:10:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"),
-                Arguments.of("2026-01-01T12:09:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"),
-                Arguments.of("2026-01-01T12:01:00Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"),
-                Arguments.of("2026-01-01T12:00:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:00:59.999Z"),
-                Arguments.of("2026-01-01T12:00:00.001Z", "webhook-events-retry-1m", "2026-01-01T12:00:00.001Z")
-        );
+        return Stream.of(Arguments.of("2026-01-02T00:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"), Arguments.of("2026-01-01T13:00:00.001Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"), Arguments.of("2026-01-01T13:00:00Z", "webhook-events-retry-1h", "2026-01-01T13:00:00Z"), Arguments.of("2026-01-01T12:59:59.999Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"), Arguments.of("2026-01-01T12:25:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"), Arguments.of("2026-01-01T12:10:00Z", "webhook-events-retry-10m", "2026-01-01T12:10:00Z"), Arguments.of("2026-01-01T12:09:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"), Arguments.of("2026-01-01T12:01:00Z", "webhook-events-retry-1m", "2026-01-01T12:01:00Z"), Arguments.of("2026-01-01T12:00:59.999Z", "webhook-events-retry-1m", "2026-01-01T12:00:59.999Z"), Arguments.of("2026-01-01T12:00:00.001Z", "webhook-events-retry-1m", "2026-01-01T12:00:00.001Z"));
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "2026-01-01T13:00:00.001Z, webhook-events-retry-1h, 2026-01-01T13:00:00Z",
-            "2026-01-01T13:00:00Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z",
-            "2026-01-01T12:10:00.001Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z",
-            "2026-01-01T12:01:00.001Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z",
-            "2026-01-01T12:01:00Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z"
-    })
+    @CsvSource({"2026-01-01T13:00:00.001Z, webhook-events-retry-1h, 2026-01-01T13:00:00Z", "2026-01-01T13:00:00Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z", "2026-01-01T12:10:00.001Z, webhook-events-retry-10m, 2026-01-01T12:10:00Z", "2026-01-01T12:01:00.001Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z", "2026-01-01T12:01:00Z, webhook-events-retry-1m, 2026-01-01T12:01:00Z"})
     void keepsMillisecondEligibilityWithinTheCooldownForASubMillisecondClock(Instant openUntil, String expectedTopic, Instant expectedNextEligibleAt) {
         this.returnBreaker(openUntil);
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT.plusNanos(999_999));
@@ -200,25 +177,8 @@ class WebhookDeferralServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "false, 0, 0, 0, 0, , ",
-            "false, 1, 1, 0, 0, 2026-01-01T11:59:00Z, ",
-            "false, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ",
-            "false, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077",
-            "false, 2, 6, 1, 4, 2026-01-01T11:59:00Z, 00000000-0000-0000-0000-000000000077",
-            "true, 0, 0, 0, 0, , ",
-            "true, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ",
-            "true, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077"
-    })
-    void changesOnlyTheEligibilityOfInitialRetriedAndReplayedEvents(
-            boolean halfOpen,
-            int retryCount,
-            int deliveryAttemptCount,
-            int replayCount,
-            int generationStartAttemptCount,
-            Instant nextEligibleAt,
-            String replayCommandId
-    ) {
+    @CsvSource({"false, 0, 0, 0, 0, , ", "false, 1, 1, 0, 0, 2026-01-01T11:59:00Z, ", "false, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ", "false, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077", "false, 2, 6, 1, 4, 2026-01-01T11:59:00Z, 00000000-0000-0000-0000-000000000077", "true, 0, 0, 0, 0, , ", "true, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ", "true, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077"})
+    void changesOnlyTheEligibilityOfInitialRetriedAndReplayedEvents(boolean halfOpen, int retryCount, int deliveryAttemptCount, int replayCount, int generationStartAttemptCount, Instant nextEligibleAt, String replayCommandId) {
         Instant deferredUntil = Instant.parse("2026-01-01T12:00:30Z");
         if (halfOpen) {
             this.returnBlockedHalfOpenBreaker(deferredUntil);
@@ -298,10 +258,7 @@ class WebhookDeferralServiceTests {
     void reportsAFailedPublicationWithoutItsCauseOrARecord() {
         Mockito.doThrow(new IllegalStateException("private broker detail")).when(this.webhookEventPublisher).publish("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT);
 
-        Assertions.assertThatThrownBy(() -> this.webhookDeferralService.publishDeferral(new RetryPublication("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT)))
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Deferral publication failed [topic=webhook-events-retry-1h]")
-                .hasNoCause();
+        Assertions.assertThatThrownBy(() -> this.webhookDeferralService.publishDeferral(new RetryPublication("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT))).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Deferral publication failed [topic=webhook-events-retry-1h]").hasNoCause();
 
         Mockito.verifyNoInteractions(this.webhookDeferralRecorder);
     }
@@ -340,19 +297,6 @@ class WebhookDeferralServiceTests {
     }
 
     private static WebhookEvent event(int retryCount, int deliveryAttemptCount, int replayCount, int generationStartAttemptCount, Instant nextEligibleAt, String replayCommandId) {
-        return new WebhookEvent(
-                "00000000-0000-0000-0000-000000000003",
-                "order.created",
-                ENDPOINT_HEALTH_KEY.tenantId().toString(),
-                ENDPOINT_HEALTH_KEY.endpointId().toString(),
-                Instant.parse("2026-01-01T11:00:00Z"),
-                ByteBuffer.wrap(new byte[]{0, -1, 10, 32}),
-                retryCount,
-                nextEligibleAt,
-                deliveryAttemptCount,
-                replayCount,
-                generationStartAttemptCount,
-                replayCommandId
-        );
+        return new WebhookEvent("00000000-0000-0000-0000-000000000003", "order.created", ENDPOINT_HEALTH_KEY.tenantId().toString(), ENDPOINT_HEALTH_KEY.endpointId().toString(), Instant.parse("2026-01-01T11:00:00Z"), ByteBuffer.wrap(new byte[]{0, -1, 10, 32}), retryCount, nextEligibleAt, deliveryAttemptCount, replayCount, generationStartAttemptCount, replayCommandId);
     }
 }

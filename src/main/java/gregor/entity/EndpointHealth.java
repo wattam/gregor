@@ -3,16 +3,7 @@ package gregor.entity;
 import java.time.Instant;
 import java.util.List;
 
-public record EndpointHealth(
-        EndpointHealthKey endpointHealthKey,
-        long revision,
-        EndpointHealthState state,
-        Instant transitionedAt,
-        Instant newestAttemptedAt,
-        int consecutiveFailures,
-        int consecutiveSuccesses,
-        List<EndpointHealthSignal> signals
-) {
+public record EndpointHealth(EndpointHealthKey endpointHealthKey, long revision, EndpointHealthState state, Instant transitionedAt, Instant newestAttemptedAt, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> signals) {
 
     private static final int MAXIMUM_RECENT_FAILURES = 10;
 

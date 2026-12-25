@@ -50,20 +50,7 @@ public class WebhookService {
         UUID eventId = UUID.randomUUID();
         try {
             byte[] payloadBytes = this.objectMapper.writeValueAsBytes(eventIngestRequest.payload());
-            WebhookEvent webhookEvent = new WebhookEvent(
-                    eventId.toString(),
-                    eventIngestRequest.eventType(),
-                    this.webhookProperties.tenantId(),
-                    this.webhookProperties.endpointId(),
-                    Instant.now(this.clock),
-                    ByteBuffer.wrap(payloadBytes),
-                    0,
-                    null,
-                    0,
-                    0,
-                    0,
-                    null
-            );
+            WebhookEvent webhookEvent = new WebhookEvent(eventId.toString(), eventIngestRequest.eventType(), this.webhookProperties.tenantId(), this.webhookProperties.endpointId(), Instant.now(this.clock), ByteBuffer.wrap(payloadBytes), 0, null, 0, 0, 0, null);
             this.webhookEventPublisher.publish(WebhookRoute.WEBHOOK_EVENT_TOPIC, webhookEvent);
             return eventId;
         } catch (Exception exception) {
@@ -91,23 +78,7 @@ public class WebhookService {
 
     public void logDiscardedRetryEnvelope(@Body WebhookRouteMessage webhookRouteMessage, @Header(KafkaConstants.TOPIC) String topicName) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
-        log.error(
-                "Discarding malformed retry envelope [topic={}] [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]"
-                        + " [deliveryAttemptCount={}] [generationStartAttemptCount={}]"
-                        + " [retryCount={}] [replayCount={}] [nextEligibleAt={}] [maximumAttempts={}] [maximumPermittedWait={}]",
-                topicName,
-                webhookEvent.getEventId(),
-                StringUtils.isAsciiPrintable(webhookEvent.getEventType()),
-                webhookEvent.getTenantId(),
-                webhookEvent.getEndpointId(),
-                webhookEvent.getDeliveryAttemptCount(),
-                webhookEvent.getGenerationStartAttemptCount(),
-                webhookEvent.getRetryCount(),
-                webhookEvent.getReplayCount(),
-                webhookEvent.getNextEligibleAt(),
-                this.webhookProperties.maximumAttempts(),
-                this.kafkaConsumerProperties.maximumPermittedWait()
-        );
+        log.error("Discarding malformed retry envelope [topic={}] [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]" + " [deliveryAttemptCount={}] [generationStartAttemptCount={}]" + " [retryCount={}] [replayCount={}] [nextEligibleAt={}] [maximumAttempts={}] [maximumPermittedWait={}]", topicName, webhookEvent.getEventId(), StringUtils.isAsciiPrintable(webhookEvent.getEventType()), webhookEvent.getTenantId(), webhookEvent.getEndpointId(), webhookEvent.getDeliveryAttemptCount(), webhookEvent.getGenerationStartAttemptCount(), webhookEvent.getRetryCount(), webhookEvent.getReplayCount(), webhookEvent.getNextEligibleAt(), this.webhookProperties.maximumAttempts(), this.kafkaConsumerProperties.maximumPermittedWait());
     }
 
     public Duration eligibilityWait(@Body WebhookRouteMessage webhookRouteMessage) {
@@ -134,19 +105,7 @@ public class WebhookService {
 
     public void logDiscardedEnvelope(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
-        log.error(
-                "Discarding webhook event with impossible delivery state [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]"
-                        + " [deliveryAttemptCount={}] [generationStartAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]",
-                webhookEvent.getEventId(),
-                StringUtils.isAsciiPrintable(webhookEvent.getEventType()),
-                webhookEvent.getTenantId(),
-                webhookEvent.getEndpointId(),
-                webhookEvent.getDeliveryAttemptCount(),
-                webhookEvent.getGenerationStartAttemptCount(),
-                webhookEvent.getRetryCount(),
-                webhookEvent.getReplayCount(),
-                this.webhookProperties.maximumAttempts()
-        );
+        log.error("Discarding webhook event with impossible delivery state [eventId={}] [eventTypeAsciiPrintable={}] [tenantId={}] [endpointId={}]" + " [deliveryAttemptCount={}] [generationStartAttemptCount={}] [retryCount={}] [replayCount={}] [maximumAttempts={}]", webhookEvent.getEventId(), StringUtils.isAsciiPrintable(webhookEvent.getEventType()), webhookEvent.getTenantId(), webhookEvent.getEndpointId(), webhookEvent.getDeliveryAttemptCount(), webhookEvent.getGenerationStartAttemptCount(), webhookEvent.getRetryCount(), webhookEvent.getReplayCount(), this.webhookProperties.maximumAttempts());
     }
 
     public WebhookRouteMessage sendWebhookEvent(@Body WebhookRouteMessage webhookRouteMessage) {
@@ -159,15 +118,7 @@ public class WebhookService {
     public DeliveryAttempt createAttempt(@Body WebhookRouteMessage webhookRouteMessage) {
         WebhookEvent webhookEvent = webhookRouteMessage.webhookEvent();
         DeliveryAttemptResult deliveryAttemptResult = webhookRouteMessage.deliveryAttemptResult();
-        return DeliveryAttemptRecord
-                .builder(webhookEvent, UUID.randomUUID())
-                .setOutcome(mapOutcome(deliveryAttemptResult.outcome()))
-                .setHttpStatus(deliveryAttemptResult.httpStatus())
-                .setLatencyMs(deliveryAttemptResult.latencyMs())
-                .setAttemptedAt(deliveryAttemptResult.attemptedAt())
-                .setDetails(deliveryAttemptResult.details())
-                .setDeadLettered(this.requiresDeadLetter(webhookRouteMessage))
-                .build();
+        return DeliveryAttemptRecord.builder(webhookEvent, UUID.randomUUID()).setOutcome(mapOutcome(deliveryAttemptResult.outcome())).setHttpStatus(deliveryAttemptResult.httpStatus()).setLatencyMs(deliveryAttemptResult.latencyMs()).setAttemptedAt(deliveryAttemptResult.attemptedAt()).setDetails(deliveryAttemptResult.details()).setDeadLettered(this.requiresDeadLetter(webhookRouteMessage)).build();
     }
 
     public boolean requiresDeadLetter(@Body WebhookRouteMessage webhookRouteMessage) {

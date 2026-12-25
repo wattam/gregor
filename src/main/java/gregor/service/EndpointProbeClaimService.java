@@ -63,9 +63,7 @@ public class EndpointProbeClaimService {
             if (blockedUntil.isPresent()) {
                 return Optional.of(new DeferralTarget(readAt, blockedUntil.get()));
             }
-            EndpointCircuitBreaker claimedEndpointCircuitBreaker = storedEndpointCircuitBreaker
-                    .withRevision(storedEndpointCircuitBreaker.revision() + 1L)
-                    .withProbeClaims(EndpointProbeClaimPolicy.addClaim(storedEndpointProbeClaims, newEndpointProbeClaim, readAt));
+            EndpointCircuitBreaker claimedEndpointCircuitBreaker = storedEndpointCircuitBreaker.withRevision(storedEndpointCircuitBreaker.revision() + 1L).withProbeClaims(EndpointProbeClaimPolicy.addClaim(storedEndpointProbeClaims, newEndpointProbeClaim, readAt));
             if (this.endpointCircuitBreakerRepository.replace(claimedEndpointCircuitBreaker, storedEndpointCircuitBreaker.revision())) {
                 return this.confirmClaim(webhookEvent, newEndpointProbeClaim);
             }
@@ -74,13 +72,7 @@ public class EndpointProbeClaimService {
     }
 
     private EndpointProbeClaim createClaim(WebhookEvent webhookEvent, UUID claimToken, Instant readAt) {
-        return new EndpointProbeClaim(
-                webhookEvent.getEventId(),
-                webhookEvent.getReplayCount(),
-                webhookEvent.getDeliveryAttemptCount() + 1,
-                claimToken,
-                EndpointProbeClaimPolicy.expiresAt(readAt, EndpointProbeClaimPolicy.hold(this.circuitBreakerProperties.cooldown(), this.webhookProperties.responseTimeout()))
-        );
+        return new EndpointProbeClaim(webhookEvent.getEventId(), webhookEvent.getReplayCount(), webhookEvent.getDeliveryAttemptCount() + 1, claimToken, EndpointProbeClaimPolicy.expiresAt(readAt, EndpointProbeClaimPolicy.hold(this.circuitBreakerProperties.cooldown(), this.webhookProperties.responseTimeout())));
     }
 
     private Optional<DeferralTarget> confirmClaim(WebhookEvent webhookEvent, EndpointProbeClaim endpointProbeClaim) {

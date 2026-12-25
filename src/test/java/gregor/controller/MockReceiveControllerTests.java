@@ -42,15 +42,7 @@ class MockReceiveControllerTests {
     }
 
     @ParameterizedTest
-    @CsvSource(
-            delimiter = ';',
-            value = {
-                    "9700; v1,frGBmgvLTg1Jhj+uyNMk+nL0i3c62WLsp1ubrnt/F/k=; 204",
-                    "10300; v1,O3x8IY5aV6ufrCJ9bwSJ5mliiGXS1Ss+ch/f19qhn3I=; 204",
-                    "9699; v1,kCxl03KBaRYtieFBHfYxo/JFy1EnPgvX3nEZ8jTwjis=; 401",
-                    "10301; v1,57M8GjKjTlVx1aEr2Z86344uI4Mdq+mTc11Vz35p+z0=; 401"
-            }
-    )
+    @CsvSource(delimiter = ';', value = {"9700; v1,frGBmgvLTg1Jhj+uyNMk+nL0i3c62WLsp1ubrnt/F/k=; 204", "10300; v1,O3x8IY5aV6ufrCJ9bwSJ5mliiGXS1Ss+ch/f19qhn3I=; 204", "9699; v1,kCxl03KBaRYtieFBHfYxo/JFy1EnPgvX3nEZ8jTwjis=; 401", "10301; v1,57M8GjKjTlVx1aEr2Z86344uI4Mdq+mTc11Vz35p+z0=; 401"})
     void acceptsInclusiveTimestampBoundaryAndRejectsStaleOrFutureMetadata(String timestamp, String signature, int expectedStatus) throws Exception {
         MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(10_000L));
         byte[] bodyBytes = "{}".getBytes(StandardCharsets.UTF_8);
@@ -59,22 +51,7 @@ class MockReceiveControllerTests {
     }
 
     @ParameterizedTest
-    @CsvSource(
-            delimiter = ';',
-            nullValues = "NULL",
-            value = {
-                    "event-123; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 204",
-                    "NULL; NULL; NULL; 401",
-                    "NULL; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
-                    "event-123; NULL; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
-                    "event-123; 1000; NULL; 401",
-                    "event-123; not-a-number; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
-                    "event-123; 9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
-                    "event-123; -9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401",
-                    "event-123; 1000; v1,not-base64!; 401",
-                    "different-event; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401"
-            }
-    )
+    @CsvSource(delimiter = ';', nullValues = "NULL", value = {"event-123; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 204", "NULL; NULL; NULL; 401", "NULL; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401", "event-123; NULL; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401", "event-123; 1000; NULL; 401", "event-123; not-a-number; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401", "event-123; 9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401", "event-123; -9223372036854775808; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401", "event-123; 1000; v1,not-base64!; 401", "different-event; 1000; v1,z8GHfVsj3g1KawkXIgxJQG6bopdUJtaKNDriAftHrTc=; 401"})
     void returnsAnEmptyResponseWhoseStatusReflectsTheWebhookMetadata(String webhookId, String timestamp, String signature, int expectedStatus) throws Exception {
         MockMvc mockMvc = receiverMockMvc(Instant.ofEpochSecond(1_000L));
 

@@ -53,21 +53,9 @@ class EndpointProbeClaimPolicyTests {
 
     // The stored claims are not in expiry order.
     @ParameterizedTest
-    @CsvSource({
-            "2026-01-01T12:01:00Z, 1, 2026-01-01T12:01:30Z",
-            "2026-01-01T12:01:00Z, 2, 2026-01-01T12:01:20Z",
-            "2026-01-01T12:01:00Z, 3, 2026-01-01T12:01:10Z",
-            "2026-01-01T12:01:00Z, 4, ",
-            "2026-01-01T12:01:10Z, 1, 2026-01-01T12:01:30Z",
-            "2026-01-01T12:01:10Z, 2, 2026-01-01T12:01:20Z",
-            "2026-01-01T12:01:10Z, 3, "
-    })
+    @CsvSource({"2026-01-01T12:01:00Z, 1, 2026-01-01T12:01:30Z", "2026-01-01T12:01:00Z, 2, 2026-01-01T12:01:20Z", "2026-01-01T12:01:00Z, 3, 2026-01-01T12:01:10Z", "2026-01-01T12:01:00Z, 4, ", "2026-01-01T12:01:10Z, 1, 2026-01-01T12:01:30Z", "2026-01-01T12:01:10Z, 2, 2026-01-01T12:01:20Z", "2026-01-01T12:01:10Z, 3, "})
     void blocksUntilASlotIsFreeUnderTheCurrentLimit(Instant readAt, int maximumProbes, Instant expectedBlockedUntil) {
-        List<EndpointProbeClaim> endpointProbeClaims = List.of(
-                EndpointProbeClaimFixtures.claim(1, Instant.parse("2026-01-01T12:01:20Z")),
-                EndpointProbeClaimFixtures.claim(2, Instant.parse("2026-01-01T12:01:30Z")),
-                EndpointProbeClaimFixtures.claim(3, Instant.parse("2026-01-01T12:01:10Z"))
-        );
+        List<EndpointProbeClaim> endpointProbeClaims = List.of(EndpointProbeClaimFixtures.claim(1, Instant.parse("2026-01-01T12:01:20Z")), EndpointProbeClaimFixtures.claim(2, Instant.parse("2026-01-01T12:01:30Z")), EndpointProbeClaimFixtures.claim(3, Instant.parse("2026-01-01T12:01:10Z")));
 
         Assertions.assertThat(EndpointProbeClaimPolicy.findBlockedUntil(endpointProbeClaims, NEW_ENDPOINT_PROBE_CLAIM, readAt, maximumProbes)).isEqualTo(Optional.ofNullable(expectedBlockedUntil));
     }
@@ -98,8 +86,7 @@ class EndpointProbeClaimPolicyTests {
         EndpointProbeClaim expiredEndpointProbeClaim = EndpointProbeClaimFixtures.claim(2, READ_AT);
         EndpointProbeClaim earlierEndpointProbeClaim = EndpointProbeClaimFixtures.claim(3, READ_AT.plusMillis(1));
 
-        Assertions.assertThat(EndpointProbeClaimPolicy.addClaim(List.of(laterEndpointProbeClaim, expiredEndpointProbeClaim, earlierEndpointProbeClaim), NEW_ENDPOINT_PROBE_CLAIM, READ_AT))
-                .containsExactly(laterEndpointProbeClaim, earlierEndpointProbeClaim, NEW_ENDPOINT_PROBE_CLAIM);
+        Assertions.assertThat(EndpointProbeClaimPolicy.addClaim(List.of(laterEndpointProbeClaim, expiredEndpointProbeClaim, earlierEndpointProbeClaim), NEW_ENDPOINT_PROBE_CLAIM, READ_AT)).containsExactly(laterEndpointProbeClaim, earlierEndpointProbeClaim, NEW_ENDPOINT_PROBE_CLAIM);
     }
 
     @ParameterizedTest

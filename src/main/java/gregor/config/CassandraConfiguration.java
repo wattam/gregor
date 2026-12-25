@@ -29,13 +29,6 @@ public class CassandraConfiguration {
 
     @Bean
     public DriverConfigLoaderBuilderCustomizer cassandraDriverConfigLoaderBuilderCustomizer() {
-        return programmaticDriverConfigLoaderBuilder -> programmaticDriverConfigLoaderBuilder
-                .withString(DefaultDriverOption.REQUEST_CONSISTENCY, DefaultConsistencyLevel.LOCAL_QUORUM.name())
-                .withString(DefaultDriverOption.REQUEST_SERIAL_CONSISTENCY, DefaultConsistencyLevel.LOCAL_SERIAL.name())
-                .withBoolean(DefaultDriverOption.REQUEST_DEFAULT_IDEMPOTENCE, false)
-                .withStringList(DefaultDriverOption.REQUEST_TRACKER_CLASSES, List.of())
-                .withBoolean(DefaultDriverOption.REQUEST_LOG_WARNINGS, false)
-                .withClass(DefaultDriverOption.RETRY_POLICY_CLASS, FallthroughRetryPolicy.class)
-                .withClass(DefaultDriverOption.SPECULATIVE_EXECUTION_POLICY_CLASS, NoSpeculativeExecutionPolicy.class);
+        return programmaticDriverConfigLoaderBuilder -> programmaticDriverConfigLoaderBuilder.withString(DefaultDriverOption.REQUEST_CONSISTENCY, DefaultConsistencyLevel.LOCAL_QUORUM.name()).withString(DefaultDriverOption.REQUEST_SERIAL_CONSISTENCY, DefaultConsistencyLevel.LOCAL_SERIAL.name()).withBoolean(DefaultDriverOption.REQUEST_DEFAULT_IDEMPOTENCE, false).withStringList(DefaultDriverOption.REQUEST_TRACKER_CLASSES, List.of()).withBoolean(DefaultDriverOption.REQUEST_LOG_WARNINGS, false).withClass(DefaultDriverOption.RETRY_POLICY_CLASS, FallthroughRetryPolicy.class).withClass(DefaultDriverOption.SPECULATIVE_EXECUTION_POLICY_CLASS, NoSpeculativeExecutionPolicy.class);
     }
 }

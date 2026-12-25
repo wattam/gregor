@@ -15,22 +15,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 @Table("dead_letter_occurrence")
-public record DeadLetterOccurrence(
-        @PrimaryKey DeadLetterOccurrenceKey deadLetterOccurrenceKey,
-        @Column("occurrence_id") @Nullable UUID occurrenceId,
-        @Column("target_tenant_id") @Nullable UUID targetTenantId,
-        @Column("target_event_id") @Nullable UUID targetEventId,
-        @Column("target_endpoint_id") @Nullable UUID targetEndpointId,
-        @Column("target_replay_count") @Nullable Integer targetReplayCount,
-        @Column("writer_schema_id") @Nullable Integer writerSchemaId,
-        @Column("datum_bytes") @Nullable ByteBuffer datumBytes,
-        @Column("delivery_attempt_count") @Nullable Integer deliveryAttemptCount,
-        @Column("replay_datum_size") @Nullable Integer replayDatumSize,
-        @Column("replay_counters_valid") @Nullable Boolean replayCountersValid,
-        @Column("dead_lettered_at") @Nullable Instant deadLetteredAt,
-        @Column("expires_epoch_second") @Nullable Long expiresEpochSecond,
-        @Column("expires_nano") @Nullable Integer expiresNano
-) {
+public record DeadLetterOccurrence(@PrimaryKey DeadLetterOccurrenceKey deadLetterOccurrenceKey, @Column("occurrence_id") @Nullable UUID occurrenceId, @Column("target_tenant_id") @Nullable UUID targetTenantId, @Column("target_event_id") @Nullable UUID targetEventId, @Column("target_endpoint_id") @Nullable UUID targetEndpointId, @Column("target_replay_count") @Nullable Integer targetReplayCount, @Column("writer_schema_id") @Nullable Integer writerSchemaId, @Column("datum_bytes") @Nullable ByteBuffer datumBytes, @Column("delivery_attempt_count") @Nullable Integer deliveryAttemptCount, @Column("replay_datum_size") @Nullable Integer replayDatumSize, @Column("replay_counters_valid") @Nullable Boolean replayCountersValid, @Column("dead_lettered_at") @Nullable Instant deadLetteredAt, @Column("expires_epoch_second") @Nullable Long expiresEpochSecond, @Column("expires_nano") @Nullable Integer expiresNano) {
 
     @PersistenceCreator
     public DeadLetterOccurrence {
@@ -39,33 +24,8 @@ public record DeadLetterOccurrence(
         }
     }
 
-    public DeadLetterOccurrence(
-            UUID occurrenceId,
-            DeliveryKey deliveryKey,
-            int replayCount,
-            StoredWebhookEnvelope storedWebhookEnvelope,
-            int deliveryAttemptCount,
-            int replayDatumSize,
-            boolean replayCountersValid,
-            Instant deadLetteredAt,
-            Instant expiresAt
-    ) {
-        this(
-                DeadLetterOccurrenceKey.canonical(deliveryKey, replayCount),
-                occurrenceId,
-                null,
-                null,
-                null,
-                null,
-                storedWebhookEnvelope.writerSchemaId(),
-                storedWebhookEnvelope.datumBuffer(),
-                deliveryAttemptCount,
-                replayDatumSize,
-                replayCountersValid,
-                deadLetteredAt,
-                expiresAt.getEpochSecond(),
-                expiresAt.getNano()
-        );
+    public DeadLetterOccurrence(UUID occurrenceId, DeliveryKey deliveryKey, int replayCount, StoredWebhookEnvelope storedWebhookEnvelope, int deliveryAttemptCount, int replayDatumSize, boolean replayCountersValid, Instant deadLetteredAt, Instant expiresAt) {
+        this(DeadLetterOccurrenceKey.canonical(deliveryKey, replayCount), occurrenceId, null, null, null, null, storedWebhookEnvelope.writerSchemaId(), storedWebhookEnvelope.datumBuffer(), deliveryAttemptCount, replayDatumSize, replayCountersValid, deadLetteredAt, expiresAt.getEpochSecond(), expiresAt.getNano());
     }
 
     @Override

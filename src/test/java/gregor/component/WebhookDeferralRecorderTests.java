@@ -26,24 +26,9 @@ import java.time.Instant;
 class WebhookDeferralRecorderTests {
 
     private static final String COUNTER_NAME = "gregor.webhook.delivery.deferrals";
-    private static final WebhookEvent WEBHOOK_EVENT = new WebhookEvent(
-            "00000000-0000-0000-0000-000000000003",
-            "private-event-type",
-            "00000000-0000-0000-0000-000000000001",
-            "00000000-0000-0000-0000-000000000002",
-            Instant.parse("2026-01-01T11:00:00Z"),
-            ByteBuffer.wrap("private payload".getBytes(StandardCharsets.UTF_8)),
-            2,
-            Instant.parse("2026-01-01T12:10:00.123Z"),
-            6,
-            1,
-            4,
-            "00000000-0000-0000-0000-000000000077"
-    );
-    private static final String DEFERRAL_MESSAGE = "Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000003] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]"
-            + " [retryCount=2] [replayCount=1] [topic=webhook-events-retry-10m] [nextEligibleAt=2026-01-01T12:10:00.123Z]";
-    private static final String UNREADABLE_MESSAGE = "Endpoint circuit breaker state is unreadable, delivering as CLOSED [eventId=00000000-0000-0000-0000-000000000003]"
-            + " [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]";
+    private static final WebhookEvent WEBHOOK_EVENT = new WebhookEvent("00000000-0000-0000-0000-000000000003", "private-event-type", "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", Instant.parse("2026-01-01T11:00:00Z"), ByteBuffer.wrap("private payload".getBytes(StandardCharsets.UTF_8)), 2, Instant.parse("2026-01-01T12:10:00.123Z"), 6, 1, 4, "00000000-0000-0000-0000-000000000077");
+    private static final String DEFERRAL_MESSAGE = "Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000003] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]" + " [retryCount=2] [replayCount=1] [topic=webhook-events-retry-10m] [nextEligibleAt=2026-01-01T12:10:00.123Z]";
+    private static final String UNREADABLE_MESSAGE = "Endpoint circuit breaker state is unreadable, delivering as CLOSED [eventId=00000000-0000-0000-0000-000000000003]" + " [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]";
 
     @SuppressWarnings("LoggerInitializedWithForeignClass")
     private final Logger logger = (Logger) LoggerFactory.getLogger(WebhookDeferralRecorder.class);
@@ -93,10 +78,7 @@ class WebhookDeferralRecorderTests {
     void writesOneFixedWarningWhenTheCounterFails() {
         new WebhookDeferralRecorder(MeterRegistryFixtures.failing()).recordDeferral(new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
 
-        Assertions.assertThat(this.listAppender.list).satisfiesExactly(
-                loggingEvent -> assertLog(loggingEvent, Level.INFO, DEFERRAL_MESSAGE),
-                loggingEvent -> assertLog(loggingEvent, Level.WARN, "Webhook delivery deferral metric was not recorded")
-        );
+        Assertions.assertThat(this.listAppender.list).satisfiesExactly(loggingEvent -> assertLog(loggingEvent, Level.INFO, DEFERRAL_MESSAGE), loggingEvent -> assertLog(loggingEvent, Level.WARN, "Webhook delivery deferral metric was not recorded"));
     }
 
     @Test

@@ -68,22 +68,14 @@ class EndpointCircuitBreakerTransitionRecorderTests {
     private static Stream<Arguments> transitions() {
         Instant recoveredAt = OPENED_AT.plusSeconds(70);
         EndpointCircuitBreaker closedEndpointCircuitBreaker = EndpointCircuitBreakerFixtures.closed(ENDPOINT_HEALTH_KEY, 2L, recoveredAt);
-        return Stream.of(
-                Arguments.of(null, OPEN_ENDPOINT_CIRCUIT_BREAKER, "CLOSED", "OPEN"),
-                Arguments.of(closedEndpointCircuitBreaker, EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 3L, recoveredAt.plusSeconds(60), recoveredAt.plusSeconds(120)), "CLOSED", "OPEN"),
-                Arguments.of(OPEN_ENDPOINT_CIRCUIT_BREAKER, EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 2L, recoveredAt, recoveredAt.plusSeconds(60)), "HALF_OPEN", "OPEN"),
-                Arguments.of(OPEN_ENDPOINT_CIRCUIT_BREAKER, closedEndpointCircuitBreaker, "HALF_OPEN", "CLOSED")
-        );
+        return Stream.of(Arguments.of(null, OPEN_ENDPOINT_CIRCUIT_BREAKER, "CLOSED", "OPEN"), Arguments.of(closedEndpointCircuitBreaker, EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 3L, recoveredAt.plusSeconds(60), recoveredAt.plusSeconds(120)), "CLOSED", "OPEN"), Arguments.of(OPEN_ENDPOINT_CIRCUIT_BREAKER, EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 2L, recoveredAt, recoveredAt.plusSeconds(60)), "HALF_OPEN", "OPEN"), Arguments.of(OPEN_ENDPOINT_CIRCUIT_BREAKER, closedEndpointCircuitBreaker, "HALF_OPEN", "CLOSED"));
     }
 
     @Test
     void writesOneFixedWarningWhenTheCounterFails() {
         new EndpointCircuitBreakerTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, OPEN_ENDPOINT_CIRCUIT_BREAKER);
 
-        Assertions.assertThat(this.listAppender.list).satisfiesExactly(
-                loggingEvent -> assertLog(loggingEvent, Level.INFO, MESSAGE_PREFIX + "[from=CLOSED] [to=OPEN]"),
-                loggingEvent -> assertLog(loggingEvent, Level.WARN, "Endpoint circuit breaker transition metric was not recorded")
-        );
+        Assertions.assertThat(this.listAppender.list).satisfiesExactly(loggingEvent -> assertLog(loggingEvent, Level.INFO, MESSAGE_PREFIX + "[from=CLOSED] [to=OPEN]"), loggingEvent -> assertLog(loggingEvent, Level.WARN, "Endpoint circuit breaker transition metric was not recorded"));
     }
 
     @Test

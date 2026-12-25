@@ -38,13 +38,7 @@ class ImpossibleDeliveryStateIntegrationTests {
     private static final int MAXIMUM_ATTEMPTS = 4;
     private static final String TENANT_ID = "00000000-0000-0000-0000-000000000001";
     private static final String PAYLOAD_MARKER = "impossible-state-payload-marker";
-    private static final String[] DOWNSTREAM_TOPICS = {
-            WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC,
-            "webhook-events-retry-1m",
-            "webhook-events-retry-10m",
-            "webhook-events-retry-1h",
-            WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC
-    };
+    private static final String[] DOWNSTREAM_TOPICS = {WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC, "webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h", WebhookRoute.WEBHOOK_EVENT_DEAD_LETTER_TOPIC};
     private static final WebhookTestReceiver WEBHOOK_TEST_RECEIVER = WebhookTestReceiver.start(204);
 
     // JUnit creates one instance per test invocation, so no breaker state is shared.
@@ -74,13 +68,7 @@ class ImpossibleDeliveryStateIntegrationTests {
 
     @Test
     void discardsInvalidSourceEnvelopesWithoutDeliveryAndCommitsTheirOffsets() throws Exception {
-        List<WebhookEvent> impossibleEvents = List.of(
-                this.event("delivery.🚀", 0, 0, 0, null),
-                this.event("exhausted-attempt-count.test", MAXIMUM_ATTEMPTS, 0, 0, null),
-                this.event("negative-attempt-count.test", -1, 0, 0, null),
-                this.event("negative-retry-count.test", 0, -1, 0, null),
-                this.event("negative-replay-count.test", 0, 0, -1, null)
-        );
+        List<WebhookEvent> impossibleEvents = List.of(this.event("delivery.🚀", 0, 0, 0, null), this.event("exhausted-attempt-count.test", MAXIMUM_ATTEMPTS, 0, 0, null), this.event("negative-attempt-count.test", -1, 0, 0, null), this.event("negative-retry-count.test", 0, -1, 0, null), this.event("negative-replay-count.test", 0, 0, -1, null));
         TopicPartition topicPartition = new TopicPartition(WebhookRoute.WEBHOOK_EVENT_TOPIC, 0);
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> downstreamOffsetsBefore = KafkaTestRecords.endOffsets(adminClient, DOWNSTREAM_TOPICS);
@@ -94,14 +82,7 @@ class ImpossibleDeliveryStateIntegrationTests {
     @Test
     void discardsMalformedRetryEnvelopesWithoutDeliveryOrDownstreamPublicationAndCommitsOffsets() throws Exception {
         Instant now = Instant.now();
-        List<RetryRecord> malformedRetryRecords = List.of(
-                new RetryRecord("webhook-events-retry-1m", this.event("retry-exhausted.test", MAXIMUM_ATTEMPTS, 0, 0, now)),
-                new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-attempt-count.test", -1, 0, 0, now)),
-                new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-retry-count.test", 0, -1, 0, now)),
-                new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-replay-count.test", 0, 0, -1, now)),
-                new RetryRecord("webhook-events-retry-10m", this.event("retry-null-eligibility.test", 0, 0, 0, null)),
-                new RetryRecord("webhook-events-retry-1h", this.event("retry-distant-eligibility.test", 0, 0, 0, now.plus(Duration.ofHours(2))))
-        );
+        List<RetryRecord> malformedRetryRecords = List.of(new RetryRecord("webhook-events-retry-1m", this.event("retry-exhausted.test", MAXIMUM_ATTEMPTS, 0, 0, now)), new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-attempt-count.test", -1, 0, 0, now)), new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-retry-count.test", 0, -1, 0, now)), new RetryRecord("webhook-events-retry-1m", this.event("retry-negative-replay-count.test", 0, 0, -1, now)), new RetryRecord("webhook-events-retry-10m", this.event("retry-null-eligibility.test", 0, 0, 0, null)), new RetryRecord("webhook-events-retry-1h", this.event("retry-distant-eligibility.test", 0, 0, 0, now.plus(Duration.ofHours(2)))));
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> expectedDownstreamOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, DOWNSTREAM_TOPICS));
             for (RetryRecord malformedRetryRecord : malformedRetryRecords) {
@@ -121,13 +102,7 @@ class ImpossibleDeliveryStateIntegrationTests {
 
         WEBHOOK_TEST_RECEIVER.awaitRequests(eligibleLaterWebhookEvent.getEventId(), 1);
         Map<String, Object> attemptColumns = this.awaitAttemptRow(eligibleLaterWebhookEvent.getEventId());
-        Assertions.assertThat(attemptColumns)
-                .containsEntry("attempt_number", 1)
-                .containsEntry("outcome", "SUCCEEDED")
-                .containsEntry("http_status", 204)
-                .containsEntry("retry_count", 0)
-                .containsEntry("replay_count", 0)
-                .containsEntry("dead_lettered", false);
+        Assertions.assertThat(attemptColumns).containsEntry("attempt_number", 1).containsEntry("outcome", "SUCCEEDED").containsEntry("http_status", 204).containsEntry("retry_count", 0).containsEntry("replay_count", 0).containsEntry("dead_lettered", false);
     }
 
     @Test
@@ -158,20 +133,7 @@ class ImpossibleDeliveryStateIntegrationTests {
     }
 
     private WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
-        return new WebhookEvent(
-                UUID.randomUUID().toString(),
-                eventType,
-                TENANT_ID,
-                this.endpointId.toString(),
-                Instant.now(),
-                ByteBuffer.wrap(("{\"private\":\"" + PAYLOAD_MARKER + "\"}").getBytes(StandardCharsets.UTF_8)),
-                retryCount,
-                nextEligibleAt,
-                deliveryAttemptCount,
-                replayCount,
-                0,
-                null
-        );
+        return new WebhookEvent(UUID.randomUUID().toString(), eventType, TENANT_ID, this.endpointId.toString(), Instant.now(), ByteBuffer.wrap(("{\"private\":\"" + PAYLOAD_MARKER + "\"}").getBytes(StandardCharsets.UTF_8)), retryCount, nextEligibleAt, deliveryAttemptCount, replayCount, 0, null);
     }
 
     private record RetryRecord(String topic, WebhookEvent webhookEvent) {}

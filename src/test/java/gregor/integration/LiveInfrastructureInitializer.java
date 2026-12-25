@@ -10,13 +10,7 @@ final class LiveInfrastructureInitializer implements ApplicationContextInitializ
     @Override
     public void initialize(@NonNull ConfigurableApplicationContext applicationContext) {
         String brokers = KafkaTestRecords.brokers();
-        TestPropertyValues.of(
-                "spring.kafka.bootstrap-servers=" + brokers,
-                "camel.component.kafka.brokers=" + brokers,
-                // A stopping consumer finishes its current poll and fetch first.
-                "camel.component.kafka.poll-timeout-ms=100",
-                "camel.component.kafka.fetch-wait-max-ms=50",
-                "spring.cassandra.config=classpath:" + LiveTestApplication.CASSANDRA_DRIVER_CONFIG + ".conf"
-        ).applyTo(applicationContext);
+        // A stopping consumer finishes its current poll and fetch first.
+        TestPropertyValues.of("spring.kafka.bootstrap-servers=" + brokers, "camel.component.kafka.brokers=" + brokers, "camel.component.kafka.poll-timeout-ms=100", "camel.component.kafka.fetch-wait-max-ms=50", "spring.cassandra.config=classpath:" + LiveTestApplication.CASSANDRA_DRIVER_CONFIG + ".conf").applyTo(applicationContext);
     }
 }

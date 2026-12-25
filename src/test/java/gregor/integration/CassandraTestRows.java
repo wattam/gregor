@@ -82,49 +82,19 @@ final class CassandraTestRows {
     }
 
     List<Row> canonicalRows(DeliveryKey deliveryKey) {
-        return this.query(
-                "SELECT replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, delivery_attempt_count, replay_datum_size, replay_counters_valid, "
-                        + "TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at FROM " + this.table("dead_letter_occurrence")
-                        + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ?",
-                DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId()),
-                deliveryKey.eventId(),
-                deliveryKey.tenantId(),
-                deliveryKey.endpointId()
-        );
+        return this.query("SELECT replay_count, occurrence_id, writer_schema_id, datum_bytes, dead_lettered_at, expires_epoch_second, expires_nano, delivery_attempt_count, replay_datum_size, replay_counters_valid, " + "TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ?", DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId()), deliveryKey.eventId(), deliveryKey.tenantId(), deliveryKey.endpointId());
     }
 
     List<Row> locatorRows(UUID occurrenceId) {
-        return this.query(
-                "SELECT target_event_id, target_tenant_id, target_endpoint_id, target_replay_count, TTL(target_replay_count) AS ttl, WRITETIME(target_replay_count) AS written_at FROM " + this.table("dead_letter_occurrence")
-                        + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ? AND replay_count = -1",
-                DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                occurrenceId,
-                ZERO_ID,
-                ZERO_ID
-        );
+        return this.query("SELECT target_event_id, target_tenant_id, target_endpoint_id, target_replay_count, TTL(target_replay_count) AS ttl, WRITETIME(target_replay_count) AS written_at FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ? AND replay_count = -1", DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId, ZERO_ID, ZERO_ID);
     }
 
     List<Row> locatorRowsForEvent(UUID eventId) {
-        return this.query("SELECT target_event_id FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 1", DeadLetterOccurrenceIds.bucketForEvent(eventId))
-                .stream()
-                .filter(row -> Objects.equals(row.getUuid("target_event_id"), eventId))
-                .toList();
+        return this.query("SELECT target_event_id FROM " + this.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 1", DeadLetterOccurrenceIds.bucketForEvent(eventId)).stream().filter(row -> Objects.equals(row.getUuid("target_event_id"), eventId)).toList();
     }
 
     void insertLocator(UUID occurrenceId, UUID targetEventId, Integer targetReplayCount, int ttl) {
-        this.query(
-                "INSERT INTO " + this.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count, target_tenant_id, target_event_id, target_endpoint_id, target_replay_count)"
-                        + " VALUES (?, 1, ?, ?, ?, -1, ?, ?, ?, ?) USING TTL ?",
-                DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                occurrenceId,
-                ZERO_ID,
-                ZERO_ID,
-                TENANT_ID,
-                targetEventId,
-                ENDPOINT_ID,
-                targetReplayCount,
-                ttl
-        );
+        this.query("INSERT INTO " + this.table("dead_letter_occurrence") + " (bucket, row_kind, row_id, key_tenant_id, key_endpoint_id, replay_count, target_tenant_id, target_event_id, target_endpoint_id, target_replay_count)" + " VALUES (?, 1, ?, ?, ?, -1, ?, ?, ?, ?) USING TTL ?", DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId, ZERO_ID, ZERO_ID, TENANT_ID, targetEventId, ENDPOINT_ID, targetReplayCount, ttl);
     }
 
     Map<String, Object> healthRow(EndpointHealthKey endpointHealthKey) {
@@ -132,8 +102,7 @@ final class CassandraTestRows {
     }
 
     List<Map<String, Object>> healthRows(EndpointHealthKey endpointHealthKey) {
-        String cql = "SELECT revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_health")
-                + " WHERE tenant_id = ? AND endpoint_id = ?";
+        String cql = "SELECT revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_health") + " WHERE tenant_id = ? AND endpoint_id = ?";
         return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
     }
 
@@ -146,8 +115,7 @@ final class CassandraTestRows {
     }
 
     List<Map<String, Object>> circuitBreakerRows(EndpointHealthKey endpointHealthKey) {
-        String cql = "SELECT revision, state, opened_at, open_until, closed_at, probe_claims, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_circuit_breaker")
-                + " WHERE tenant_id = ? AND endpoint_id = ?";
+        String cql = "SELECT revision, state, opened_at, open_until, closed_at, probe_claims, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_circuit_breaker") + " WHERE tenant_id = ? AND endpoint_id = ?";
         return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
     }
 
@@ -205,13 +173,7 @@ final class CassandraTestRows {
     }
 
     static List<Statement<?>> observedStatements(CqlSession cqlSession) {
-        return Mockito
-                .mockingDetails(cqlSession)
-                .getInvocations()
-                .stream()
-                .filter(invocation -> Objects.equals(invocation.getMethod().getName(), "execute") && invocation.getArguments().length == 2 && invocation.getArgument(0) instanceof Statement<?>)
-                .<Statement<?>>map(invocation -> invocation.getArgument(0))
-                .toList();
+        return Mockito.mockingDetails(cqlSession).getInvocations().stream().filter(invocation -> Objects.equals(invocation.getMethod().getName(), "execute") && invocation.getArguments().length == 2 && invocation.getArgument(0) instanceof Statement<?>).<Statement<?>>map(invocation -> invocation.getArgument(0)).toList();
     }
 
     private static Map<String, Object> columns(Row row) {

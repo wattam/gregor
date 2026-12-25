@@ -35,21 +35,13 @@ class EndpointCircuitBreakerRepositoryTests {
 
     @Test
     void restoresInterruptionAndReportsAReadFailureWithoutDriverDetails() {
-        Assertions.assertThatThrownBy(() -> this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY))
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Endpoint circuit breaker persistence not confirmed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(() -> this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint circuit breaker persistence not confirmed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
         Assertions.assertThat(Thread.interrupted()).isTrue();
     }
 
     @Test
     void restoresInterruptionAndReportsACurrentReadFailureWithoutDriverDetailsOrARetry() {
-        Assertions.assertThatThrownBy(() -> this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY))
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Endpoint circuit breaker read failed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(() -> this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint circuit breaker read failed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
         Assertions.assertThat(Thread.interrupted()).isTrue();
         Mockito.verify(this.cassandraStores).getObject();
     }

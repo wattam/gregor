@@ -64,18 +64,14 @@ public final class EndpointCircuitBreakerPolicy {
     }
 
     private static @Nullable EndpointCircuitBreaker openIfFailing(@Nullable EndpointCircuitBreaker closedEndpointCircuitBreaker, long revision, EndpointHealth endpointHealth, CircuitBreakerProperties circuitBreakerProperties) {
-        List<EndpointHealthSignal> eligibleSignals = Objects.isNull(closedEndpointCircuitBreaker)
-                ? endpointHealth.signals()
-                : endpointHealth.signals().stream().filter(endpointHealthSignal -> endpointHealthSignal.attemptedAt().isAfter(Objects.requireNonNull(closedEndpointCircuitBreaker.closedAt()))).toList();
+        List<EndpointHealthSignal> eligibleSignals = Objects.isNull(closedEndpointCircuitBreaker) ? endpointHealth.signals() : endpointHealth.signals().stream().filter(endpointHealthSignal -> endpointHealthSignal.attemptedAt().isAfter(Objects.requireNonNull(closedEndpointCircuitBreaker.closedAt()))).toList();
         if (eligibleSignals.isEmpty()) {
             return closedEndpointCircuitBreaker;
         }
         Instant newestAttemptedAt = eligibleSignals.getLast().attemptedAt();
         Instant windowStart = newestAttemptedAt.minus(circuitBreakerProperties.failureWindow());
         long consecutiveFailures = eligibleSignals.reversed().stream().takeWhile(EndpointHealthSignal::isFailure).filter(endpointHealthSignal -> !endpointHealthSignal.attemptedAt().isBefore(windowStart)).count();
-        return consecutiveFailures >= circuitBreakerProperties.failureThreshold()
-                ? EndpointCircuitBreaker.open(endpointHealth.endpointHealthKey(), revision, newestAttemptedAt, circuitBreakerProperties.cooldown())
-                : closedEndpointCircuitBreaker;
+        return consecutiveFailures >= circuitBreakerProperties.failureThreshold() ? EndpointCircuitBreaker.open(endpointHealth.endpointHealthKey(), revision, newestAttemptedAt, circuitBreakerProperties.cooldown()) : closedEndpointCircuitBreaker;
     }
 
     private static boolean isOpen(@Nullable EndpointCircuitBreaker endpointCircuitBreaker) {

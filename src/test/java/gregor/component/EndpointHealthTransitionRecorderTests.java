@@ -22,17 +22,8 @@ import org.slf4j.LoggerFactory;
 class EndpointHealthTransitionRecorderTests {
 
     private static final String COUNTER_NAME = "gregor.endpoint.health.transitions";
-    private static final String FIRST_RECORD_MESSAGE =
-            "Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=NONE] [to=HEALTHY] [transitionedAt=2026-01-01T12:00:00Z]";
-    private static final EndpointHealth HEALTHY_ENDPOINT_HEALTH = EndpointHealthFixtures.health(
-            EndpointHealthFixtures.ENDPOINT_HEALTH_KEY,
-            1L,
-            EndpointHealthState.HEALTHY,
-            EndpointHealthFixtures.FIRST_ATTEMPTED_AT,
-            0,
-            1,
-            EndpointHealthFixtures.signals("S")
-    );
+    private static final String FIRST_RECORD_MESSAGE = "Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=NONE] [to=HEALTHY] [transitionedAt=2026-01-01T12:00:00Z]";
+    private static final EndpointHealth HEALTHY_ENDPOINT_HEALTH = EndpointHealthFixtures.health(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, 1L, EndpointHealthState.HEALTHY, EndpointHealthFixtures.FIRST_ATTEMPTED_AT, 0, 1, EndpointHealthFixtures.signals("S"));
 
     @SuppressWarnings("LoggerInitializedWithForeignClass")
     private final Logger logger = (Logger) LoggerFactory.getLogger(EndpointHealthTransitionRecorder.class);
@@ -66,24 +57,12 @@ class EndpointHealthTransitionRecorderTests {
     @Test
     void recordsAStateChangeWithTheNewTransitionTime() {
         EndpointHealth degradedEndpointHealth = failing(4, EndpointHealthState.DEGRADED);
-        EndpointHealth unhealthyEndpointHealth = EndpointHealthFixtures.health(
-                EndpointHealthFixtures.ENDPOINT_HEALTH_KEY,
-                5L,
-                EndpointHealthState.UNHEALTHY,
-                EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plusSeconds(240),
-                5,
-                0,
-                EndpointHealthFixtures.signals("FFFFF")
-        );
+        EndpointHealth unhealthyEndpointHealth = EndpointHealthFixtures.health(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, 5L, EndpointHealthState.UNHEALTHY, EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plusSeconds(240), 5, 0, EndpointHealthFixtures.signals("FFFFF"));
 
         this.endpointHealthTransitionRecorder.recordTransition(degradedEndpointHealth, unhealthyEndpointHealth);
 
         this.assertSingleTransition("DEGRADED", "UNHEALTHY");
-        Assertions.assertThat(this.listAppender.list).singleElement().satisfies(loggingEvent -> assertLog(
-                loggingEvent,
-                Level.INFO,
-                "Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=DEGRADED] [to=UNHEALTHY] [transitionedAt=2026-01-01T12:04:00Z]"
-        ));
+        Assertions.assertThat(this.listAppender.list).singleElement().satisfies(loggingEvent -> assertLog(loggingEvent, Level.INFO, "Endpoint health transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=DEGRADED] [to=UNHEALTHY] [transitionedAt=2026-01-01T12:04:00Z]"));
     }
 
     @Test
@@ -98,10 +77,7 @@ class EndpointHealthTransitionRecorderTests {
     void writesOneFixedWarningWhenTheCounterFails() {
         new EndpointHealthTransitionRecorder(MeterRegistryFixtures.failing()).recordTransition(null, HEALTHY_ENDPOINT_HEALTH);
 
-        Assertions.assertThat(this.listAppender.list).satisfiesExactly(
-                loggingEvent -> assertLog(loggingEvent, Level.INFO, FIRST_RECORD_MESSAGE),
-                loggingEvent -> assertLog(loggingEvent, Level.WARN, "Endpoint health transition metric was not recorded")
-        );
+        Assertions.assertThat(this.listAppender.list).satisfiesExactly(loggingEvent -> assertLog(loggingEvent, Level.INFO, FIRST_RECORD_MESSAGE), loggingEvent -> assertLog(loggingEvent, Level.WARN, "Endpoint health transition metric was not recorded"));
     }
 
     @Test
@@ -140,14 +116,6 @@ class EndpointHealthTransitionRecorderTests {
     }
 
     private static EndpointHealth failing(int failureCount, EndpointHealthState endpointHealthState) {
-        return EndpointHealthFixtures.health(
-                EndpointHealthFixtures.ENDPOINT_HEALTH_KEY,
-                failureCount,
-                endpointHealthState,
-                EndpointHealthFixtures.FIRST_ATTEMPTED_AT,
-                failureCount,
-                0,
-                EndpointHealthFixtures.signals("F".repeat(failureCount))
-        );
+        return EndpointHealthFixtures.health(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, failureCount, endpointHealthState, EndpointHealthFixtures.FIRST_ATTEMPTED_AT, failureCount, 0, EndpointHealthFixtures.signals("F".repeat(failureCount)));
     }
 }

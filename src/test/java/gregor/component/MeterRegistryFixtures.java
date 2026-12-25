@@ -9,11 +9,8 @@ import org.mockito.Mockito;
 public final class MeterRegistryFixtures {
 
     public static MeterRegistry failing() {
-        return Mockito.mock(
-                MeterRegistry.class,
-                _ -> {
-                    throw new IllegalStateException("private metric detail");
-                }
-        );
+        return Mockito.mock(MeterRegistry.class, _ -> {
+            throw new IllegalStateException("private metric detail");
+        });
     }
 }

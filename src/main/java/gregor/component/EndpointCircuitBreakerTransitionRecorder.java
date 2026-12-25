@@ -21,17 +21,7 @@ public class EndpointCircuitBreakerTransitionRecorder {
     public void recordTransition(@Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker, EndpointCircuitBreaker updatedEndpointCircuitBreaker) {
         String from = effectiveStateBeforeUpdate(storedEndpointCircuitBreaker).name();
         String to = updatedEndpointCircuitBreaker.state().name();
-        BestEffortRecording.record(
-                () -> log.info(
-                        "Endpoint circuit breaker transition [tenantId={}] [endpointId={}] [from={}] [to={}]",
-                        updatedEndpointCircuitBreaker.endpointHealthKey().tenantId(),
-                        updatedEndpointCircuitBreaker.endpointHealthKey().endpointId(),
-                        from,
-                        to
-                ),
-                () -> this.meterRegistry.counter("gregor.endpoint.circuit.breaker.transitions", "from", from, "to", to).increment(),
-                () -> log.warn("Endpoint circuit breaker transition metric was not recorded")
-        );
+        BestEffortRecording.record(() -> log.info("Endpoint circuit breaker transition [tenantId={}] [endpointId={}] [from={}] [to={}]", updatedEndpointCircuitBreaker.endpointHealthKey().tenantId(), updatedEndpointCircuitBreaker.endpointHealthKey().endpointId(), from, to), () -> this.meterRegistry.counter("gregor.endpoint.circuit.breaker.transitions", "from", from, "to", to).increment(), () -> log.warn("Endpoint circuit breaker transition metric was not recorded"));
     }
 
     // Only a signal at or after openUntil can change an open breaker.

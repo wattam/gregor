@@ -12,44 +12,26 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-record EndpointHealthStatements(
-        PreparedStatement select,
-        PreparedStatement insert,
-        PreparedStatement replace,
-        PreparedStatement selectStored,
-        Map<ListFilter, PreparedStatement> selectList
-) {
+record EndpointHealthStatements(PreparedStatement select, PreparedStatement insert, PreparedStatement replace, PreparedStatement selectStored, Map<ListFilter, PreparedStatement> selectList) {
 
     private static final String HEALTH_COLUMNS = "revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals";
 
     static EndpointHealthStatements prepare(CqlSession cqlSession, String endpointHealthTable) {
-        return new EndpointHealthStatements(
-                cqlSession.prepare(
-                        """
+        return new EndpointHealthStatements(cqlSession.prepare("""
                         SELECT %s
                         FROM %s WHERE tenant_id = :tenant_id AND endpoint_id = :endpoint_id
-                        """.formatted(HEALTH_COLUMNS, endpointHealthTable)
-                ),
-                cqlSession.prepare(
-                        """
+                        """.formatted(HEALTH_COLUMNS, endpointHealthTable)), cqlSession.prepare("""
                         INSERT INTO %s (
                             tenant_id, endpoint_id, revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals
                         ) VALUES (
                             :tenant_id, :endpoint_id, :revision, :state, :transitioned_at, :newest_attempted_at, :consecutive_failures, :consecutive_successes, :signals
                         ) IF NOT EXISTS
-                        """.formatted(endpointHealthTable)
-                ),
-                cqlSession.prepare(
-                        """
+                        """.formatted(endpointHealthTable)), cqlSession.prepare("""
                         UPDATE %s SET revision = :revision, state = :state, transitioned_at = :transitioned_at, newest_attempted_at = :newest_attempted_at,
                             consecutive_failures = :consecutive_failures, consecutive_successes = :consecutive_successes, signals = :signals
                         WHERE tenant_id = :tenant_id AND endpoint_id = :endpoint_id
                         IF revision = :expected_revision
-                        """.formatted(endpointHealthTable)
-                ),
-                cqlSession.prepare(selectStoredCql(endpointHealthTable, List.of("tenant_id = :tenant_id", "endpoint_id = :endpoint_id"))),
-                ListFilter.all().collect(Collectors.toUnmodifiableMap(Function.identity(), listFilter -> cqlSession.prepare(selectStoredCql(endpointHealthTable, listFilter.conditions()))))
-        );
+                        """.formatted(endpointHealthTable)), cqlSession.prepare(selectStoredCql(endpointHealthTable, List.of("tenant_id = :tenant_id", "endpoint_id = :endpoint_id"))), ListFilter.all().collect(Collectors.toUnmodifiableMap(Function.identity(), listFilter -> cqlSession.prepare(selectStoredCql(endpointHealthTable, listFilter.conditions())))));
     }
 
     private static String selectStoredCql(String endpointHealthTable, List<String> conditions) {

@@ -32,33 +32,22 @@ final class LiveTestApplication {
     }
 
     static ConfigurableApplicationContext start(String retention, Clock clock, UnaryOperator<Object> decorateBean, String... overrides) {
-        List<String> arguments = new ArrayList<>(List.of(
-                "--camel.main.auto-startup=false",
-                "--camel.component.kafka.shutdown-timeout=1000",
-                "--gregor.kafka.listener-concurrency=1",
-                "--gregor.kafka.topics.dead-letter-retention=" + retention
-        ));
+        List<String> arguments = new ArrayList<>(List.of("--camel.main.auto-startup=false", "--camel.component.kafka.shutdown-timeout=1000", "--gregor.kafka.listener-concurrency=1", "--gregor.kafka.topics.dead-letter-retention=" + retention));
         List<String> overrideArguments = List.of(overrides);
         if (overrideArguments.stream().noneMatch(argument -> Strings.CS.startsWith(argument, "--spring.kafka.admin.auto-create="))) {
             arguments.add("--spring.kafka.admin.auto-create=false");
         }
         arguments.addAll(overrideArguments);
-        return new SpringApplicationBuilder(Application.class)
-                .web(WebApplicationType.NONE)
-                .initializers(
-                        new LiveInfrastructureInitializer(),
-                        applicationContext -> {
-                            GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
-                            genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));
-                            genericApplicationContext.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
-                                @Override
-                                public Object postProcessAfterInitialization(@NonNull Object bean, @NonNull String name) {
-                                    return decorateBean.apply(bean);
-                                }
-                            });
-                        }
-                )
-                .run(arguments.toArray(String[]::new));
+        return new SpringApplicationBuilder(Application.class).web(WebApplicationType.NONE).initializers(new LiveInfrastructureInitializer(), applicationContext -> {
+            GenericApplicationContext genericApplicationContext = (GenericApplicationContext) applicationContext;
+            genericApplicationContext.registerBean("fixtureClock", Clock.class, () -> clock, beanDefinition -> beanDefinition.setPrimary(true));
+            genericApplicationContext.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(@NonNull Object bean, @NonNull String name) {
+                    return decorateBean.apply(bean);
+                }
+            });
+        }).run(arguments.toArray(String[]::new));
     }
 
     static CassandraTestRows rows(ConfigurableApplicationContext applicationContext) {

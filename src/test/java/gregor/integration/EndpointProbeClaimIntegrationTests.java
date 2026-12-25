@@ -125,13 +125,7 @@ class EndpointProbeClaimIntegrationTests {
     @ValueSource(booleans = {false, true})
     void aClaimFollowsATransitionThatOvertakesIt(boolean succeeded) {
         AtomicReference<Runnable> overtakingRunnableReference = new AtomicReference<>();
-        try (
-                LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(
-                        this.clock,
-                        bean -> interceptWrites(bean, overtakenBy(overtakingRunnableReference)),
-                        "--gregor.webhook.circuit-breaker.half-open-maximum-probes=2"
-                )
-        ) {
+        try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(this.clock, bean -> interceptWrites(bean, overtakenBy(overtakingRunnableReference)), "--gregor.webhook.circuit-breaker.half-open-maximum-probes=2")) {
             EndpointHealthKey endpointHealthKey = newKey();
             WebhookEvent claimedWebhookEvent = event();
             application.project(endpointHealthKey, "FFFFF", FIRST_ATTEMPTED_AT);
@@ -206,14 +200,7 @@ class EndpointProbeClaimIntegrationTests {
 
     @Test
     void closesOnlyAfterTheConfiguredNumberOfConsecutiveProbeSuccesses() {
-        try (
-                LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(
-                        this.clock,
-                        bean -> bean,
-                        "--gregor.webhook.circuit-breaker.half-open-success-threshold=2",
-                        "--gregor.webhook.circuit-breaker.half-open-maximum-probes=2"
-                )
-        ) {
+        try (LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(this.clock, bean -> bean, "--gregor.webhook.circuit-breaker.half-open-success-threshold=2", "--gregor.webhook.circuit-breaker.half-open-maximum-probes=2")) {
             EndpointHealthKey endpointHealthKey = newKey();
             application.project(endpointHealthKey, "FFFFF", FIRST_ATTEMPTED_AT);
             Assertions.assertThat(claim(application, endpointHealthKey, event())).isEmpty();
@@ -275,20 +262,7 @@ class EndpointProbeClaimIntegrationTests {
     }
 
     private static WebhookEvent event() {
-        return new WebhookEvent(
-                UUID.randomUUID().toString(),
-                "probe.test",
-                CassandraTestRows.TENANT_ID.toString(),
-                CassandraTestRows.ENDPOINT_ID.toString(),
-                Instant.parse("2026-01-01T11:00:00Z"),
-                ByteBuffer.wrap(new byte[]{0x7b, 0x7d}),
-                0,
-                null,
-                0,
-                0,
-                0,
-                null
-        );
+        return new WebhookEvent(UUID.randomUUID().toString(), "probe.test", CassandraTestRows.TENANT_ID.toString(), CassandraTestRows.ENDPOINT_ID.toString(), Instant.parse("2026-01-01T11:00:00Z"), ByteBuffer.wrap(new byte[]{0x7b, 0x7d}), 0, null, 0, 0, 0, null);
     }
 
     private static EndpointHealthKey newKey() {

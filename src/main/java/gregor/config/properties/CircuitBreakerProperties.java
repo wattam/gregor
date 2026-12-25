@@ -14,13 +14,7 @@ import java.util.Objects;
 
 @Validated
 @ConfigurationProperties("gregor.webhook.circuit-breaker")
-public record CircuitBreakerProperties(
-        @Min(1) @Max(100) int failureThreshold,
-        @NotNull @DurationMin(millis = 1) @DurationMax(hours = 24) Duration failureWindow,
-        @NotNull @DurationMin(millis = 1) @DurationMax(hours = 24) Duration cooldown,
-        @Min(1) @Max(100) int halfOpenSuccessThreshold,
-        @Min(1) @Max(100) int halfOpenMaximumProbes
-) {
+public record CircuitBreakerProperties(@Min(1) @Max(100) int failureThreshold, @NotNull @DurationMin(millis = 1) @DurationMax(hours = 24) Duration failureWindow, @NotNull @DurationMin(millis = 1) @DurationMax(hours = 24) Duration cooldown, @Min(1) @Max(100) int halfOpenSuccessThreshold, @Min(1) @Max(100) int halfOpenMaximumProbes) {
 
     private static final int NANOS_PER_MILLISECOND = 1_000_000;
 

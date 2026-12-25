@@ -24,13 +24,7 @@ class ConfluentAvroValueSerializerTests {
         WebhookEvent webhookEvent = WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT);
         RecordHeaders recordHeaders = new RecordHeaders();
         try (ConfluentAvroValueSerializer confluentAvroValueSerializer = new ConfluentAvroValueSerializer(); KafkaAvroDeserializer kafkaAvroDeserializer = new KafkaAvroDeserializer()) {
-            confluentAvroValueSerializer.configure(
-                    Map.of(
-                            "schema.registry.url", registryUrl,
-                            "value.schema.id.serializer", "io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer"
-                    ),
-                    false
-            );
+            confluentAvroValueSerializer.configure(Map.of("schema.registry.url", registryUrl, "value.schema.id.serializer", "io.confluent.kafka.serializers.schema.id.PrefixSchemaIdSerializer"), false);
             kafkaAvroDeserializer.configure(Map.of("schema.registry.url", registryUrl), false);
             byte[] valueBytes = confluentAvroValueSerializer.serialize(topic, recordHeaders, webhookEvent);
             ByteBuffer byteBuffer = ByteBuffer.wrap(valueBytes);
@@ -50,9 +44,7 @@ class ConfluentAvroValueSerializerTests {
     void wrapsNoninterruptionFailuresWithoutCauses() {
         try (ConfluentAvroValueSerializer confluentAvroValueSerializer = new ConfluentAvroValueSerializer()) {
             confluentAvroValueSerializer.configure(Map.of("schema.registry.url", "mock://" + UUID.randomUUID()), false);
-            Assertions.assertThatExceptionOfType(SerializationException.class)
-                    .isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", new Object()))
-                    .withMessage("Confluent Avro value serialization failed").withNoCause();
+            Assertions.assertThatExceptionOfType(SerializationException.class).isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", new Object())).withMessage("Confluent Avro value serialization failed").withNoCause();
             Assertions.assertThat(Thread.currentThread().isInterrupted()).isFalse();
         } finally {
             Thread.interrupted();
@@ -68,10 +60,7 @@ class ConfluentAvroValueSerializerTests {
             stackOverflowError.initCause(new InterruptedException("private detail"));
             Mockito.when(genericRecord.getSchema()).thenThrow(stackOverflowError);
 
-            Assertions.assertThatExceptionOfType(SerializationException.class)
-                    .isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", genericRecord))
-                    .withMessage("Confluent Avro value serialization failed")
-                    .withNoCause();
+            Assertions.assertThatExceptionOfType(SerializationException.class).isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", genericRecord)).withMessage("Confluent Avro value serialization failed").withNoCause();
             Assertions.assertThat(Thread.currentThread().isInterrupted()).isTrue();
         } finally {
             Thread.interrupted();
@@ -87,9 +76,7 @@ class ConfluentAvroValueSerializerTests {
             Thread.interrupted(); // Kafka's exception can set the flag when constructed, before the simulated failure.
             GenericRecord genericRecord = Mockito.mock(GenericRecord.class);
             Mockito.when(genericRecord.getSchema()).thenThrow(new IllegalStateException("private schema", interruption));
-            Assertions.assertThatExceptionOfType(SerializationException.class)
-                    .isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", new RecordHeaders(), genericRecord))
-                    .withMessage("Confluent Avro value serialization failed").withNoCause();
+            Assertions.assertThatExceptionOfType(SerializationException.class).isThrownBy(() -> confluentAvroValueSerializer.serialize("value-serde-test", new RecordHeaders(), genericRecord)).withMessage("Confluent Avro value serialization failed").withNoCause();
             Assertions.assertThat(Thread.currentThread().isInterrupted()).isTrue();
         } finally {
             Thread.interrupted();

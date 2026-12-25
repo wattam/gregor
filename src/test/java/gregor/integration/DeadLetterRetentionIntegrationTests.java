@@ -173,15 +173,7 @@ class DeadLetterRetentionIntegrationTests {
             deadLetteredAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
             expiredOccurrenceId = persistFirst(applicationContext, expiredEventId, deadLetteredAt, writerSchemaId);
             survivingLocatorOccurrenceId = persistFirst(applicationContext, survivingLocatorEventId, deadLetteredAt, writerSchemaId);
-            cassandraTestRows.query(
-                    "UPDATE " + table + " USING TTL 120 SET target_event_id = ?, target_tenant_id = ?, target_endpoint_id = ?, target_replay_count = 3"
-                            + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                    survivingLocatorEventId,
-                    CassandraTestRows.TENANT_ID,
-                    CassandraTestRows.ENDPOINT_ID,
-                    DeadLetterOccurrenceIds.bucketForOccurrence(survivingLocatorOccurrenceId),
-                    survivingLocatorOccurrenceId
-            );
+            cassandraTestRows.query("UPDATE " + table + " USING TTL 120 SET target_event_id = ?, target_tenant_id = ?, target_endpoint_id = ?, target_replay_count = 3" + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS, survivingLocatorEventId, CassandraTestRows.TENANT_ID, CassandraTestRows.ENDPOINT_ID, DeadLetterOccurrenceIds.bucketForOccurrence(survivingLocatorOccurrenceId), survivingLocatorOccurrenceId);
         }
 
         try (CqlSession cqlSession = LiveTestApplication.directSession()) {
@@ -201,17 +193,7 @@ class DeadLetterRetentionIntegrationTests {
         AtomicReference<Instant> now = new AtomicReference<>(RECORD_TIME);
         UUID eventId = UUID.randomUUID();
         DeadLetterOccurrence first = occurrence(eventId, expiresAt, false);
-        DeadLetterOccurrence duplicate = new DeadLetterOccurrence(
-                new DeadLetterOccurrenceIds().create(eventId),
-                CassandraTestRows.deliveryKey(eventId),
-                0,
-                new StoredWebhookEnvelope(23, new byte[]{42}),
-                4,
-                181,
-                true,
-                RECORD_TIME.plusSeconds(60),
-                expiresAt.plusSeconds(60)
-        );
+        DeadLetterOccurrence duplicate = new DeadLetterOccurrence(new DeadLetterOccurrenceIds().create(eventId), CassandraTestRows.deliveryKey(eventId), 0, new StoredWebhookEnvelope(23, new byte[]{42}), 4, 181, true, RECORD_TIME.plusSeconds(60), expiresAt.plusSeconds(60));
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock(now), bean -> bean)) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
@@ -243,26 +225,18 @@ class DeadLetterRetentionIntegrationTests {
         AtomicReference<Instant> now = new AtomicReference<>(expiresAt.minusNanos(1));
         UUID eventId = UUID.randomUUID();
         DeadLetterOccurrence occurrence = occurrence(eventId, expiresAt, false);
-        try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        clock(now),
-                        bean -> {
-                            if (!(bean instanceof CqlSession cqlSession)) {
-                                return bean;
-                            }
-                            CqlSession observedSession = Mockito.spy(cqlSession);
-                            Mockito.doAnswer(invocation -> {
-                                        Object preparedStatement = invocation.callRealMethod();
-                                        now.set(expiresAt);
-                                        return preparedStatement;
-                                    })
-                                    .when(observedSession)
-                                    .prepare(Mockito.argThat((String query) -> Strings.CI.contains(query, "target_replay_count")));
-                            return observedSession;
-                        }
-                )
-        ) {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock(now), bean -> {
+            if (!(bean instanceof CqlSession cqlSession)) {
+                return bean;
+            }
+            CqlSession observedSession = Mockito.spy(cqlSession);
+            Mockito.doAnswer(invocation -> {
+                Object preparedStatement = invocation.callRealMethod();
+                now.set(expiresAt);
+                return preparedStatement;
+            }).when(observedSession).prepare(Mockito.argThat((String query) -> Strings.CI.contains(query, "target_replay_count")));
+            return observedSession;
+        })) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             repository.insertIfAbsent(occurrence);
             Assertions.assertThat(now.get()).isEqualTo(expiresAt);
@@ -281,32 +255,24 @@ class DeadLetterRetentionIntegrationTests {
         AtomicBoolean confirming = new AtomicBoolean();
         UUID eventId = UUID.randomUUID();
         DeadLetterOccurrence candidate = occurrence(eventId, expiresAt, true);
-        try (
-                ConfigurableApplicationContext applicationContext = LiveTestApplication.start(
-                        "30d",
-                        clock(now),
-                        bean -> {
-                            if (!(bean instanceof CqlSession cqlSession)) {
-                                return bean;
-                            }
-                            CqlSession observedSession = Mockito.spy(cqlSession);
-                            Mockito.doAnswer(invocation -> {
-                                        Statement<?> statement = invocation.getArgument(0);
-                                        if (CassandraTestRows.isSelect(statement) && confirming.compareAndSet(true, false)) {
-                                            now.set(expiresAt);
-                                        }
-                                        Object result = invocation.callRealMethod();
-                                        if (statement instanceof BatchStatement && moveClockAfterBatch.compareAndSet(true, false)) {
-                                            confirming.set(true);
-                                        }
-                                        return result;
-                                    })
-                                    .when(observedSession)
-                                    .execute(Mockito.<Request>argThat(Statement.class::isInstance), Mockito.any());
-                            return observedSession;
-                        }
-                )
-        ) {
+        try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d", clock(now), bean -> {
+            if (!(bean instanceof CqlSession cqlSession)) {
+                return bean;
+            }
+            CqlSession observedSession = Mockito.spy(cqlSession);
+            Mockito.doAnswer(invocation -> {
+                Statement<?> statement = invocation.getArgument(0);
+                if (CassandraTestRows.isSelect(statement) && confirming.compareAndSet(true, false)) {
+                    now.set(expiresAt);
+                }
+                Object result = invocation.callRealMethod();
+                if (statement instanceof BatchStatement && moveClockAfterBatch.compareAndSet(true, false)) {
+                    confirming.set(true);
+                }
+                return result;
+            }).when(observedSession).execute(Mockito.<Request>argThat(Statement.class::isInstance), Mockito.any());
+            return observedSession;
+        })) {
             DeadLetterOccurrenceRepository repository = applicationContext.getBean(DeadLetterOccurrenceRepository.class);
             repository.insertIfAbsent(candidate);
             Assertions.assertThat(now.get()).isEqualTo(expiresAt);
@@ -315,11 +281,7 @@ class DeadLetterRetentionIntegrationTests {
             Assertions.assertThat(repository.findLatestByDeliveryKey(CassandraTestRows.deliveryKey(eventId))).isEmpty();
 
             CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
-            cassandraTestRows.query(
-                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 600 SET writer_schema_id = 0 WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
-                    DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                    eventId
-            );
+            cassandraTestRows.query("UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " USING TTL 600 SET writer_schema_id = 0 WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS, DeadLetterOccurrenceIds.bucketForEvent(eventId), eventId);
             Row originalCanonical = cassandraTestRows.canonicalRows(eventId).getFirst();
             Row originalLocator = cassandraTestRows.locatorRows(candidate.occurrenceId()).getFirst();
             DeadLetterOccurrence duplicate = occurrence(eventId, expiresAt.plusSeconds(600), false);
@@ -367,11 +329,7 @@ class DeadLetterRetentionIntegrationTests {
             Assertions.assertThat(locatorAfter.getInt("target_replay_count")).isEqualTo(3);
             assertRetainsCell(locatorAfter, foreignLocator);
 
-            cassandraTestRows.query(
-                    "DELETE occurrence_id FROM " + cassandraTestRows.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
-                    bucket,
-                    eventId
-            );
+            cassandraTestRows.query("DELETE occurrence_id FROM " + cassandraTestRows.table("dead_letter_occurrence") + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 0" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS, bucket, eventId);
             assertSafeFailure(() -> repository.insertIfAbsent(candidate), "Dead-letter occurrence ID collision");
             Assertions.assertThat(cassandraTestRows.canonicalRows(eventId).getFirst().isNull("occurrence_id")).isTrue();
             assertRetainsCell(cassandraTestRows.locatorRows(collidingId).getFirst(), foreignLocator);
@@ -446,18 +404,8 @@ class DeadLetterRetentionIntegrationTests {
     }
 
     private static void awaitPhysicalExpiry(CqlSession cqlSession, String table, UUID eventId, UUID occurrenceId, boolean locatorSurvives) throws InterruptedException {
-        SimpleStatement canonical = SimpleStatement
-                .newInstance(
-                        "SELECT occurrence_id FROM " + table + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 3" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS,
-                        DeadLetterOccurrenceIds.bucketForEvent(eventId),
-                        eventId
-                )
-                .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM);
-        SimpleStatement locator = SimpleStatement.newInstance(
-                "SELECT target_event_id FROM " + table + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                occurrenceId
-        ).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM);
+        SimpleStatement canonical = SimpleStatement.newInstance("SELECT occurrence_id FROM " + table + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND replay_count = 3" + CassandraTestRows.FIXTURE_OCCURRENCE_KEYS, DeadLetterOccurrenceIds.bucketForEvent(eventId), eventId).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM);
+        SimpleStatement locator = SimpleStatement.newInstance("SELECT target_event_id FROM " + table + " WHERE bucket = ? AND row_kind = 1 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS, DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM);
         Instant deadline = Instant.now().plusSeconds(20);
         while (Instant.now().isBefore(deadline)) {
             boolean canonicalAbsent = cqlSession.execute(canonical).all().isEmpty();

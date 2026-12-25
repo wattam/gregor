@@ -28,30 +28,11 @@ class EndpointHealthPolicyTests {
     private static final String EVENT_ID = "00000000-0000-0000-0000-000000000010";
 
     @ParameterizedTest
-    @CsvSource({
-            "S, 0, 1, HEALTHY, 0",
-            "F, 1, 0, DEGRADED, 0",
-            "SF, 1, 0, DEGRADED, 1",
-            "FFFF, 4, 0, DEGRADED, 0",
-            "FFFFF, 5, 0, UNHEALTHY, 4",
-            "FFFFFF, 6, 0, UNHEALTHY, 4",
-            "FFFFFS, 0, 1, DEGRADED, 5",
-            "FFFFFSS, 0, 2, DEGRADED, 5",
-            "FFFFFSSS, 0, 3, HEALTHY, 7"
-    })
+    @CsvSource({"S, 0, 1, HEALTHY, 0", "F, 1, 0, DEGRADED, 0", "SF, 1, 0, DEGRADED, 1", "FFFF, 4, 0, DEGRADED, 0", "FFFFF, 5, 0, UNHEALTHY, 4", "FFFFFF, 6, 0, UNHEALTHY, 4", "FFFFFS, 0, 1, DEGRADED, 5", "FFFFFSS, 0, 2, DEGRADED, 5", "FFFFFSSS, 0, 3, HEALTHY, 7"})
     void derivesCountersStateAndTransitionTimeFromTheSequence(String outcomes, int expectedFailures, int expectedSuccesses, EndpointHealthState expectedEndpointHealthState, int transitionMinute) {
         List<EndpointHealthSignal> endpointHealthSignals = EndpointHealthFixtures.signals(outcomes);
 
-        Assertions.assertThat(project(endpointHealthSignals)).isEqualTo(new EndpointHealth(
-                EndpointHealthFixtures.ENDPOINT_HEALTH_KEY,
-                outcomes.length(),
-                expectedEndpointHealthState,
-                EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(transitionMinute)),
-                EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(outcomes.length() - 1L)),
-                expectedFailures,
-                expectedSuccesses,
-                endpointHealthSignals
-        ));
+        Assertions.assertThat(project(endpointHealthSignals)).isEqualTo(new EndpointHealth(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, outcomes.length(), expectedEndpointHealthState, EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(transitionMinute)), EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(outcomes.length() - 1L)), expectedFailures, expectedSuccesses, endpointHealthSignals));
     }
 
     @Test
@@ -108,15 +89,8 @@ class EndpointHealthPolicyTests {
     }
 
     private static Stream<Arguments> tiedSignals() {
-        return Stream.of(
-                Arguments.of(tiedSignal("00000000-0000-0000-0000-000000000001", 9, 9), tiedSignal("00000000-0000-0000-0000-000000000002", 0, 1)),
-                // UUID.compareTo treats the second ID as negative and orders it first.
-                Arguments.of(tiedSignal("7fffffff-ffff-ffff-ffff-ffffffffffff", 0, 1), tiedSignal("80000000-0000-0000-0000-000000000000", 0, 1)),
-                Arguments.of(tiedSignal(EVENT_ID, 2, 9), tiedSignal(EVENT_ID, 10, 1)),
-                Arguments.of(tiedSignal(EVENT_ID, -1, 9), tiedSignal(EVENT_ID, 0, 1)),
-                Arguments.of(tiedSignal(EVENT_ID, 1, 2), tiedSignal(EVENT_ID, 1, 10)),
-                Arguments.of(tiedSignal(EVENT_ID, 1, Integer.MIN_VALUE), tiedSignal(EVENT_ID, 1, Integer.MAX_VALUE))
-        );
+        // In the 7fffffff and 80000000 pair, UUID.compareTo treats the second ID as negative and orders it first.
+        return Stream.of(Arguments.of(tiedSignal("00000000-0000-0000-0000-000000000001", 9, 9), tiedSignal("00000000-0000-0000-0000-000000000002", 0, 1)), Arguments.of(tiedSignal("7fffffff-ffff-ffff-ffff-ffffffffffff", 0, 1), tiedSignal("80000000-0000-0000-0000-000000000000", 0, 1)), Arguments.of(tiedSignal(EVENT_ID, 2, 9), tiedSignal(EVENT_ID, 10, 1)), Arguments.of(tiedSignal(EVENT_ID, -1, 9), tiedSignal(EVENT_ID, 0, 1)), Arguments.of(tiedSignal(EVENT_ID, 1, 2), tiedSignal(EVENT_ID, 1, 10)), Arguments.of(tiedSignal(EVENT_ID, 1, Integer.MIN_VALUE), tiedSignal(EVENT_ID, 1, Integer.MAX_VALUE)));
     }
 
     private static EndpointHealthSignal tiedSignal(String eventId, int replayCount, int attemptNumber) {
@@ -126,13 +100,7 @@ class EndpointHealthPolicyTests {
     @Test
     void countsBothFailureOutcomesWithAndWithoutStatusAndType() {
         Instant firstAttemptedAt = EndpointHealthFixtures.FIRST_ATTEMPTED_AT;
-        List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                new EndpointHealthSignal(new UUID(0L, 1L), 0, 1, firstAttemptedAt, DeliveryOutcome.RETRYABLE_FAILURE, 503, "HTTP_FAILURE"),
-                new EndpointHealthSignal(new UUID(0L, 2L), 0, 1, firstAttemptedAt.plusSeconds(1), DeliveryOutcome.PERMANENT_FAILURE, 400, "HTTP_FAILURE"),
-                new EndpointHealthSignal(new UUID(0L, 3L), 0, 1, firstAttemptedAt.plusSeconds(2), DeliveryOutcome.RETRYABLE_FAILURE, null, "TIMEOUT"),
-                new EndpointHealthSignal(new UUID(0L, 4L), 0, 1, firstAttemptedAt.plusSeconds(3), DeliveryOutcome.RETRYABLE_FAILURE, null, null),
-                new EndpointHealthSignal(new UUID(0L, 5L), 0, 1, firstAttemptedAt.plusSeconds(4), DeliveryOutcome.PERMANENT_FAILURE, null, null)
-        );
+        List<EndpointHealthSignal> endpointHealthSignals = List.of(new EndpointHealthSignal(new UUID(0L, 1L), 0, 1, firstAttemptedAt, DeliveryOutcome.RETRYABLE_FAILURE, 503, "HTTP_FAILURE"), new EndpointHealthSignal(new UUID(0L, 2L), 0, 1, firstAttemptedAt.plusSeconds(1), DeliveryOutcome.PERMANENT_FAILURE, 400, "HTTP_FAILURE"), new EndpointHealthSignal(new UUID(0L, 3L), 0, 1, firstAttemptedAt.plusSeconds(2), DeliveryOutcome.RETRYABLE_FAILURE, null, "TIMEOUT"), new EndpointHealthSignal(new UUID(0L, 4L), 0, 1, firstAttemptedAt.plusSeconds(3), DeliveryOutcome.RETRYABLE_FAILURE, null, null), new EndpointHealthSignal(new UUID(0L, 5L), 0, 1, firstAttemptedAt.plusSeconds(4), DeliveryOutcome.PERMANENT_FAILURE, null, null));
 
         EndpointHealth endpointHealth = project(endpointHealthSignals);
 
@@ -204,25 +172,14 @@ class EndpointHealthPolicyTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            // Equal times exercise the tie-break order and the limit.
-            "0, 100",
-            // All 130 signals are inside the window, so the limit applies.
-            "1, 100",
-            // The signals span more than 32 hours. The window holds 97, including the one at its lower bound.
-            "15, 97"
-    })
+    // 0 minutes: equal times exercise the tie-break order and the limit.
+    // 1 minute: all 130 signals are inside the window, so the limit applies.
+    // 15 minutes: the signals span more than 32 hours. The window holds 97, including the one at its lower bound.
+    @CsvSource({"0, 100", "1, 100", "15, 97"})
     void everyRecordBuiltFromShuffledArrivalsIsConsistent(int minutesBetweenSignals, int expectedSignalCount) {
         for (int seed = 0; seed < 20; seed++) {
             Random random = new Random(seed);
-            List<EndpointHealthSignal> endpointHealthSignals = IntStream
-                    .range(0, 130)
-                    .mapToObj(index -> EndpointHealthFixtures.signal(
-                            index + 1,
-                            NEWEST_ATTEMPTED_AT.plus(Duration.ofMinutes((long) index * minutesBetweenSignals)),
-                            DeliveryOutcome.values()[random.nextInt(DeliveryOutcome.values().length)]
-                    ))
-                    .toList();
+            List<EndpointHealthSignal> endpointHealthSignals = IntStream.range(0, 130).mapToObj(index -> EndpointHealthFixtures.signal(index + 1, NEWEST_ATTEMPTED_AT.plus(Duration.ofMinutes((long) index * minutesBetweenSignals)), DeliveryOutcome.values()[random.nextInt(DeliveryOutcome.values().length)])).toList();
             List<EndpointHealthSignal> arrivals = new ArrayList<>(endpointHealthSignals);
             Collections.shuffle(arrivals, random);
 
@@ -243,18 +200,7 @@ class EndpointHealthPolicyTests {
         EndpointHealthSignal firstFailure = recoveringSignals.getFirst();
         EndpointHealthSignal repeatedFailure = EndpointHealthFixtures.signal(1, firstFailure.attemptedAt().plusSeconds(1), DeliveryOutcome.RETRYABLE_FAILURE);
         EndpointHealthSignal expiredFailure = EndpointHealthFixtures.signal(9, firstFailure.attemptedAt().minus(Duration.ofHours(24)).minusMillis(1), DeliveryOutcome.RETRYABLE_FAILURE);
-        return Stream.of(
-                Arguments.of("negative counter", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, -1, 1, recoveringSignals)),
-                Arguments.of("both counters above zero", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, 5, 1, recoveringSignals)),
-                Arguments.of("wrong success counter", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, 0, 2, recoveringSignals)),
-                Arguments.of("wrong state", recordOf(EndpointHealthState.HEALTHY, newestAttemptedAt, newestAttemptedAt, 0, 1, recoveringSignals)),
-                Arguments.of("newest time after the newest signal", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt.plusMillis(1), 0, 1, recoveringSignals)),
-                Arguments.of("transition after the newest signal", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt.plusMillis(1), newestAttemptedAt, 0, 1, recoveringSignals)),
-                Arguments.of("signals out of order", degradedRecord(List.of(recoveringSignals.get(1), firstFailure, recoveringSignals.get(2)))),
-                Arguments.of("repeated identity", degradedRecord(List.of(firstFailure, repeatedFailure))),
-                Arguments.of("signal outside the window", degradedRecord(List.of(expiredFailure, firstFailure))),
-                Arguments.of("101 signals", unhealthyRecord(EndpointHealthFixtures.signals("F".repeat(101))))
-        );
+        return Stream.of(Arguments.of("negative counter", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, -1, 1, recoveringSignals)), Arguments.of("both counters above zero", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, 5, 1, recoveringSignals)), Arguments.of("wrong success counter", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt, 0, 2, recoveringSignals)), Arguments.of("wrong state", recordOf(EndpointHealthState.HEALTHY, newestAttemptedAt, newestAttemptedAt, 0, 1, recoveringSignals)), Arguments.of("newest time after the newest signal", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt, newestAttemptedAt.plusMillis(1), 0, 1, recoveringSignals)), Arguments.of("transition after the newest signal", recordOf(EndpointHealthState.DEGRADED, newestAttemptedAt.plusMillis(1), newestAttemptedAt, 0, 1, recoveringSignals)), Arguments.of("signals out of order", degradedRecord(List.of(recoveringSignals.get(1), firstFailure, recoveringSignals.get(2)))), Arguments.of("repeated identity", degradedRecord(List.of(firstFailure, repeatedFailure))), Arguments.of("signal outside the window", degradedRecord(List.of(expiredFailure, firstFailure))), Arguments.of("101 signals", unhealthyRecord(EndpointHealthFixtures.signals("F".repeat(101)))));
     }
 
     private static EndpointHealth degradedRecord(List<EndpointHealthSignal> failureSignals) {

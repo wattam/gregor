@@ -46,21 +46,12 @@ public class RestComponent {
         String signature = this.signatureComponent.sign(webhookEvent.getEventId(), webhookTimestamp, requestBodyBytes);
         long startNanos = System.nanoTime();
         try {
-            int httpStatus = this.restClient
-                    .post()
-                    .uri(this.receiverUri)
-                    .contentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8))
-                    .header("webhook-event-type", webhookEvent.getEventType())
-                    .header("webhook-id", webhookEvent.getEventId())
-                    .header("webhook-timestamp", Long.toString(webhookTimestamp))
-                    .header("webhook-signature", signature)
-                    .body(requestBodyBytes)
-                    .exchange((_, convertibleClientHttpResponse) -> {
-                        int responseStatus = convertibleClientHttpResponse.getStatusCode().value();
-                        // Keep bounded read failures in the transport failure boundary. Discard receiver content.
-                        convertibleClientHttpResponse.getBody().readNBytes(MAXIMUM_RESPONSE_READ_BYTES);
-                        return responseStatus;
-                    });
+            int httpStatus = this.restClient.post().uri(this.receiverUri).contentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8)).header("webhook-event-type", webhookEvent.getEventType()).header("webhook-id", webhookEvent.getEventId()).header("webhook-timestamp", Long.toString(webhookTimestamp)).header("webhook-signature", signature).body(requestBodyBytes).exchange((_, convertibleClientHttpResponse) -> {
+                int responseStatus = convertibleClientHttpResponse.getStatusCode().value();
+                // Keep bounded read failures in the transport failure boundary. Discard receiver content.
+                convertibleClientHttpResponse.getBody().readNBytes(MAXIMUM_RESPONSE_READ_BYTES);
+                return responseStatus;
+            });
             Instant completedAt = Instant.now(this.clock);
             DeliveryOutcome deliveryOutcome = classifyStatus(httpStatus);
             DeliveryFailureDetails deliveryFailureDetails = Objects.equals(deliveryOutcome, DeliveryOutcome.SUCCEEDED) ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);

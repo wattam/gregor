@@ -47,14 +47,7 @@ class EndpointHealthApiIntegrationTests {
             Assertions.assertThat(recordJsonNode.propertyNames()).containsExactlyInAnyOrder("tenantId", "endpointId", "state", "transitionedAt", "newestAttemptedAt", "consecutiveFailures", "consecutiveSuccesses", "recentFailures");
             assertUnhealthyFields(recordJsonNode, endpointHealthKey);
             JsonNode failuresJsonNode = recordJsonNode.get("recentFailures");
-            Assertions.assertThat(failuresJsonNode.valueStream().map(failureJsonNode -> Instant.parse(failureJsonNode.get("attemptedAt").asString()))).containsExactly(
-                    FIRST_ATTEMPTED_AT.plusSeconds(6),
-                    FIRST_ATTEMPTED_AT.plusSeconds(5),
-                    FIRST_ATTEMPTED_AT.plusSeconds(4),
-                    FIRST_ATTEMPTED_AT.plusSeconds(3),
-                    FIRST_ATTEMPTED_AT.plusSeconds(2),
-                    FIRST_ATTEMPTED_AT.plusSeconds(1)
-            );
+            Assertions.assertThat(failuresJsonNode.valueStream().map(failureJsonNode -> Instant.parse(failureJsonNode.get("attemptedAt").asString()))).containsExactly(FIRST_ATTEMPTED_AT.plusSeconds(6), FIRST_ATTEMPTED_AT.plusSeconds(5), FIRST_ATTEMPTED_AT.plusSeconds(4), FIRST_ATTEMPTED_AT.plusSeconds(3), FIRST_ATTEMPTED_AT.plusSeconds(2), FIRST_ATTEMPTED_AT.plusSeconds(1));
             JsonNode newestFailureJsonNode = failuresJsonNode.get(0);
             Assertions.assertThat(newestFailureJsonNode.propertyNames()).containsExactlyInAnyOrder("eventId", "replayCount", "attemptNumber", "attemptedAt", "outcome", "httpStatus", "failureType");
             Assertions.assertThat(newestFailureJsonNode.get("eventId").asString()).isEqualTo(newestEventId.toString());
@@ -77,10 +70,7 @@ class EndpointHealthApiIntegrationTests {
 
     @Test
     void filtersAndTraversesValidAndInvalidRecordsWithoutChangingThem() throws Exception {
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean, replayTestStore.option())
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveEndpointHealthApplication application = new LiveEndpointHealthApplication(bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean, replayTestStore.option())) {
             UUID firstTenantId = UUID.randomUUID();
             UUID secondTenantId = UUID.randomUUID();
             Set<UUID> healthyEndpointIds = projectAll(application, firstTenantId, "S", 2);
@@ -126,11 +116,7 @@ class EndpointHealthApiIntegrationTests {
             Assertions.assertThat(invalidEndpointHealthKeys.stream().map(application.rows()::healthRow).toList()).isEqualTo(invalidRows);
 
             // Only the API statements select the partition token.
-            List<Statement<?>> apiStatements = CassandraTestRows
-                    .observedStatements(application.get(CqlSession.class))
-                    .stream()
-                    .filter(statement -> CassandraTestRows.isHealthSelect(statement) && Strings.CS.contains(CassandraTestRows.cql(statement), "partition_token"))
-                    .toList();
+            List<Statement<?>> apiStatements = CassandraTestRows.observedStatements(application.get(CqlSession.class)).stream().filter(statement -> CassandraTestRows.isHealthSelect(statement) && Strings.CS.contains(CassandraTestRows.cql(statement), "partition_token")).toList();
             Assertions.assertThat(apiStatements).hasSizeGreaterThan(invalidEndpointHealthKeys.size()).allSatisfy(statement -> {
                 Assertions.assertThat(statement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
                 Assertions.assertThat(statement.isIdempotent()).isFalse();

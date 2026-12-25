@@ -23,17 +23,6 @@ public class EndpointHealthTransitionRecorder {
         }
         String from = Objects.isNull(storedEndpointHealth) ? "NONE" : storedEndpointHealth.state().name();
         String to = updatedEndpointHealth.state().name();
-        BestEffortRecording.record(
-                () -> log.info(
-                        "Endpoint health transition [tenantId={}] [endpointId={}] [from={}] [to={}] [transitionedAt={}]",
-                        updatedEndpointHealth.endpointHealthKey().tenantId(),
-                        updatedEndpointHealth.endpointHealthKey().endpointId(),
-                        from,
-                        to,
-                        updatedEndpointHealth.transitionedAt()
-                ),
-                () -> this.meterRegistry.counter("gregor.endpoint.health.transitions", "from", from, "to", to).increment(),
-                () -> log.warn("Endpoint health transition metric was not recorded")
-        );
+        BestEffortRecording.record(() -> log.info("Endpoint health transition [tenantId={}] [endpointId={}] [from={}] [to={}] [transitionedAt={}]", updatedEndpointHealth.endpointHealthKey().tenantId(), updatedEndpointHealth.endpointHealthKey().endpointId(), from, to, updatedEndpointHealth.transitionedAt()), () -> this.meterRegistry.counter("gregor.endpoint.health.transitions", "from", from, "to", to).increment(), () -> log.warn("Endpoint health transition metric was not recorded"));
     }
 }

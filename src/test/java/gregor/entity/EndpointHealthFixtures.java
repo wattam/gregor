@@ -23,10 +23,7 @@ public final class EndpointHealthFixtures {
 
     // Maps F to a retryable failure and S to a success. Signals are one minute apart, oldest first.
     public static List<EndpointHealthSignal> signals(String outcomes, Instant firstAttemptedAt) {
-        return IntStream
-                .range(0, outcomes.length())
-                .mapToObj(index -> signal(index + 1, firstAttemptedAt.plus(Duration.ofMinutes(index)), outcomes.charAt(index) == 'S' ? DeliveryOutcome.SUCCEEDED : DeliveryOutcome.RETRYABLE_FAILURE))
-                .toList();
+        return IntStream.range(0, outcomes.length()).mapToObj(index -> signal(index + 1, firstAttemptedAt.plus(Duration.ofMinutes(index)), outcomes.charAt(index) == 'S' ? DeliveryOutcome.SUCCEEDED : DeliveryOutcome.RETRYABLE_FAILURE)).toList();
     }
 
     public static EndpointHealthSignal signal(int eventNumber, Instant attemptedAt, DeliveryOutcome deliveryOutcome) {
@@ -38,31 +35,11 @@ public final class EndpointHealthFixtures {
         };
     }
 
-    public static EndpointHealth health(
-            EndpointHealthKey endpointHealthKey,
-            long revision,
-            EndpointHealthState endpointHealthState,
-            Instant transitionedAt,
-            int consecutiveFailures,
-            int consecutiveSuccesses,
-            List<EndpointHealthSignal> endpointHealthSignals
-    ) {
+    public static EndpointHealth health(EndpointHealthKey endpointHealthKey, long revision, EndpointHealthState endpointHealthState, Instant transitionedAt, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> endpointHealthSignals) {
         return new EndpointHealth(endpointHealthKey, revision, endpointHealthState, transitionedAt, endpointHealthSignals.getLast().attemptedAt(), consecutiveFailures, consecutiveSuccesses, endpointHealthSignals);
     }
 
     public static DeliveryAttempt storedAttempt(EndpointHealthKey endpointHealthKey, EndpointHealthSignal endpointHealthSignal, Map<String, String> details) {
-        return new DeliveryAttempt(
-                new DeliveryAttemptKey(endpointHealthKey.tenantId(), endpointHealthSignal.eventId(), endpointHealthKey.endpointId(), endpointHealthSignal.replayCount(), endpointHealthSignal.attemptNumber()),
-                UUID.fromString("00000000-0000-0000-0000-000000000099"),
-                "health.test",
-                endpointHealthSignal.outcome(),
-                endpointHealthSignal.httpStatus(),
-                12L,
-                endpointHealthSignal.attemptedAt(),
-                details,
-                0,
-                0,
-                false
-        );
+        return new DeliveryAttempt(new DeliveryAttemptKey(endpointHealthKey.tenantId(), endpointHealthSignal.eventId(), endpointHealthKey.endpointId(), endpointHealthSignal.replayCount(), endpointHealthSignal.attemptNumber()), UUID.fromString("00000000-0000-0000-0000-000000000099"), "health.test", endpointHealthSignal.outcome(), endpointHealthSignal.httpStatus(), 12L, endpointHealthSignal.attemptedAt(), details, 0, 0, false);
     }
 }

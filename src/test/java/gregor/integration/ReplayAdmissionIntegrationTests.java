@@ -76,10 +76,7 @@ class ReplayAdmissionIntegrationTests {
         byte[] datumBytes = WebhookEnvelopeFixtures.writeDatum(genericRecord);
         datumBytes[datumBytes.length - 1] = 2; // Noncanonical writer-only boolean must survive unchanged.
         StoredWebhookEnvelope expectedStoredWebhookEnvelope = new StoredWebhookEnvelope(writerSchemaId, datumBytes);
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = this.start(replayTestStore)
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = this.start(replayTestStore)) {
             application.get(DeadLetterOccurrenceService.class).persistKafkaRecord(WebhookEnvelopeFixtures.frame(writerSchemaId, datumBytes), DEAD_LETTERED_AT.toEpochMilli());
             DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = application.get(DeadLetterOccurrenceRepository.class);
             DeadLetterOccurrence deadLetterOccurrence = deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(CassandraTestRows.deliveryKey(eventId), 2).orElseThrow();
@@ -109,9 +106,7 @@ class ReplayAdmissionIntegrationTests {
         String eventId = UUID.randomUUID().toString();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         CountDownLatch admissionsReady = new CountDownLatch(2);
-        try (
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), gateTwoAdmissions(admissionsReady), SHARED_REPLAY_TEST_STORE.option())
-        ) {
+        try (LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), gateTwoAdmissions(admissionsReady), SHARED_REPLAY_TEST_STORE.option())) {
             WebhookEvent webhookEvent = event(eventId);
             WebhookEvent otherEndpointEvent = WebhookEvent.newBuilder(webhookEvent).setEndpointId(UUID.randomUUID().toString()).build();
             DeadLetterOccurrence first = ReplayTestStore.persist(application, webhookEvent, DEAD_LETTERED_AT, writerSchemaId);
@@ -159,12 +154,7 @@ class ReplayAdmissionIntegrationTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "MISSING_LOCATOR, false", "MISSING_LOCATOR, true",
-            "CHANGED_LOCATOR_TARGET, false", "CHANGED_LOCATOR_TARGET, true",
-            "REPLACED_OCCURRENCE, false", "REPLACED_OCCURRENCE, true",
-            "CHANGED_DEADLINE, false", "CHANGED_DEADLINE, true"
-    })
+    @CsvSource({"MISSING_LOCATOR, false", "MISSING_LOCATOR, true", "CHANGED_LOCATOR_TARGET, false", "CHANGED_LOCATOR_TARGET, true", "REPLACED_OCCURRENCE, false", "REPLACED_OCCURRENCE, true", "CHANGED_DEADLINE, false", "CHANGED_DEADLINE, true"})
     void rejectsDisplacedSourceBeforeTheBatchWithoutAcceptingAnotherCommand(SourceDisplacement sourceDisplacement, boolean previouslyAccepted) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         UnaryOperator<Object> spyRepository = bean -> bean instanceof ReplayCommandRepository repository ? Mockito.spy(repository) : bean;
@@ -174,11 +164,9 @@ class ReplayAdmissionIntegrationTests {
             UUID acceptedCommandId = previouslyAccepted ? this.acceptedCommand(application.post(source.occurrenceId()), source.deliveryKey().eventId().toString()) : null;
             ReplayCommandRepository repository = application.get(ReplayCommandRepository.class);
             Mockito.doAnswer(invocation -> {
-                        displaceSource(application.rows(), source, sourceDisplacement);
-                        return invocation.callRealMethod();
-                    })
-                    .when(repository)
-                    .admit(Mockito.eq(source), Mockito.any(UUID.class), Mockito.eq(1));
+                displaceSource(application.rows(), source, sourceDisplacement);
+                return invocation.callRealMethod();
+            }).when(repository).admit(Mockito.eq(source), Mockito.any(UUID.class), Mockito.eq(1));
 
             this.assertProblem(application.post(source.occurrenceId()), 404);
 
@@ -201,11 +189,7 @@ class ReplayAdmissionIntegrationTests {
             this.now.set(BEFORE_DEADLINE);
             UUID commandId = this.acceptedCommand(application.post(occurrenceId), input.getEventId());
             CassandraTestRows cassandraTestRows = application.rows();
-            cassandraTestRows.query(
-                    "UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " SET " + invalidAssignment + " WHERE bucket = ? AND row_kind = 2 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS,
-                    DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId),
-                    occurrenceId
-            );
+            cassandraTestRows.query("UPDATE " + cassandraTestRows.table("dead_letter_occurrence") + " SET " + invalidAssignment + " WHERE bucket = ? AND row_kind = 2 AND row_id = ? AND replay_count = -1" + CassandraTestRows.LOCATOR_KEYS, DeadLetterOccurrenceIds.bucketForOccurrence(occurrenceId), occurrenceId);
 
             this.assertProblem(application.post(occurrenceId), 503);
 
@@ -242,11 +226,7 @@ class ReplayAdmissionIntegrationTests {
     void distinguishesLateAndLostRepliesFromUnappliedAndAmbiguousWrites(ConditionalReply conditionalReply) throws Exception {
         AtomicReference<ConditionalReply> nextReply = new AtomicReference<>();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (
-                ReplayTestStore replayTestStore = new ReplayTestStore();
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), this.respondToBatch(nextReply), replayTestStore.option());
-                AdminClient adminClient = KafkaTestRecords.adminClient()
-        ) {
+        try (ReplayTestStore replayTestStore = new ReplayTestStore(); LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), this.respondToBatch(nextReply), replayTestStore.option()); AdminClient adminClient = KafkaTestRecords.adminClient()) {
             WebhookEvent input = event(UUID.randomUUID().toString());
             DeadLetterOccurrence source = ReplayTestStore.persist(application, input, DEAD_LETTERED_AT, writerSchemaId);
             ReplayTestStore.ensureSourceTopic(adminClient);
@@ -318,9 +298,7 @@ class ReplayAdmissionIntegrationTests {
     @CsvSource({"8, 1, 4, 202", "2147483643, 0, 0, 202", "2147483644, 0, 0, 503", "4, 2147483647, 4, 503", "-1, 0, 0, 503", "4, 0, 1, 503", "4, 1, 5, 503"})
     void validatesGenerationAndReservesFourMoreAttemptsEvenWithOnlyOneConfiguredAttempt(int attempts, int replayCount, int generationStart, int expectedStatus) throws Exception {
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
-        try (
-                LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), bean -> bean, SHARED_REPLAY_TEST_STORE.option(), "--gregor.webhook.maximum-attempts=1")
-        ) {
+        try (LiveReplayApplication application = new LiveReplayApplication(RETENTION, this.clock(), bean -> bean, SHARED_REPLAY_TEST_STORE.option(), "--gregor.webhook.maximum-attempts=1")) {
             WebhookEvent input = WebhookEvent.newBuilder(event(UUID.randomUUID().toString())).setDeliveryAttemptCount(attempts).setReplayCount(replayCount).setGenerationStartAttemptCount(generationStart).build();
             DeadLetterOccurrence source = ReplayTestStore.persist(application, input, DEAD_LETTERED_AT, writerSchemaId);
             this.now.set(BEFORE_DEADLINE);
@@ -355,43 +333,41 @@ class ReplayAdmissionIntegrationTests {
             }
             CqlSession observedSession = Mockito.spy(cqlSession);
             Mockito.doAnswer(invocation -> {
-                        ConditionalReply conditionalReply = nextReply.getAndSet(null);
-                        if (Objects.nonNull(conditionalReply)) {
-                            BatchStatement batchStatement = invocation.getArgument(0);
-                            Assertions.assertThat(batchStatement.getBatchType()).isEqualTo(DefaultBatchType.LOGGED);
-                            Assertions.assertThat(batchStatement.size()).isEqualTo(3);
-                            Assertions.assertThat(batchStatement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
-                            Assertions.assertThat(batchStatement.getSerialConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
-                            Assertions.assertThat(batchStatement.isIdempotent()).isFalse();
-                            Assertions.assertThat(batchStatement.isTracing()).isFalse();
-                        }
-                        if (Objects.equals(conditionalReply, ConditionalReply.FAILED_BEFORE_APPLY)) {
-                            throw new IllegalStateException(PRIVATE_DRIVER_DETAIL);
-                        }
-                        ResultSet resultSet = (ResultSet) invocation.callRealMethod();
-                        if (Objects.isNull(conditionalReply)) {
-                            return resultSet;
-                        }
-                        return switch (conditionalReply) {
-                            case LATE_APPLIED -> {
-                                this.now.set(DEADLINE);
-                                yield resultSet;
-                            }
-                            case MALFORMED_APPLIED -> {
-                                ResultSet malformedResultSet = Mockito.mock(ResultSet.class);
-                                Row row = resultSet.one();
-                                Mockito.when(malformedResultSet.getColumnDefinitions()).thenReturn(resultSet.getColumnDefinitions());
-                                Mockito.when(malformedResultSet.wasApplied()).thenReturn(true);
-                                Mockito.when(malformedResultSet.one()).thenReturn(row, row, null);
-                                Mockito.when(malformedResultSet.iterator()).thenAnswer(_ -> List.of(row, row).iterator());
-                                Mockito.when(malformedResultSet.all()).thenReturn(List.of(row, row));
-                                yield malformedResultSet;
-                            }
-                            case LOST_APPLIED, FAILED_BEFORE_APPLY -> throw new IllegalStateException(PRIVATE_DRIVER_DETAIL);
-                        };
-                    })
-                    .when(observedSession)
-                    .execute(Mockito.<Request>argThat(BatchStatement.class::isInstance), Mockito.any());
+                ConditionalReply conditionalReply = nextReply.getAndSet(null);
+                if (Objects.nonNull(conditionalReply)) {
+                    BatchStatement batchStatement = invocation.getArgument(0);
+                    Assertions.assertThat(batchStatement.getBatchType()).isEqualTo(DefaultBatchType.LOGGED);
+                    Assertions.assertThat(batchStatement.size()).isEqualTo(3);
+                    Assertions.assertThat(batchStatement.getConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_QUORUM);
+                    Assertions.assertThat(batchStatement.getSerialConsistencyLevel()).isEqualTo(DefaultConsistencyLevel.LOCAL_SERIAL);
+                    Assertions.assertThat(batchStatement.isIdempotent()).isFalse();
+                    Assertions.assertThat(batchStatement.isTracing()).isFalse();
+                }
+                if (Objects.equals(conditionalReply, ConditionalReply.FAILED_BEFORE_APPLY)) {
+                    throw new IllegalStateException(PRIVATE_DRIVER_DETAIL);
+                }
+                ResultSet resultSet = (ResultSet) invocation.callRealMethod();
+                if (Objects.isNull(conditionalReply)) {
+                    return resultSet;
+                }
+                return switch (conditionalReply) {
+                    case LATE_APPLIED -> {
+                        this.now.set(DEADLINE);
+                        yield resultSet;
+                    }
+                    case MALFORMED_APPLIED -> {
+                        ResultSet malformedResultSet = Mockito.mock(ResultSet.class);
+                        Row row = resultSet.one();
+                        Mockito.when(malformedResultSet.getColumnDefinitions()).thenReturn(resultSet.getColumnDefinitions());
+                        Mockito.when(malformedResultSet.wasApplied()).thenReturn(true);
+                        Mockito.when(malformedResultSet.one()).thenReturn(row, row, null);
+                        Mockito.when(malformedResultSet.iterator()).thenAnswer(_ -> List.of(row, row).iterator());
+                        Mockito.when(malformedResultSet.all()).thenReturn(List.of(row, row));
+                        yield malformedResultSet;
+                    }
+                    case LOST_APPLIED, FAILED_BEFORE_APPLY -> throw new IllegalStateException(PRIVATE_DRIVER_DETAIL);
+                };
+            }).when(observedSession).execute(Mockito.<Request>argThat(BatchStatement.class::isInstance), Mockito.any());
             return observedSession;
         };
     }
@@ -430,12 +406,10 @@ class ReplayAdmissionIntegrationTests {
             }
             CqlSession observedSession = Mockito.spy(cqlSession);
             Mockito.doAnswer(invocation -> {
-                        admissionsReady.countDown();
-                        Assertions.assertThat(admissionsReady.await(10, TimeUnit.SECONDS)).as("both requests reached the conditional write").isTrue();
-                        return invocation.callRealMethod();
-                    })
-                    .when(observedSession)
-                    .execute(Mockito.<Request>argThat(request -> request instanceof BatchStatement batchStatement && batchStatement.size() == 3), Mockito.any());
+                admissionsReady.countDown();
+                Assertions.assertThat(admissionsReady.await(10, TimeUnit.SECONDS)).as("both requests reached the conditional write").isTrue();
+                return invocation.callRealMethod();
+            }).when(observedSession).execute(Mockito.<Request>argThat(request -> request instanceof BatchStatement batchStatement && batchStatement.size() == 3), Mockito.any());
             return observedSession;
         };
     }
@@ -478,24 +452,9 @@ class ReplayAdmissionIntegrationTests {
         int bucket = source.deadLetterOccurrenceKey().bucket();
         DeliveryKey deliveryKey = source.deliveryKey();
         CqlSession cqlSession = application.get(CqlSession.class);
-        Row canonical = cqlSession.execute(SimpleStatement.newInstance(
-                "SELECT TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at, TTL(replay_datum_size) AS size_ttl, WRITETIME(replay_datum_size) AS size_written_at FROM " + table
-                        + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ? AND replay_count = 0",
-                bucket,
-                deliveryKey.eventId(),
-                deliveryKey.tenantId(),
-                deliveryKey.endpointId()
-        ).setNowInSeconds(observedSecond)).one();
-        Row locator = cqlSession.execute(SimpleStatement.newInstance(
-                "SELECT TTL(target_replay_count) AS ttl, WRITETIME(target_replay_count) AS written_at FROM " + table + " WHERE bucket = ? AND row_kind = 1 AND row_id = ?",
-                bucket,
-                source.occurrenceId()
-        ).setNowInSeconds(observedSecond)).one();
-        return List.of(
-                new RetainedCell(canonical.getInt("ttl"), canonical.getLong("written_at")),
-                new RetainedCell(canonical.getInt("size_ttl"), canonical.getLong("size_written_at")),
-                new RetainedCell(locator.getInt("ttl"), locator.getLong("written_at"))
-        );
+        Row canonical = cqlSession.execute(SimpleStatement.newInstance("SELECT TTL(writer_schema_id) AS ttl, WRITETIME(writer_schema_id) AS written_at, TTL(replay_datum_size) AS size_ttl, WRITETIME(replay_datum_size) AS size_written_at FROM " + table + " WHERE bucket = ? AND row_kind = 0 AND row_id = ? AND key_tenant_id = ? AND key_endpoint_id = ? AND replay_count = 0", bucket, deliveryKey.eventId(), deliveryKey.tenantId(), deliveryKey.endpointId()).setNowInSeconds(observedSecond)).one();
+        Row locator = cqlSession.execute(SimpleStatement.newInstance("SELECT TTL(target_replay_count) AS ttl, WRITETIME(target_replay_count) AS written_at FROM " + table + " WHERE bucket = ? AND row_kind = 1 AND row_id = ?", bucket, source.occurrenceId()).setNowInSeconds(observedSecond)).one();
+        return List.of(new RetainedCell(canonical.getInt("ttl"), canonical.getLong("written_at")), new RetainedCell(canonical.getInt("size_ttl"), canonical.getLong("size_written_at")), new RetainedCell(locator.getInt("ttl"), locator.getLong("written_at")));
     }
 
     private static void displaceSource(CassandraTestRows cassandraTestRows, DeadLetterOccurrence source, SourceDisplacement sourceDisplacement) {
@@ -507,21 +466,8 @@ class ReplayAdmissionIntegrationTests {
         switch (sourceDisplacement) {
             case MISSING_LOCATOR -> cassandraTestRows.query("DELETE FROM " + table + locatorAddress, bucket, source.occurrenceId());
             case CHANGED_LOCATOR_TARGET -> cassandraTestRows.query("UPDATE " + table + " USING TTL 60 SET target_endpoint_id = ?" + locatorAddress, UUID.randomUUID(), bucket, source.occurrenceId());
-            case REPLACED_OCCURRENCE -> cassandraTestRows.query(
-                    "UPDATE " + table + " USING TTL 60 SET occurrence_id = ?" + canonicalAddress,
-                    UUID.randomUUID(),
-                    bucket,
-                    deliveryKey.eventId(),
-                    deliveryKey.tenantId(),
-                    deliveryKey.endpointId()
-            );
-            case CHANGED_DEADLINE -> cassandraTestRows.query(
-                    "UPDATE " + table + " USING TTL 60 SET expires_nano = 123456790" + canonicalAddress,
-                    bucket,
-                    deliveryKey.eventId(),
-                    deliveryKey.tenantId(),
-                    deliveryKey.endpointId()
-            );
+            case REPLACED_OCCURRENCE -> cassandraTestRows.query("UPDATE " + table + " USING TTL 60 SET occurrence_id = ?" + canonicalAddress, UUID.randomUUID(), bucket, deliveryKey.eventId(), deliveryKey.tenantId(), deliveryKey.endpointId());
+            case CHANGED_DEADLINE -> cassandraTestRows.query("UPDATE " + table + " USING TTL 60 SET expires_nano = 123456790" + canonicalAddress, bucket, deliveryKey.eventId(), deliveryKey.tenantId(), deliveryKey.endpointId());
         }
     }
 

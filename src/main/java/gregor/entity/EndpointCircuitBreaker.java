@@ -7,15 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
-public record EndpointCircuitBreaker(
-        EndpointHealthKey endpointHealthKey,
-        @With long revision,
-        CircuitBreakerState state,
-        @Nullable Instant openedAt,
-        @Nullable Instant openUntil,
-        @Nullable Instant closedAt,
-        @With List<EndpointProbeClaim> probeClaims
-) {
+public record EndpointCircuitBreaker(EndpointHealthKey endpointHealthKey, @With long revision, CircuitBreakerState state, @Nullable Instant openedAt, @Nullable Instant openUntil, @Nullable Instant closedAt, @With List<EndpointProbeClaim> probeClaims) {
 
     public EndpointCircuitBreaker {
         probeClaims = List.copyOf(probeClaims);

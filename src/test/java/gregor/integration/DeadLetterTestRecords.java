@@ -36,12 +36,7 @@ final class DeadLetterTestRecords {
 
     static int register(String subject, String schemaJson, List<Map<String, Object>> references) throws Exception {
         ObjectMapper objectMapper = new ObjectMapper();
-        HttpRequest httpRequest = HttpRequest
-                .newBuilder(URI.create(KafkaTestRecords.registryUrl() + "/subjects/" + subject + "/versions"))
-                .header("Content-Type", "application/vnd.schemaregistry.v1+json")
-                .timeout(Duration.ofSeconds(10))
-                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(Map.of("schemaType", "AVRO", "schema", schemaJson, "references", references))))
-                .build();
+        HttpRequest httpRequest = HttpRequest.newBuilder(URI.create(KafkaTestRecords.registryUrl() + "/subjects/" + subject + "/versions")).header("Content-Type", "application/vnd.schemaregistry.v1+json").timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(Map.of("schemaType", "AVRO", "schema", schemaJson, "references", references)))).build();
         try (HttpClient httpClient = HttpClient.newHttpClient()) {
             HttpResponse<String> httpResponse = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
             Assertions.assertThat(httpResponse.statusCode()).as("register fixture subject %s", subject).isEqualTo(200);

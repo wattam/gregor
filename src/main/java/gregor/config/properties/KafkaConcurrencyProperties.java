@@ -9,24 +9,12 @@ import org.springframework.validation.annotation.Validated;
 
 @Validated
 @ConfigurationProperties("gregor.kafka")
-public record KafkaConcurrencyProperties(
-        @NotNull @Positive Integer listenerConcurrency,
-        @NotNull @Positive Integer sourceConcurrency,
-        @NotNull @Positive Integer retryConcurrency,
-        @NotNull @Positive Integer deliveryAttemptConcurrency,
-        @NotNull @Positive Integer deadLetterConcurrency
-) {
+public record KafkaConcurrencyProperties(@NotNull @Positive Integer listenerConcurrency, @NotNull @Positive Integer sourceConcurrency, @NotNull @Positive Integer retryConcurrency, @NotNull @Positive Integer deliveryAttemptConcurrency, @NotNull @Positive Integer deadLetterConcurrency) {
 
     // Bind as text so Spring cannot truncate numeric YAML values before validation.
     @ConstructorBinding
     private KafkaConcurrencyProperties(String listenerConcurrency, String sourceConcurrency, String retryConcurrency, String deliveryAttemptConcurrency, String deadLetterConcurrency) {
-        this(
-                parseCount("listener-concurrency", listenerConcurrency),
-                parseCount("source-concurrency", sourceConcurrency),
-                parseCount("retry-concurrency", retryConcurrency),
-                parseCount("delivery-attempt-concurrency", deliveryAttemptConcurrency),
-                parseCount("dead-letter-concurrency", deadLetterConcurrency)
-        );
+        this(parseCount("listener-concurrency", listenerConcurrency), parseCount("source-concurrency", sourceConcurrency), parseCount("retry-concurrency", retryConcurrency), parseCount("delivery-attempt-concurrency", deliveryAttemptConcurrency), parseCount("dead-letter-concurrency", deadLetterConcurrency));
     }
 
     private static Integer parseCount(String propertyName, String count) {

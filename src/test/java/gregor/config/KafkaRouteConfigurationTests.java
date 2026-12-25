@@ -22,9 +22,7 @@ import java.util.List;
 
 @OfflineKafkaTest
 @ContextConfiguration(initializers = KafkaRouteConfigurationTests.WithoutSystemOverrides.class)
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        args = """
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, args = """
                --spring.application.json={
                    "spring.kafka.bootstrap-servers":["broker-a.invalid:19092","broker-b.invalid:19093"],
                    "spring.kafka.admin.auto-create":true,
@@ -32,9 +30,7 @@ import java.util.List;
                    "camel.main.auto-startup":true,
                    "camel.component.kafka.lazy-start-producer":false
                }
-               """,
-        properties = {"spring.config.location=classpath:/application.yaml", "KAFKA_LISTENER_CONCURRENCY=2", "KAFKA_SOURCE_CONCURRENCY=3", "KAFKA_DELIVERY_ATTEMPT_CONCURRENCY=4", "KAFKA_DEAD_LETTER_CONCURRENCY=5"}
-)
+               """, properties = {"spring.config.location=classpath:/application.yaml", "KAFKA_LISTENER_CONCURRENCY=2", "KAFKA_SOURCE_CONCURRENCY=3", "KAFKA_DELIVERY_ATTEMPT_CONCURRENCY=4", "KAFKA_DEAD_LETTER_CONCURRENCY=5"})
 class KafkaRouteConfigurationTests {
 
     @Autowired
@@ -64,16 +60,7 @@ class KafkaRouteConfigurationTests {
         });
 
         List<KafkaEndpoint> kafkaEndpoints = kafkaRoutes.stream().map(Route::getEndpoint).map(KafkaEndpoint.class::cast).toList();
-        Assertions.assertThat(kafkaEndpoints)
-                .extracting(kafkaEndpoint -> kafkaEndpoint.getConfiguration().getTopic(), kafkaEndpoint -> kafkaEndpoint.getConfiguration().getConsumersCount())
-                .containsExactlyInAnyOrder(
-                        Assertions.tuple("webhook-events", 3),
-                        Assertions.tuple("webhook-events-retry-1m", 2),
-                        Assertions.tuple("webhook-events-retry-10m", 2),
-                        Assertions.tuple("webhook-events-retry-1h", 2),
-                        Assertions.tuple("persist-delivery-attempt", 4),
-                        Assertions.tuple("webhook-events-dead-letter", 5)
-                );
+        Assertions.assertThat(kafkaEndpoints).extracting(kafkaEndpoint -> kafkaEndpoint.getConfiguration().getTopic(), kafkaEndpoint -> kafkaEndpoint.getConfiguration().getConsumersCount()).containsExactlyInAnyOrder(Assertions.tuple("webhook-events", 3), Assertions.tuple("webhook-events-retry-1m", 2), Assertions.tuple("webhook-events-retry-10m", 2), Assertions.tuple("webhook-events-retry-1h", 2), Assertions.tuple("persist-delivery-attempt", 4), Assertions.tuple("webhook-events-dead-letter", 5));
     }
 
     static final class WithoutSystemOverrides implements ApplicationContextInitializer<ConfigurableApplicationContext> {

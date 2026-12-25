@@ -38,11 +38,7 @@ final class LiveEndpointHealthApplication implements AutoCloseable {
 
     LiveEndpointHealthApplication(Clock clock, UnaryOperator<Object> decorateBean, String... overrides) {
         this.applicationContext = LiveTestApplication.start("30d", clock, decorateBean, overrides);
-        this.mockMvc = MockMvcBuilders
-                .standaloneSetup(this.get(EndpointHealthController.class))
-                .setControllerAdvice(this.get(EndpointHealthControllerAdvice.class))
-                .setMessageConverters(new JacksonJsonHttpMessageConverter(this.get(JsonMapper.class)))
-                .build();
+        this.mockMvc = MockMvcBuilders.standaloneSetup(this.get(EndpointHealthController.class)).setControllerAdvice(this.get(EndpointHealthControllerAdvice.class)).setMessageConverters(new JacksonJsonHttpMessageConverter(this.get(JsonMapper.class))).build();
     }
 
     <T> T get(Class<T> beanType) {
@@ -62,15 +58,7 @@ final class LiveEndpointHealthApplication implements AutoCloseable {
 
     void project(EndpointHealthKey endpointHealthKey, UUID eventId, boolean succeeded, Instant attemptedAt) {
         DeliveryFailureDetails deliveryFailureDetails = succeeded ? null : new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null);
-        DeliveryAttempt deliveryAttempt = DeliveryAttempt
-                .newBuilder(DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, deliveryFailureDetails))
-                .setTenantId(endpointHealthKey.tenantId().toString())
-                .setEndpointId(endpointHealthKey.endpointId().toString())
-                .setReplayCount(0)
-                .setAttemptedAt(attemptedAt)
-                .setOutcome(succeeded ? DeliveryOutcome.SUCCEEDED : DeliveryOutcome.RETRYABLE_FAILURE)
-                .setHttpStatus(succeeded ? 204 : 503)
-                .build();
+        DeliveryAttempt deliveryAttempt = DeliveryAttempt.newBuilder(DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId.toString(), 1, deliveryFailureDetails)).setTenantId(endpointHealthKey.tenantId().toString()).setEndpointId(endpointHealthKey.endpointId().toString()).setReplayCount(0).setAttemptedAt(attemptedAt).setOutcome(succeeded ? DeliveryOutcome.SUCCEEDED : DeliveryOutcome.RETRYABLE_FAILURE).setHttpStatus(succeeded ? 204 : 503).build();
         this.get(DeliveryAttemptPersistenceService.class).persist(deliveryAttempt);
     }
 

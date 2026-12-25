@@ -10,15 +10,7 @@ import java.util.UUID;
 public record EndpointHealthSignal(UUID eventId, int replayCount, int attemptNumber, Instant attemptedAt, DeliveryOutcome outcome, @Nullable Integer httpStatus, @Nullable String failureType) {
 
     public static EndpointHealthSignal from(DeliveryAttempt deliveryAttempt) {
-        return new EndpointHealthSignal(
-                deliveryAttempt.eventId(),
-                deliveryAttempt.replayCount(),
-                deliveryAttempt.attemptNumber(),
-                deliveryAttempt.attemptedAt(),
-                deliveryAttempt.outcome(),
-                deliveryAttempt.httpStatus(),
-                Objects.requireNonNull(deliveryAttempt.details()).get("type")
-        );
+        return new EndpointHealthSignal(deliveryAttempt.eventId(), deliveryAttempt.replayCount(), deliveryAttempt.attemptNumber(), deliveryAttempt.attemptedAt(), deliveryAttempt.outcome(), deliveryAttempt.httpStatus(), Objects.requireNonNull(deliveryAttempt.details()).get("type"));
     }
 
     public boolean isFailure() {

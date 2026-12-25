@@ -52,12 +52,7 @@ class CassandraConfigurationTests {
 
     private static final Instant NOW = Instant.parse("2026-01-01T12:00:00.123Z");
 
-    private final ApplicationContextRunner applicationContextRunner = new ApplicationContextRunner()
-            .withUserConfiguration(CassandraConfiguration.class, CassandraRepositoryConfiguration.class, DeliveryAttemptRepository.class, DeadLetterOccurrenceRepository.class)
-            .withBean(CassandraStoreProperties.class, () -> new CassandraStoreProperties("test_store"))
-            .withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC))
-            .withBean(KafkaTopicProperties.class, () -> new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30)))
-            .withBean(DeadLetterRetention.class);
+    private final ApplicationContextRunner applicationContextRunner = new ApplicationContextRunner().withUserConfiguration(CassandraConfiguration.class, CassandraRepositoryConfiguration.class, DeliveryAttemptRepository.class, DeadLetterOccurrenceRepository.class).withBean(CassandraStoreProperties.class, () -> new CassandraStoreProperties("test_store")).withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC)).withBean(KafkaTopicProperties.class, () -> new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30))).withBean(DeadLetterRetention.class);
 
     @Test
     void restoresInterruptionAndRedactsPendingCommandReadFailures() {
@@ -125,154 +120,104 @@ class CassandraConfigurationTests {
     @Test
     void defersSessionCreationAndRedactsConnectionFailureOnFirstAccess() {
         AtomicInteger connectionAttempts = new AtomicInteger();
-        this.applicationContextRunner
-                .withBean(
-                        CqlSession.class,
-                        () -> {
-                            connectionAttempts.incrementAndGet();
-                            throw new DriverTimeoutException("private connection detail");
-                        },
-                        beanDefinition -> beanDefinition.setLazyInit(true)
-                )
-                .run(context -> {
-                    Assertions.assertThat(context.getStartupFailure()).isNull();
-                    Assertions.assertThat(connectionAttempts.get()).isZero();
-                    assertSafeInitializationFailure(Assertions.catchThrowable(() -> context.getBean(CassandraStore.class)));
-                    Assertions.assertThat(connectionAttempts.get()).isEqualTo(1);
-                });
+        this.applicationContextRunner.withBean(CqlSession.class, () -> {
+            connectionAttempts.incrementAndGet();
+            throw new DriverTimeoutException("private connection detail");
+        }, beanDefinition -> beanDefinition.setLazyInit(true)).run(context -> {
+            Assertions.assertThat(context.getStartupFailure()).isNull();
+            Assertions.assertThat(connectionAttempts.get()).isZero();
+            assertSafeInitializationFailure(Assertions.catchThrowable(() -> context.getBean(CassandraStore.class)));
+            Assertions.assertThat(connectionAttempts.get()).isEqualTo(1);
+        });
     }
 
     @Test
     void shortCircuitsNullInvalidAndExpiredInputsWithoutAcquiringTheSession() {
         AtomicInteger connectionAttempts = new AtomicInteger();
-        this.applicationContextRunner
-                .withBean(
-                        CqlSession.class,
-                        () -> {
-                            connectionAttempts.incrementAndGet();
-                            throw new AssertionError("No Cassandra session needed");
-                        },
-                        beanDefinition -> beanDefinition.setLazyInit(true)
-                )
-                .run(context -> {
-                    Assertions.assertThat(context).hasNotFailed();
-                    DeliveryAttemptRepository deliveryAttemptRepository = context.getBean(DeliveryAttemptRepository.class);
-                    DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
-                    assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(null), "Entity must not be null");
-                    assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(null), "Entity must not be null");
-                    assertIllegalArgument(() -> deadLetterOccurrenceRepository.findById(null), "The given id must not be null");
+        this.applicationContextRunner.withBean(CqlSession.class, () -> {
+            connectionAttempts.incrementAndGet();
+            throw new AssertionError("No Cassandra session needed");
+        }, beanDefinition -> beanDefinition.setLazyInit(true)).run(context -> {
+            Assertions.assertThat(context).hasNotFailed();
+            DeliveryAttemptRepository deliveryAttemptRepository = context.getBean(DeliveryAttemptRepository.class);
+            DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
+            assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(null), "Entity must not be null");
+            assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(null), "Entity must not be null");
+            assertIllegalArgument(() -> deadLetterOccurrenceRepository.findById(null), "The given id must not be null");
 
-                    UUID eventId = UUID.randomUUID();
-                    UUID attemptId = UUID.randomUUID();
-                    UUID tenantId = UUID.randomUUID();
-                    UUID endpointId = UUID.randomUUID();
-                    DeliveryKey deliveryKey = new DeliveryKey(tenantId, eventId, endpointId);
-                    DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(tenantId, eventId, endpointId, 0, 3);
-                    List<DeliveryAttempt> malformedAttempts = List.of(
-                            new DeliveryAttempt(null, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(new DeliveryAttemptKey(tenantId, null, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(deliveryAttemptKey, null, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(new DeliveryAttemptKey(null, eventId, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(new DeliveryAttemptKey(tenantId, eventId, null, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(deliveryAttemptKey, attemptId, null, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", null, null, 4L, NOW, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, null, Map.of(), 0, 0, false),
-                            new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, null, 0, 0, false)
-                    );
-                    for (DeliveryAttempt malformedAttempt : malformedAttempts) {
-                        assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(malformedAttempt), "Invalid delivery attempt candidate");
-                    }
-                    UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
-                    UUID wrongBucketId = new UUID(occurrenceId.getMostSignificantBits() ^ (1L << 32), occurrenceId.getLeastSignificantBits());
-                    StoredWebhookEnvelope storedWebhookEnvelope = new StoredWebhookEnvelope(17, new byte[]{1});
-                    List<DeadLetterOccurrence> malformedOccurrences = List.of(
-                            new DeadLetterOccurrence(eventId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), NOW),
-                            new DeadLetterOccurrence(wrongBucketId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW, NOW.plusSeconds(1)),
-                            new DeadLetterOccurrence(occurrenceId, deliveryKey, -1, storedWebhookEnvelope, 4, 180, false, NOW, NOW.plusSeconds(1)),
-                            new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, null, NOW.plusSeconds(1))
-                    );
-                    for (DeadLetterOccurrence malformedOccurrence : malformedOccurrences) {
-                        assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(malformedOccurrence), "Invalid dead-letter occurrence candidate");
-                    }
-                    for (Instant expiresAt : List.of(NOW, NOW.minusNanos(1))) {
-                        DeadLetterOccurrence expired = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), expiresAt);
-                        deadLetterOccurrenceRepository.insertIfAbsent(expired);
-                    }
-                    Assertions.assertThat(connectionAttempts.get()).isZero();
-                });
+            UUID eventId = UUID.randomUUID();
+            UUID attemptId = UUID.randomUUID();
+            UUID tenantId = UUID.randomUUID();
+            UUID endpointId = UUID.randomUUID();
+            DeliveryKey deliveryKey = new DeliveryKey(tenantId, eventId, endpointId);
+            DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(tenantId, eventId, endpointId, 0, 3);
+            List<DeliveryAttempt> malformedAttempts = List.of(new DeliveryAttempt(null, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(new DeliveryAttemptKey(tenantId, null, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(deliveryAttemptKey, null, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(new DeliveryAttemptKey(null, eventId, endpointId, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(new DeliveryAttemptKey(tenantId, eventId, null, 0, 3), attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(deliveryAttemptKey, attemptId, null, DeliveryOutcome.SUCCEEDED, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", null, null, 4L, NOW, Map.of(), 0, 0, false), new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, null, Map.of(), 0, 0, false), new DeliveryAttempt(deliveryAttemptKey, attemptId, "test", DeliveryOutcome.SUCCEEDED, null, 4L, NOW, null, 0, 0, false));
+            for (DeliveryAttempt malformedAttempt : malformedAttempts) {
+                assertIllegalArgument(() -> deliveryAttemptRepository.insertIfAbsent(malformedAttempt), "Invalid delivery attempt candidate");
+            }
+            UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
+            UUID wrongBucketId = new UUID(occurrenceId.getMostSignificantBits() ^ (1L << 32), occurrenceId.getLeastSignificantBits());
+            StoredWebhookEnvelope storedWebhookEnvelope = new StoredWebhookEnvelope(17, new byte[]{1});
+            List<DeadLetterOccurrence> malformedOccurrences = List.of(new DeadLetterOccurrence(eventId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), NOW), new DeadLetterOccurrence(wrongBucketId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW, NOW.plusSeconds(1)), new DeadLetterOccurrence(occurrenceId, deliveryKey, -1, storedWebhookEnvelope, 4, 180, false, NOW, NOW.plusSeconds(1)), new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, null, NOW.plusSeconds(1)));
+            for (DeadLetterOccurrence malformedOccurrence : malformedOccurrences) {
+                assertIllegalArgument(() -> deadLetterOccurrenceRepository.insertIfAbsent(malformedOccurrence), "Invalid dead-letter occurrence candidate");
+            }
+            for (Instant expiresAt : List.of(NOW, NOW.minusNanos(1))) {
+                DeadLetterOccurrence expired = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, storedWebhookEnvelope, 4, 180, true, NOW.minusSeconds(30), expiresAt);
+                deadLetterOccurrenceRepository.insertIfAbsent(expired);
+            }
+            Assertions.assertThat(connectionAttempts.get()).isZero();
+        });
     }
 
     @Test
     void redactsUnavailableDatabaseFailuresFromApplicationRepositoryOperations() {
-        this.applicationContextRunner
-                .withBean(
-                        CqlSession.class,
-                        () -> {
-                            DriverTimeoutException exception = new DriverTimeoutException("private connection detail");
-                            exception.addSuppressed(new IllegalStateException("private suppressed detail"));
-                            throw exception;
-                        },
-                        beanDefinition -> beanDefinition.setLazyInit(true)
-                )
-                .run(context -> {
-                    Assertions.assertThat(context).hasNotFailed();
-                    DeliveryAttemptRepository deliveryAttemptRepository = context.getBean(DeliveryAttemptRepository.class);
-                    DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
-                    UUID eventId = UUID.randomUUID();
-                    UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
-                    DeliveryKey deliveryKey = new DeliveryKey(UUID.randomUUID(), eventId, UUID.randomUUID());
-                    DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(deliveryKey.tenantId(), eventId, deliveryKey.endpointId(), 0, 3);
-                    DeliveryAttempt deliveryAttempt = new DeliveryAttempt(deliveryAttemptKey, UUID.randomUUID(), "private audit value", DeliveryOutcome.SUCCEEDED, 200, 4L, NOW, Map.of(), 0, 0, false);
-                    DeadLetterOccurrence occurrence = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, new StoredWebhookEnvelope(17, new byte[]{1}), 4, 180, true, NOW, NOW.plusSeconds(30));
-                    assertSafeFailure(() -> deliveryAttemptRepository.insertIfAbsent(deliveryAttempt), "Delivery attempt persistence not confirmed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.insertIfAbsent(occurrence), "Dead-letter occurrence persistence not confirmed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findById(occurrenceId), "Dead-letter occurrence lookup failed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(deliveryKey, 0), "Dead-letter occurrence lookup failed");
-                    assertSafeFailure(() -> deadLetterOccurrenceRepository.findLatestByDeliveryKey(deliveryKey), "Dead-letter occurrence lookup failed");
-                });
+        this.applicationContextRunner.withBean(CqlSession.class, () -> {
+            DriverTimeoutException exception = new DriverTimeoutException("private connection detail");
+            exception.addSuppressed(new IllegalStateException("private suppressed detail"));
+            throw exception;
+        }, beanDefinition -> beanDefinition.setLazyInit(true)).run(context -> {
+            Assertions.assertThat(context).hasNotFailed();
+            DeliveryAttemptRepository deliveryAttemptRepository = context.getBean(DeliveryAttemptRepository.class);
+            DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = context.getBean(DeadLetterOccurrenceRepository.class);
+            UUID eventId = UUID.randomUUID();
+            UUID occurrenceId = new DeadLetterOccurrenceIds().create(eventId);
+            DeliveryKey deliveryKey = new DeliveryKey(UUID.randomUUID(), eventId, UUID.randomUUID());
+            DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(deliveryKey.tenantId(), eventId, deliveryKey.endpointId(), 0, 3);
+            DeliveryAttempt deliveryAttempt = new DeliveryAttempt(deliveryAttemptKey, UUID.randomUUID(), "private audit value", DeliveryOutcome.SUCCEEDED, 200, 4L, NOW, Map.of(), 0, 0, false);
+            DeadLetterOccurrence occurrence = new DeadLetterOccurrence(occurrenceId, deliveryKey, 0, new StoredWebhookEnvelope(17, new byte[]{1}), 4, 180, true, NOW, NOW.plusSeconds(30));
+            assertSafeFailure(() -> deliveryAttemptRepository.insertIfAbsent(deliveryAttempt), "Delivery attempt persistence not confirmed");
+            assertSafeFailure(() -> deadLetterOccurrenceRepository.insertIfAbsent(occurrence), "Dead-letter occurrence persistence not confirmed");
+            assertSafeFailure(() -> deadLetterOccurrenceRepository.findById(occurrenceId), "Dead-letter occurrence lookup failed");
+            assertSafeFailure(() -> deadLetterOccurrenceRepository.findByDeliveryKeyAndReplayCount(deliveryKey, 0), "Dead-letter occurrence lookup failed");
+            assertSafeFailure(() -> deadLetterOccurrenceRepository.findLatestByDeliveryKey(deliveryKey), "Dead-letter occurrence lookup failed");
+        });
     }
 
     @Test
     void defersCqlAndRedactsInitializationFailureOnFirstAccess() {
-        CqlSession cqlSession = Mockito.mock(
-                CqlSession.class,
-                invocation -> switch (invocation.getMethod().getName()) {
-                    case "execute", "prepare" -> throw new DriverTimeoutException("private bound database detail");
-                    default -> Mockito.RETURNS_DEFAULTS.answer(invocation);
-                }
-        );
+        CqlSession cqlSession = Mockito.mock(CqlSession.class, invocation -> switch (invocation.getMethod().getName()) {
+            case "execute", "prepare" -> throw new DriverTimeoutException("private bound database detail");
+            default -> Mockito.RETURNS_DEFAULTS.answer(invocation);
+        });
 
-        this.applicationContextRunner
-                .withBean(CqlSession.class, () -> cqlSession)
-                .run(context -> {
-                    Assertions.assertThat(context.getStartupFailure()).isNull();
-                    Mockito.verifyNoInteractions(cqlSession);
-                    assertSafeInitializationFailure(Assertions.catchThrowable(() -> context.getBean(CassandraStore.class)));
-                });
+        this.applicationContextRunner.withBean(CqlSession.class, () -> cqlSession).run(context -> {
+            Assertions.assertThat(context.getStartupFailure()).isNull();
+            Mockito.verifyNoInteractions(cqlSession);
+            assertSafeInitializationFailure(Assertions.catchThrowable(() -> context.getBean(CassandraStore.class)));
+        });
     }
 
     private ApplicationContextRunner withBootCassandra() {
-        return this.applicationContextRunner
-                .withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment"))
-                .withInitializer(new ConfigDataApplicationContextInitializer())
-                .withPropertyValues("spring.config.location=classpath:/application.yaml", "spring.cassandra.contact-points=localhost:1")
-                .withConfiguration(AutoConfigurations.of(CassandraAutoConfiguration.class, CassandraHealthContributorAutoConfiguration.class));
+        return this.applicationContextRunner.withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment")).withInitializer(new ConfigDataApplicationContextInitializer()).withPropertyValues("spring.config.location=classpath:/application.yaml", "spring.cassandra.contact-points=localhost:1").withConfiguration(AutoConfigurations.of(CassandraAutoConfiguration.class, CassandraHealthContributorAutoConfiguration.class));
     }
 
     private static void assertIllegalArgument(Runnable call, String message) {
-        Assertions.assertThatIllegalArgumentException()
-                .isThrownBy(call::run)
-                .withMessage(message)
-                .withNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatIllegalArgumentException().isThrownBy(call::run).withMessage(message).withNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static void assertSafeFailure(Runnable call, String message) {
-        Assertions.assertThatThrownBy(call::run)
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage(message)
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(call::run).isExactlyInstanceOf(IllegalStateException.class).hasMessage(message).hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 
     private static void assertSafeInitializationFailure(Throwable failure) {

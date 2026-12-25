@@ -42,16 +42,8 @@ import java.util.concurrent.atomic.AtomicReference;
 @CamelSpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @ContextConfiguration(initializers = LiveInfrastructureInitializer.class)
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {
-                "camel.main.auto-startup=false",
-                "camel.component.kafka.max-poll-interval-ms=4500000",
-                // Bound forced shutdown while a record is waiting.
-                "camel.component.kafka.shutdown-timeout=1000",
-                "spring.kafka.admin.auto-create=false"
-        }
-)
+// Bound forced shutdown while a record is waiting.
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"camel.main.auto-startup=false", "camel.component.kafka.max-poll-interval-ms=4500000", "camel.component.kafka.shutdown-timeout=1000", "spring.kafka.admin.auto-create=false"})
 class RetryEligibilityWaitInterruptionIntegrationTests {
 
     private static final Instant INITIAL_INSTANT = Instant.parse("2026-07-25T12:00:00Z");
@@ -102,16 +94,12 @@ class RetryEligibilityWaitInterruptionIntegrationTests {
         Mockito.when(this.clock.getZone()).thenReturn(ZoneOffset.UTC);
         String eventId = UUID.randomUUID().toString();
         CountDownLatch eligibilityStartedCountDownLatch = new CountDownLatch(1);
-        AdviceWith.adviceWith(
-                this.camelContext,
-                WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT,
-                adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveAddFirst().process(exchange -> {
-                    WebhookRouteMessage webhookRouteMessage = exchange.getMessage().getBody(WebhookRouteMessage.class);
-                    if (Objects.equals(eventId, webhookRouteMessage.webhookEvent().getEventId())) {
-                        eligibilityStartedCountDownLatch.countDown();
-                    }
-                })
-        );
+        AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT, adviceWithRouteBuilder -> adviceWithRouteBuilder.weaveAddFirst().process(exchange -> {
+            WebhookRouteMessage webhookRouteMessage = exchange.getMessage().getBody(WebhookRouteMessage.class);
+            if (Objects.equals(eventId, webhookRouteMessage.webhookEvent().getEventId())) {
+                eligibilityStartedCountDownLatch.countDown();
+            }
+        }));
         AdviceWith.adviceWith(this.camelContext, RETRY_ROUTE_ID, routeBuilder -> routeBuilder.replaceFromWith(KafkaTestRecords.consumerRoute(retryTopic)));
         AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT, routeBuilder -> routeBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to("kafka:" + auditTopic));
         this.camelContext.start();

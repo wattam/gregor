@@ -11,11 +11,5 @@ import java.lang.annotation.Target;
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @ActiveProfiles("offline")
-@TestPropertySource(properties = {
-        "spring.kafka.bootstrap-servers=localhost:1",
-        "spring.kafka.admin.auto-create=false",
-        "camel.component.kafka.brokers=localhost:1",
-        "camel.main.auto-startup=false",
-        "camel.component.kafka.lazy-start-producer=true"
-})
+@TestPropertySource(properties = {"spring.kafka.bootstrap-servers=localhost:1", "spring.kafka.admin.auto-create=false", "camel.component.kafka.brokers=localhost:1", "camel.main.auto-startup=false", "camel.component.kafka.lazy-start-producer=true"})
 public @interface OfflineKafkaTest {}

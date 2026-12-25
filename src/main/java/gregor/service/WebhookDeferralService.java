@@ -50,10 +50,7 @@ public class WebhookDeferralService {
     private Optional<EndpointCircuitBreaker> readEndpointCircuitBreaker(WebhookEvent webhookEvent) {
         Optional<EndpointCircuitBreaker> endpointCircuitBreaker;
         try {
-            EndpointHealthKey endpointHealthKey = new EndpointHealthKey(
-                    UuidParser.parse(webhookEvent.getTenantId(), "Webhook envelope tenant ID must be a UUID"),
-                    UuidParser.parse(webhookEvent.getEndpointId(), "Webhook envelope endpoint ID must be a UUID")
-            );
+            EndpointHealthKey endpointHealthKey = new EndpointHealthKey(UuidParser.parse(webhookEvent.getTenantId(), "Webhook envelope tenant ID must be a UUID"), UuidParser.parse(webhookEvent.getEndpointId(), "Webhook envelope endpoint ID must be a UUID"));
             endpointCircuitBreaker = this.endpointCircuitBreakerRepository.findCurrentByKey(endpointHealthKey);
         } catch (RuntimeException exception) {
             requireNotInterrupted();
@@ -81,13 +78,7 @@ public class WebhookDeferralService {
 
     private static RetryPublication createDeferral(WebhookEvent webhookEvent, DeferralTarget deferralTarget) {
         Duration remainingTime = Duration.between(deferralTarget.decidedAt(), deferralTarget.deferredUntil());
-        return RetryTier.ORDERED
-                .reversed()
-                .stream()
-                .filter(retryTier -> retryTier.retryDelay().compareTo(remainingTime) <= 0)
-                .findFirst()
-                .map(retryTier -> createPublication(webhookEvent, retryTier, deferralTarget.decidedAt().plus(retryTier.retryDelay()).truncatedTo(ChronoUnit.MILLIS)))
-                .orElseGet(() -> createPublication(webhookEvent, RetryTier.ORDERED.getFirst(), deferralTarget.deferredUntil()));
+        return RetryTier.ORDERED.reversed().stream().filter(retryTier -> retryTier.retryDelay().compareTo(remainingTime) <= 0).findFirst().map(retryTier -> createPublication(webhookEvent, retryTier, deferralTarget.decidedAt().plus(retryTier.retryDelay()).truncatedTo(ChronoUnit.MILLIS))).orElseGet(() -> createPublication(webhookEvent, RetryTier.ORDERED.getFirst(), deferralTarget.deferredUntil()));
     }
 
     private static RetryPublication createPublication(WebhookEvent webhookEvent, RetryTier retryTier, Instant nextEligibleAt) {

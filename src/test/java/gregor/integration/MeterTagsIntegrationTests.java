@@ -76,14 +76,8 @@ class MeterTagsIntegrationTests {
 
             Assertions.assertThat(meterTags).containsKeys("jvm.memory.used", "http.server.requests", "http.client.requests", "gregor.endpoint.health.transitions");
             List<String> privateValues = List.of(ENDPOINT_HEALTH_KEY.tenantId().toString(), ENDPOINT_HEALTH_KEY.endpointId().toString(), eventId, RECEIVER_HOST, WEBHOOK_TEST_RECEIVER.uri());
-            meterTags.forEach((meterName, tags) -> tags.forEach(
-                    (tagName, tagValues) -> Assertions.assertThat(tagValues).as(meterName + " " + tagName).allSatisfy(tagValue -> Assertions.assertThat(tagValue).doesNotContainIgnoringCase(privateValues.toArray(String[]::new)))
-            ));
-            Assertions.assertThat(meterTags.get("http.client.requests"))
-                    .containsEntry("client.name", List.of("none"))
-                    .containsEntry("method", List.of("POST"))
-                    .containsEntry("status", List.of("204"))
-                    .containsEntry("outcome", List.of("SUCCESS"));
+            meterTags.forEach((meterName, tags) -> tags.forEach((tagName, tagValues) -> Assertions.assertThat(tagValues).as(meterName + " " + tagName).allSatisfy(tagValue -> Assertions.assertThat(tagValue).doesNotContainIgnoringCase(privateValues.toArray(String[]::new)))));
+            Assertions.assertThat(meterTags.get("http.client.requests")).containsEntry("client.name", List.of("none")).containsEntry("method", List.of("POST")).containsEntry("status", List.of("204")).containsEntry("outcome", List.of("SUCCESS"));
             Assertions.assertThat(meterTags.get("gregor.endpoint.health.transitions")).containsOnlyKeys("from", "to");
         }
     }

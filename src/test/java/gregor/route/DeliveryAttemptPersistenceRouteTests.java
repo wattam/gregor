@@ -70,15 +70,10 @@ class DeliveryAttemptPersistenceRouteTests {
     @BeforeEach
     void startOnlyThePersistenceRoute() throws Exception {
         Mockito.when(this.deliveryAttemptRepository.insertIfAbsent(Mockito.any())).thenReturn(this.storedDeliveryAttempt);
-        AdviceWith.adviceWith(
-                this.camelContext,
-                ROUTE_ID,
-                false,
-                advice -> {
-                    advice.replaceFromWith(INPUT);
-                    advice.weaveByType(ProcessDefinition.class).selectLast().before().process(exchange -> this.beforeCommit.accept(exchange));
-                }
-        );
+        AdviceWith.adviceWith(this.camelContext, ROUTE_ID, false, advice -> {
+            advice.replaceFromWith(INPUT);
+            advice.weaveByType(ProcessDefinition.class).selectLast().before().process(exchange -> this.beforeCommit.accept(exchange));
+        });
         this.camelContext.start();
         this.camelContext.getRouteController().startRoute(ROUTE_ID);
     }
@@ -103,9 +98,7 @@ class DeliveryAttemptPersistenceRouteTests {
     void rejectsMissingOrWrongCommitBeforeDecodeAndPersistence(boolean wrongType) {
         Map<String, Object> headers = wrongType ? Map.of(KafkaConstants.MANUAL_COMMIT, "not a commit") : Map.of();
 
-        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, headers))
-                .hasRootCauseInstanceOf(IllegalStateException.class)
-                .hasRootCauseMessage("Delivery attempt Kafka manual commit is missing");
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, headers)).hasRootCauseInstanceOf(IllegalStateException.class).hasRootCauseMessage("Delivery attempt Kafka manual commit is missing");
         Mockito.verifyNoInteractions(this.confluentAvroValueReader, this.deliveryAttemptRepository, this.endpointHealthService, this.endpointCircuitBreakerService, this.kafkaManualCommit);
     }
 

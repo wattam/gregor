@@ -50,20 +50,7 @@ class EventIngestControllerTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "{\"eventType\":",
-            "{\"payload\":{}}",
-            "{\"eventType\":null,\"payload\":{}}",
-            "{\"eventType\":\" \",\"payload\":{}}",
-            "{\"eventType\":\"order.\\r\\ncreated\",\"payload\":{}}",
-            "{\"eventType\":\"order.\\u0000created\",\"payload\":{}}",
-            "{\"eventType\":\"order.\\u001Fcreated\",\"payload\":{}}",
-            "{\"eventType\":\"order.\\u007Fcreated\",\"payload\":{}}",
-            "{\"eventType\":\"order.é\",\"payload\":{}}",
-            "{\"eventType\":\"delivery.🚀\",\"payload\":{}}",
-            "{\"eventType\":\"order.created\"}",
-            "{\"eventType\":\"order.created\",\"payload\":null}"
-    })
+    @ValueSource(strings = {"{\"eventType\":", "{\"payload\":{}}", "{\"eventType\":null,\"payload\":{}}", "{\"eventType\":\" \",\"payload\":{}}", "{\"eventType\":\"order.\\r\\ncreated\",\"payload\":{}}", "{\"eventType\":\"order.\\u0000created\",\"payload\":{}}", "{\"eventType\":\"order.\\u001Fcreated\",\"payload\":{}}", "{\"eventType\":\"order.\\u007Fcreated\",\"payload\":{}}", "{\"eventType\":\"order.é\",\"payload\":{}}", "{\"eventType\":\"delivery.🚀\",\"payload\":{}}", "{\"eventType\":\"order.created\"}", "{\"eventType\":\"order.created\",\"payload\":null}"})
     void rejectsInvalidRequestsBeforeIngesting(String body) throws Exception {
         MockHttpServletResponse mockHttpServletResponse = this.post(body);
 

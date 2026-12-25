@@ -42,17 +42,7 @@ public class DeadLetterOccurrenceService {
         requireOccurrenceId(occurrenceId, eventId);
 
         Instant expiresAt = this.deadLetterRetention.deadline(deadLetteredAt);
-        this.deadLetterOccurrenceRepository.insertIfAbsent(new DeadLetterOccurrence(
-                occurrenceId,
-                deliveryKey,
-                replayCount,
-                storedWebhookEnvelope,
-                webhookEvent.getDeliveryAttemptCount(),
-                ReplayEventRecord.maximumDatumSize(webhookEvent, WebhookProperties.MAXIMUM_ATTEMPTS),
-                WebhookAttemptState.hasValidCounters(webhookEvent),
-                deadLetteredAt,
-                expiresAt
-        ));
+        this.deadLetterOccurrenceRepository.insertIfAbsent(new DeadLetterOccurrence(occurrenceId, deliveryKey, replayCount, storedWebhookEnvelope, webhookEvent.getDeliveryAttemptCount(), ReplayEventRecord.maximumDatumSize(webhookEvent, WebhookProperties.MAXIMUM_ATTEMPTS), WebhookAttemptState.hasValidCounters(webhookEvent), deadLetteredAt, expiresAt));
     }
 
     private static Instant requireKafkaTimestamp(@Nullable Object timestamp) {

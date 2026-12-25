@@ -78,13 +78,7 @@ public class DeadLetterOccurrenceRepository {
     }
 
     private static Query latestQuery(DeliveryKey deliveryKey) {
-        return Query.query(
-                Criteria.where("deadLetterOccurrenceKey.bucket").is(DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId())),
-                Criteria.where("deadLetterOccurrenceKey.rowKind").is((byte) 0),
-                Criteria.where("deadLetterOccurrenceKey.rowId").is(deliveryKey.eventId()),
-                Criteria.where("deadLetterOccurrenceKey.keyTenantId").is(deliveryKey.tenantId()),
-                Criteria.where("deadLetterOccurrenceKey.keyEndpointId").is(deliveryKey.endpointId())
-        );
+        return Query.query(Criteria.where("deadLetterOccurrenceKey.bucket").is(DeadLetterOccurrenceIds.bucketForEvent(deliveryKey.eventId())), Criteria.where("deadLetterOccurrenceKey.rowKind").is((byte) 0), Criteria.where("deadLetterOccurrenceKey.rowId").is(deliveryKey.eventId()), Criteria.where("deadLetterOccurrenceKey.keyTenantId").is(deliveryKey.tenantId()), Criteria.where("deadLetterOccurrenceKey.keyEndpointId").is(deliveryKey.endpointId()));
     }
 
     private @Nullable DeadLetterOccurrence readCanonical(DeadLetterOccurrenceKey deadLetterOccurrenceKey) {
@@ -145,24 +139,9 @@ public class DeadLetterOccurrenceRepository {
         BoundStatementBuilder locatorInsert;
         try {
             cassandraStore = this.cassandraStores.getObject();
-            occurrenceInsert = DeadLetterOccurrenceRows
-                    .bindKey(cassandraStore.insertOccurrence().boundStatementBuilder(), canonicalKey)
-                    .setUuid("occurrence_id", deadLetterOccurrence.occurrenceId())
-                    .setInt("writer_schema_id", Objects.requireNonNull(deadLetterOccurrence.writerSchemaId()))
-                    .setByteBuffer("datum_bytes", deadLetterOccurrence.datumBytes())
-                    .setInt("delivery_attempt_count", Objects.requireNonNull(deadLetterOccurrence.deliveryAttemptCount()))
-                    .setInt("replay_datum_size", Objects.requireNonNull(deadLetterOccurrence.replayDatumSize()))
-                    .setBoolean("replay_counters_valid", Objects.requireNonNull(deadLetterOccurrence.replayCountersValid()))
-                    .setInstant("dead_lettered_at", deadLetterOccurrence.deadLetteredAt())
-                    .setLong("expires_epoch_second", expiresAt.getEpochSecond())
-                    .setInt("expires_nano", expiresAt.getNano());
+            occurrenceInsert = DeadLetterOccurrenceRows.bindKey(cassandraStore.insertOccurrence().boundStatementBuilder(), canonicalKey).setUuid("occurrence_id", deadLetterOccurrence.occurrenceId()).setInt("writer_schema_id", Objects.requireNonNull(deadLetterOccurrence.writerSchemaId())).setByteBuffer("datum_bytes", deadLetterOccurrence.datumBytes()).setInt("delivery_attempt_count", Objects.requireNonNull(deadLetterOccurrence.deliveryAttemptCount())).setInt("replay_datum_size", Objects.requireNonNull(deadLetterOccurrence.replayDatumSize())).setBoolean("replay_counters_valid", Objects.requireNonNull(deadLetterOccurrence.replayCountersValid())).setInstant("dead_lettered_at", deadLetterOccurrence.deadLetteredAt()).setLong("expires_epoch_second", expiresAt.getEpochSecond()).setInt("expires_nano", expiresAt.getNano());
             DeadLetterOccurrenceKey locatorKey = DeadLetterOccurrenceKey.locator(Objects.requireNonNull(deadLetterOccurrence.occurrenceId()));
-            locatorInsert = DeadLetterOccurrenceRows
-                    .bindKey(cassandraStore.insertLocator().boundStatementBuilder(), locatorKey)
-                    .setUuid("target_tenant_id", canonicalKey.keyTenantId())
-                    .setUuid("target_event_id", canonicalKey.rowId())
-                    .setUuid("target_endpoint_id", canonicalKey.keyEndpointId())
-                    .setInt("target_replay_count", canonicalKey.replayCount());
+            locatorInsert = DeadLetterOccurrenceRows.bindKey(cassandraStore.insertLocator().boundStatementBuilder(), locatorKey).setUuid("target_tenant_id", canonicalKey.keyTenantId()).setUuid("target_event_id", canonicalKey.rowId()).setUuid("target_endpoint_id", canonicalKey.keyEndpointId()).setInt("target_replay_count", canonicalKey.replayCount());
         } catch (RuntimeException exception) {
             throw notConfirmed();
         }
@@ -172,9 +151,7 @@ public class DeadLetterOccurrenceRepository {
             return Optional.empty();
         }
         try {
-            BatchStatement batchStatement = ConditionalWriteSettings.build(
-                    BatchStatement.builder(DefaultBatchType.LOGGED).addStatement(occurrenceInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build()).addStatement(locatorInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build())
-            );
+            BatchStatement batchStatement = ConditionalWriteSettings.build(BatchStatement.builder(DefaultBatchType.LOGGED).addStatement(occurrenceInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build()).addStatement(locatorInsert.setInt("ttl_seconds", ttlSeconds.getAsInt()).build()));
             return Optional.of(cassandraStore.execute(batchStatement));
         } catch (RuntimeException exception) {
             throw notConfirmed();

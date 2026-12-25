@@ -152,14 +152,12 @@ class RetryTierConsumerIntegrationTests {
         CountDownLatch waitingStartedCountDownLatch = new CountDownLatch(1);
         CountDownLatch releaseWaitCountDownLatch = new CountDownLatch(1);
         Mockito.doAnswer(_ -> {
-                    waitingStartedCountDownLatch.countDown();
-                    if (!releaseWaitCountDownLatch.await(30, TimeUnit.SECONDS)) {
-                        throw new AssertionError("Eligibility wait was not released");
-                    }
-                    return null;
-                })
-                .when(this.webhookService)
-                .awaitEligibility(Mockito.argThat(webhookRouteMessage -> Objects.equals(waitingWebhookEvent.getEventId(), webhookRouteMessage.webhookEvent().getEventId())));
+            waitingStartedCountDownLatch.countDown();
+            if (!releaseWaitCountDownLatch.await(30, TimeUnit.SECONDS)) {
+                throw new AssertionError("Eligibility wait was not released");
+            }
+            return null;
+        }).when(this.webhookService).awaitEligibility(Mockito.argThat(webhookRouteMessage -> Objects.equals(waitingWebhookEvent.getEventId(), webhookRouteMessage.webhookEvent().getEventId())));
 
         try {
             this.send(topic, waitingWebhookEvent, retryPartitionSelection.waitingPartition());
@@ -197,13 +195,11 @@ class RetryTierConsumerIntegrationTests {
 
         CompletableFuture<Duration> eligibilityWaitFuture = new CompletableFuture<>();
         Mockito.doAnswer(invocationOnMock -> {
-                    long waitStartedAtNanos = System.nanoTime();
-                    invocationOnMock.callRealMethod();
-                    eligibilityWaitFuture.complete(Duration.ofNanos(System.nanoTime() - waitStartedAtNanos));
-                    return null;
-                })
-                .when(this.webhookService)
-                .awaitEligibility(Mockito.argThat(webhookRouteMessage -> Objects.equals(waitingWebhookEvent.getEventId(), webhookRouteMessage.webhookEvent().getEventId())));
+            long waitStartedAtNanos = System.nanoTime();
+            invocationOnMock.callRealMethod();
+            eligibilityWaitFuture.complete(Duration.ofNanos(System.nanoTime() - waitStartedAtNanos));
+            return null;
+        }).when(this.webhookService).awaitEligibility(Mockito.argThat(webhookRouteMessage -> Objects.equals(waitingWebhookEvent.getEventId(), webhookRouteMessage.webhookEvent().getEventId())));
 
         this.send(topic, waitingWebhookEvent, waitingTopicPartition.partition());
         Assertions.assertThat(eligibilityWaitFuture.get(20, TimeUnit.SECONDS)).isGreaterThan(SESSION_TIMEOUT);
@@ -225,10 +221,7 @@ class RetryTierConsumerIntegrationTests {
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> expectedRetryOffsets = new HashMap<>(KafkaTestRecords.retryEndOffsets(adminClient));
             Map<TopicPartition, Long> expectedDeadLetterOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, "webhook-events-dead-letter"));
-            try (
-                    KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, inputTopic));
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)
-            ) {
+            try (KafkaConsumer<String, Object> inputKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, inputTopic)); KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)) {
                 for (WebhookEvent webhookEventToSend : List.of(unrelatedWebhookEvent, webhookEvent)) {
                     this.send(inputTopic, webhookEventToSend);
                     KafkaTestRecords.awaitCommit(adminClient, KafkaTestRecords.awaitRecord(inputKafkaConsumer, webhookEventToSend.getEventId()));
@@ -246,40 +239,17 @@ class RetryTierConsumerIntegrationTests {
         }
         Assertions.assertThat(this.awaitAttemptRow(unrelatedWebhookEvent.getEventId())).containsEntry("outcome", "SUCCEEDED").containsEntry("http_status", 204).containsEntry("dead_lettered", false);
         Assertions.assertThat(WEBHOOK_TEST_RECEIVER.count(webhookEvent.getEventId())).isEqualTo(1);
-        Assertions.assertThat(this.awaitAttemptRow(webhookEvent.getEventId()))
-                .containsEntry("attempt_number", 2)
-                .containsEntry("outcome", "RETRYABLE_FAILURE")
-                .containsEntry("http_status", 503)
-                .containsEntry("retry_count", 7)
-                .containsEntry("replay_count", 3)
-                .containsEntry("dead_lettered", true);
+        Assertions.assertThat(this.awaitAttemptRow(webhookEvent.getEventId())).containsEntry("attempt_number", 2).containsEntry("outcome", "RETRYABLE_FAILURE").containsEntry("http_status", 503).containsEntry("retry_count", 7).containsEntry("replay_count", 3).containsEntry("dead_lettered", true);
     }
 
     private static String ownerId(ConsumerGroupDescription consumerGroupDescription, TopicPartition topicPartition) {
-        return consumerGroupDescription
-                .members()
-                .stream()
-                .filter(memberDescription -> memberDescription.assignment().topicPartitions().contains(topicPartition))
-                .map(MemberDescription::consumerId)
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("No consumer owns " + topicPartition));
+        return consumerGroupDescription.members().stream().filter(memberDescription -> memberDescription.assignment().topicPartitions().contains(topicPartition)).map(MemberDescription::consumerId).findFirst().orElseThrow(() -> new AssertionError("No consumer owns " + topicPartition));
     }
 
     private RetryPartitionSelection retryPartitionSelection(String topic) throws Exception {
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             ConsumerGroupDescription consumerGroupDescription = this.awaitActiveConsumerGroup(adminClient, topic);
-            List<List<TopicPartition>> memberAssignments = consumerGroupDescription
-                    .members()
-                    .stream()
-                    .map(memberDescription -> memberDescription
-                            .assignment()
-                            .topicPartitions()
-                            .stream()
-                            .filter(topicPartition -> Objects.equals(topic, topicPartition.topic()))
-                            .sorted(Comparator.comparingInt(TopicPartition::partition))
-                            .toList())
-                    .filter(partitions -> !partitions.isEmpty())
-                    .toList();
+            List<List<TopicPartition>> memberAssignments = consumerGroupDescription.members().stream().map(memberDescription -> memberDescription.assignment().topicPartitions().stream().filter(topicPartition -> Objects.equals(topic, topicPartition.topic())).sorted(Comparator.comparingInt(TopicPartition::partition)).toList()).filter(partitions -> !partitions.isEmpty()).toList();
             Assertions.assertThat(memberAssignments).hasSize(2);
             Assertions.assertThat(memberAssignments.getFirst()).hasSizeGreaterThanOrEqualTo(2);
             return new RetryPartitionSelection(memberAssignments.getFirst().getFirst().partition(), memberAssignments.getFirst().get(1).partition(), memberAssignments.get(1).getFirst().partition());
@@ -319,20 +289,7 @@ class RetryTierConsumerIntegrationTests {
     }
 
     private WebhookEvent event(String eventType, int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
-        return new WebhookEvent(
-                UUID.randomUUID().toString(),
-                eventType,
-                TENANT_ID,
-                this.endpointId.toString(),
-                ELIGIBILITY_INSTANT,
-                ByteBuffer.wrap(("{\"eventType\":\"" + eventType + "\"}").getBytes(StandardCharsets.UTF_8)),
-                retryCount,
-                nextEligibleAt,
-                deliveryAttemptCount,
-                replayCount,
-                0,
-                null
-        );
+        return new WebhookEvent(UUID.randomUUID().toString(), eventType, TENANT_ID, this.endpointId.toString(), ELIGIBILITY_INSTANT, ByteBuffer.wrap(("{\"eventType\":\"" + eventType + "\"}").getBytes(StandardCharsets.UTF_8)), retryCount, nextEligibleAt, deliveryAttemptCount, replayCount, 0, null);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

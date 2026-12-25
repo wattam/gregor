@@ -50,28 +50,8 @@ class AvroContractsTests {
 
     @Test
     void excludesSensitiveFieldsFromTheWireSchemas() {
-        Assertions.assertThat(WebhookEvent.getClassSchema().getFields())
-                .extracting(Schema.Field::name)
-                .containsExactly("eventId", "eventType", "tenantId", "endpointId", "createdAt", "payload", "retryCount", "nextEligibleAt", "deliveryAttemptCount", "replayCount", "generationStartAttemptCount", "replayCommandId");
-        Assertions.assertThat(DeliveryAttempt.getClassSchema().getFields())
-                .extracting(Schema.Field::name)
-                .containsExactly(
-                        "attemptId",
-                        "eventId",
-                        "tenantId",
-                        "endpointId",
-                        "eventType",
-                        "attemptNumber",
-                        "outcome",
-                        "httpStatus",
-                        "latencyMs",
-                        "attemptedAt",
-                        "details",
-                        "retryCount",
-                        "replayCount",
-                        "deadLettered",
-                        "generationStartAttemptCount"
-                );
+        Assertions.assertThat(WebhookEvent.getClassSchema().getFields()).extracting(Schema.Field::name).containsExactly("eventId", "eventType", "tenantId", "endpointId", "createdAt", "payload", "retryCount", "nextEligibleAt", "deliveryAttemptCount", "replayCount", "generationStartAttemptCount", "replayCommandId");
+        Assertions.assertThat(DeliveryAttempt.getClassSchema().getFields()).extracting(Schema.Field::name).containsExactly("attemptId", "eventId", "tenantId", "endpointId", "eventType", "attemptNumber", "outcome", "httpStatus", "latencyMs", "attemptedAt", "details", "retryCount", "replayCount", "deadLettered", "generationStartAttemptCount");
         Assertions.assertThat(DeliveryFailureDetails.getClassSchema().getFields()).extracting(Schema.Field::name).containsExactly("type", "exceptionClass");
     }
 
@@ -119,10 +99,7 @@ class AvroContractsTests {
 
     @Test
     void rejectsUnknownWebhookSchemaId() throws Exception {
-        WebhookEvent webhookEvent = WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT))
-                .setPayload(ByteBuffer.wrap(DATUM_MARKER.getBytes(StandardCharsets.UTF_8)))
-                .build();
+        WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT)).setPayload(ByteBuffer.wrap(DATUM_MARKER.getBytes(StandardCharsets.UTF_8))).build();
         byte[] valueBytes = WebhookEnvelopeFixtures.frame(UNKNOWN_WRITER_SCHEMA_ID, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
 
         this.assertUnknownSchemaId(() -> this.confluentAvroValueReader.readWebhookEvent(valueBytes));
@@ -161,11 +138,7 @@ class AvroContractsTests {
         String lookupMarker = "private-registry-detail";
         Mockito.when(this.schemaRegistryRestService.getId(UNKNOWN_WRITER_SCHEMA_ID)).thenThrow(new RestClientException(lookupMarker, 404, 40403));
 
-        Assertions.assertThatThrownBy(throwingCallable)
-                .isExactlyInstanceOf(InvalidWebhookEnvelopeException.class)
-                .hasMessage("Avro writer schema could not be resolved")
-                .hasNoCause()
-                .satisfies(throwable -> Assertions.assertThat(ExceptionUtils.getStackTrace(throwable)).doesNotContain(DATUM_MARKER, lookupMarker));
+        Assertions.assertThatThrownBy(throwingCallable).isExactlyInstanceOf(InvalidWebhookEnvelopeException.class).hasMessage("Avro writer schema could not be resolved").hasNoCause().satisfies(throwable -> Assertions.assertThat(ExceptionUtils.getStackTrace(throwable)).doesNotContain(DATUM_MARKER, lookupMarker));
         Mockito.verify(this.schemaRegistryRestService).getId(UNKNOWN_WRITER_SCHEMA_ID);
         Mockito.verifyNoMoreInteractions(this.schemaRegistryRestService);
     }

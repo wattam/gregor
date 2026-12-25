@@ -67,13 +67,7 @@ class ReplayDeliveryIntegrationTests {
         String eventId = UUID.randomUUID().toString();
         Instant deliveryStart = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         List<Instant> eligibleTimes = SUCCESSOR_OFFSETS.stream().map(deliveryStart::plus).toList();
-        WebhookEvent sourceEvent = WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(eventId, 0, deliveryStart))
-                .setEventType("replay.delivery.test")
-                .setDeliveryAttemptCount(maximumAttempts)
-                .setRetryCount(maximumAttempts - 1)
-                .setPayload(ByteBuffer.wrap(PAYLOAD_BYTES))
-                .build();
+        WebhookEvent sourceEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(eventId, 0, deliveryStart)).setEventType("replay.delivery.test").setDeliveryAttemptCount(maximumAttempts).setRetryCount(maximumAttempts - 1).setPayload(ByteBuffer.wrap(PAYLOAD_BYTES)).build();
         int writerSchemaId = DeadLetterTestRecords.registerCurrent();
         BlockingQueue<ReceivedRequest> receivedRequests = new LinkedBlockingQueue<>();
         HttpServer httpServer = createReceiver(receivedRequests);
@@ -85,18 +79,7 @@ class ReplayDeliveryIntegrationTests {
             DeadLetterOccurrence source;
             String commandId;
             Map<TopicPartition, Long> inputOffsets;
-            try (
-                    LiveReplayApplication admittingApplication = new LiveReplayApplication(
-                            "30d",
-                            clock,
-                            bean -> bean,
-                            replayTestStore.option(),
-                            "--spring.kafka.admin.auto-create=true",
-                            "--gregor.webhook.maximum-attempts=1",
-                            "--gregor.webhook.signing-secret=" + SIGNING_SECRET,
-                            receiverUrlOption
-                    )
-            ) {
+            try (LiveReplayApplication admittingApplication = new LiveReplayApplication("30d", clock, bean -> bean, replayTestStore.option(), "--spring.kafka.admin.auto-create=true", "--gregor.webhook.maximum-attempts=1", "--gregor.webhook.signing-secret=" + SIGNING_SECRET, receiverUrlOption)) {
                 inputOffsets = KafkaTestRecords.endOffsets(adminClient, DeadLetterTestRecords.APPLICATION_TOPICS.toArray(String[]::new));
                 source = ReplayTestStore.persist(admittingApplication, sourceEvent, deliveryStart.minusSeconds(600), writerSchemaId);
                 MockHttpServletResponse response = admittingApplication.post(source.occurrenceId());
@@ -107,17 +90,7 @@ class ReplayDeliveryIntegrationTests {
                 Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, SOURCE_TOPIC)).isEqualTo(KafkaTestRecords.forTopic(inputOffsets, SOURCE_TOPIC));
             }
 
-            try (
-                    LiveReplayApplication application = new LiveReplayApplication(
-                            "30d",
-                            clock,
-                            bean -> bean,
-                            replayTestStore.option(),
-                            "--gregor.webhook.signing-secret=" + SIGNING_SECRET,
-                            "--gregor.webhook.maximum-attempts=" + maximumAttempts,
-                            receiverUrlOption
-                    )
-            ) {
+            try (LiveReplayApplication application = new LiveReplayApplication("30d", clock, bean -> bean, replayTestStore.option(), "--gregor.webhook.signing-secret=" + SIGNING_SECRET, "--gregor.webhook.maximum-attempts=" + maximumAttempts, receiverUrlOption)) {
                 String groupPrefix = "it-replay-" + UUID.randomUUID() + "-";
                 KafkaTestRecords.isolateConsumerGroups(application.get(CamelContext.class), groupPrefix, inputOffsets);
                 RouteController routeController = application.get(CamelContext.class).getRouteController();
@@ -128,13 +101,7 @@ class ReplayDeliveryIntegrationTests {
                     routeController.startRoute(KafkaTestRecords.consumerRoute(topic));
                 }
 
-                try (
-                        KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, SOURCE_TOPIC));
-                        KafkaConsumer<String, Object> outputConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, AUDIT_TOPIC));
-                        KafkaConsumer<String, Object> successorConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, RETRY_TOPICS.toArray(String[]::new)));
-                        KafkaConsumer<String, Object> deadLetterConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, DEAD_LETTER_TOPIC));
-                        KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()
-                ) {
+                try (KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, SOURCE_TOPIC)); KafkaConsumer<String, Object> outputConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, AUDIT_TOPIC)); KafkaConsumer<String, Object> successorConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, RETRY_TOPICS.toArray(String[]::new))); KafkaConsumer<String, Object> deadLetterConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, DEAD_LETTER_TOPIC)); KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()) {
                     routeController.startRoute("replay-command-relay");
                     ConsumerRecord<String, Object> replay = KafkaTestRecords.awaitRecord(sourceConsumer, eventId);
                     assertEvent(replay, sourceEvent, commandId, maximumAttempts, maximumAttempts, 0, null);
@@ -182,13 +149,7 @@ class ReplayDeliveryIntegrationTests {
                         Assertions.assertThat(retryOffsets).isEqualTo(inputOffsets.entrySet().stream().filter(entry -> RETRY_TOPICS.contains(entry.getKey().topic())).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
                     }
                     Assertions.assertThat(receivedRequests).isEmpty();
-                    Assertions.assertThat(application.rows().attempts(source.deliveryKey(), "attempt_number, replay_count, generation_start_attempt_count, details"))
-                            .containsExactlyElementsOf(
-                                    IntStream
-                                            .rangeClosed(maximumAttempts + 1, maximumAttempts * 2)
-                                            .mapToObj(number -> Map.of("attempt_number", number, "replay_count", 1, "generation_start_attempt_count", maximumAttempts, "details", Map.of("type", "HTTP_FAILURE")))
-                                            .toList()
-                            );
+                    Assertions.assertThat(application.rows().attempts(source.deliveryKey(), "attempt_number, replay_count, generation_start_attempt_count, details")).containsExactlyElementsOf(IntStream.rangeClosed(maximumAttempts + 1, maximumAttempts * 2).mapToObj(number -> Map.of("attempt_number", number, "replay_count", 1, "generation_start_attempt_count", maximumAttempts, "details", Map.of("type", "HTTP_FAILURE"))).toList());
                 }
             }
         } finally {
@@ -231,11 +192,7 @@ class ReplayDeliveryIntegrationTests {
         Assertions.assertThat(source.replayDatumSize()).isEqualTo(1_049_471);
         Assertions.assertThat(application.post(source.occurrenceId()).getStatus()).isEqualTo(202);
 
-        try (
-                KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, sourceTopic));
-                KafkaConsumer<String, Object> auditConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, auditTopic));
-                KafkaConsumer<String, Object> retryConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, retryTopic))
-        ) {
+        try (KafkaConsumer<String, Object> sourceConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, sourceTopic)); KafkaConsumer<String, Object> auditConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, auditTopic)); KafkaConsumer<String, Object> retryConsumer = KafkaTestRecords.consumer(KafkaTestRecords.forTopic(inputOffsets, retryTopic))) {
             application.get(ReplayRelayService.class).relayPending();
             ConsumerRecord<String, Object> replay = KafkaTestRecords.awaitRecord(sourceConsumer, sourceEvent.getEventId());
             DeliveryAttempt attempt = (DeliveryAttempt) KafkaTestRecords.awaitRecord(auditConsumer, sourceEvent.getEventId()).value();
@@ -257,14 +214,10 @@ class ReplayDeliveryIntegrationTests {
         // Keep the near-limit source and its retries out of other fixtures' delivery groups.
         String sourceRouteId = KafkaTestRecords.consumerRoute(SOURCE_TOPIC);
         AdviceWith.adviceWith(camelContext, sourceRouteId, routeBuilder -> routeBuilder.replaceFromWith(KafkaTestRecords.consumerRoute(sourceTopic)));
-        AdviceWith.adviceWith(
-                camelContext,
-                WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT,
-                routeBuilder -> {
-                    routeBuilder.weaveByToUri("kafka:" + AUDIT_TOPIC).replace().to("kafka:" + auditTopic);
-                    routeBuilder.weaveByToUri("kafka:" + RETRY_TOPICS.getFirst()).before().setHeader(KafkaConstants.OVERRIDE_TOPIC, ExpressionBuilder.constantExpression(retryTopic));
-                }
-        );
+        AdviceWith.adviceWith(camelContext, WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT, routeBuilder -> {
+            routeBuilder.weaveByToUri("kafka:" + AUDIT_TOPIC).replace().to("kafka:" + auditTopic);
+            routeBuilder.weaveByToUri("kafka:" + RETRY_TOPICS.getFirst()).before().setHeader(KafkaConstants.OVERRIDE_TOPIC, ExpressionBuilder.constantExpression(retryTopic));
+        });
         camelContext.getEndpoint("kafka:" + SOURCE_TOPIC, KafkaEndpoint.class).getConfiguration().setTopic(sourceTopic);
         RouteController routeController = camelContext.getRouteController();
         routeController.startRoute(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT);
@@ -282,11 +235,7 @@ class ReplayDeliveryIntegrationTests {
     }
 
     private static WebhookEvent longTypeEvent(int eventTypeLength) {
-        return WebhookEvent
-                .newBuilder(WebhookEnvelopeFixtures.currentEvent(UUID.randomUUID().toString(), 0, null))
-                .setEventType("x".repeat(eventTypeLength))
-                .setPayload(ByteBuffer.wrap(new byte[]{0x20}))
-                .build();
+        return WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(UUID.randomUUID().toString(), 0, null)).setEventType("x".repeat(eventTypeLength)).setPayload(ByteBuffer.wrap(new byte[]{0x20})).build();
     }
 
     private static void assertEvent(ConsumerRecord<String, Object> record, WebhookEvent source, String commandId, int generationStart, int attempts, int retries, Instant nextEligibleAt) {
@@ -325,21 +274,12 @@ class ReplayDeliveryIntegrationTests {
 
     private static HttpServer createReceiver(BlockingQueue<ReceivedRequest> receivedRequests) throws Exception {
         HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        httpServer.createContext(
-                "/",
-                httpExchange -> {
-                    try (httpExchange) {
-                        receivedRequests.add(new ReceivedRequest(
-                                httpExchange.getRequestHeaders().getFirst("webhook-id"),
-                                httpExchange.getRequestHeaders().getFirst("webhook-timestamp"),
-                                httpExchange.getRequestHeaders().getFirst("webhook-signature"),
-                                httpExchange.getRequestHeaders().getFirst("replay-command-id"),
-                                httpExchange.getRequestBody().readAllBytes()
-                        ));
-                        httpExchange.sendResponseHeaders(503, -1);
-                    }
-                }
-        );
+        httpServer.createContext("/", httpExchange -> {
+            try (httpExchange) {
+                receivedRequests.add(new ReceivedRequest(httpExchange.getRequestHeaders().getFirst("webhook-id"), httpExchange.getRequestHeaders().getFirst("webhook-timestamp"), httpExchange.getRequestHeaders().getFirst("webhook-signature"), httpExchange.getRequestHeaders().getFirst("replay-command-id"), httpExchange.getRequestBody().readAllBytes()));
+                httpExchange.sendResponseHeaders(503, -1);
+            }
+        });
         httpServer.start();
         return httpServer;
     }

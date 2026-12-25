@@ -24,15 +24,6 @@ public final class WebhookPropertiesFixtures {
     }
 
     private static WebhookProperties create(String signingSecret, Duration receiverTimestampTolerance, int maximumAttempts) {
-        return new WebhookProperties(
-                "00000000-0000-0000-0000-000000000001",
-                "00000000-0000-0000-0000-000000000002",
-                URI.create("https://receiver.example.test/hooks"),
-                signingSecret,
-                Duration.ofSeconds(2),
-                Duration.ofSeconds(5),
-                receiverTimestampTolerance,
-                maximumAttempts
-        );
+        return new WebhookProperties("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", URI.create("https://receiver.example.test/hooks"), signingSecret, Duration.ofSeconds(2), Duration.ofSeconds(5), receiverTimestampTolerance, maximumAttempts);
     }
 }

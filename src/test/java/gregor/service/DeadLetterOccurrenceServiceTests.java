@@ -35,13 +35,7 @@ class DeadLetterOccurrenceServiceTests {
     private final WebhookEnvelopeCodec webhookEnvelopeCodec = Mockito.mock(WebhookEnvelopeCodec.class);
     private final DeadLetterOccurrenceIds deadLetterOccurrenceIds = Mockito.mock(DeadLetterOccurrenceIds.class);
     private final DeadLetterOccurrenceRepository deadLetterOccurrenceRepository = Mockito.mock(DeadLetterOccurrenceRepository.class);
-    private final DeadLetterOccurrenceService deadLetterOccurrenceService = new DeadLetterOccurrenceService(
-            this.confluentAvroValueReader,
-            this.webhookEnvelopeCodec,
-            this.deadLetterOccurrenceIds,
-            new DeadLetterRetention(Clock.fixed(DEAD_LETTERED_AT, ZoneOffset.UTC), new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30))),
-            this.deadLetterOccurrenceRepository
-    );
+    private final DeadLetterOccurrenceService deadLetterOccurrenceService = new DeadLetterOccurrenceService(this.confluentAvroValueReader, this.webhookEnvelopeCodec, this.deadLetterOccurrenceIds, new DeadLetterRetention(Clock.fixed(DEAD_LETTERED_AT, ZoneOffset.UTC), new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30))), this.deadLetterOccurrenceRepository);
 
     private final StoredWebhookEnvelope storedWebhookEnvelope = new StoredWebhookEnvelope(17, new byte[]{(byte) 0xff, 1});
     private final byte[] valueBytes = {0, 0, 0, 0, 17, (byte) 0xff, 1};
@@ -61,17 +55,7 @@ class DeadLetterOccurrenceServiceTests {
         this.deadLetterOccurrenceService.persistKafkaRecord(this.valueBytes, DEAD_LETTERED_AT.toEpochMilli());
 
         DeliveryKey deliveryKey = new DeliveryKey(UUID.fromString(WebhookEnvelopeFixtures.TENANT_ID), EVENT_ID, UUID.fromString(WebhookEnvelopeFixtures.ENDPOINT_ID));
-        Mockito.verify(this.deadLetterOccurrenceRepository).insertIfAbsent(new DeadLetterOccurrence(
-                OCCURRENCE_ID,
-                deliveryKey,
-                2,
-                this.storedWebhookEnvelope,
-                deliveryAttemptCount,
-                replayDatumSize,
-                replayCountersValid,
-                DEAD_LETTERED_AT,
-                Instant.parse("2026-01-31T12:00:00.123Z")
-        ));
+        Mockito.verify(this.deadLetterOccurrenceRepository).insertIfAbsent(new DeadLetterOccurrence(OCCURRENCE_ID, deliveryKey, 2, this.storedWebhookEnvelope, deliveryAttemptCount, replayDatumSize, replayCountersValid, DEAD_LETTERED_AT, Instant.parse("2026-01-31T12:00:00.123Z")));
     }
 
     @ParameterizedTest
@@ -119,10 +103,6 @@ class DeadLetterOccurrenceServiceTests {
     }
 
     private static Stream<Arguments> badOccurrenceIds() {
-        return Stream.of(
-                Arguments.of(null, "Dead-letter occurrence ID is required"),
-                Arguments.of(EVENT_ID, "Dead-letter occurrence ID must differ from the event ID"),
-                Arguments.of(UUID.fromString("00000000-4455-4677-8899-aabbccddeeff"), "Dead-letter occurrence ID has the wrong bucket")
-        );
+        return Stream.of(Arguments.of(null, "Dead-letter occurrence ID is required"), Arguments.of(EVENT_ID, "Dead-letter occurrence ID must differ from the event ID"), Arguments.of(UUID.fromString("00000000-4455-4677-8899-aabbccddeeff"), "Dead-letter occurrence ID has the wrong bucket"));
     }
 }

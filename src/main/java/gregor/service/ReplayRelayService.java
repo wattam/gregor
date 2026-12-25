@@ -75,15 +75,8 @@ public class ReplayRelayService {
 
     private WebhookEvent createReplayEvent(ReplayCommand replayCommand) {
         WebhookEvent sourceWebhookEvent = this.webhookEnvelopeCodec.decode(replayCommand.storedWebhookEnvelope());
-        DeliveryKey deliveryKey = new DeliveryKey(
-                UuidParser.parse(sourceWebhookEvent.getTenantId(), INVALID_ENVELOPE),
-                UuidParser.parse(sourceWebhookEvent.getEventId(), INVALID_ENVELOPE),
-                UuidParser.parse(sourceWebhookEvent.getEndpointId(), INVALID_ENVELOPE)
-        );
-        if (!WebhookAttemptState.hasValidCounters(sourceWebhookEvent)
-                || !Objects.equals(replayCommand.deliveryKey(), deliveryKey)
-                || sourceWebhookEvent.getReplayCount() != replayCommand.sourceReplayCount()
-                || sourceWebhookEvent.getDeliveryAttemptCount() != replayCommand.deliveryAttemptCount()) {
+        DeliveryKey deliveryKey = new DeliveryKey(UuidParser.parse(sourceWebhookEvent.getTenantId(), INVALID_ENVELOPE), UuidParser.parse(sourceWebhookEvent.getEventId(), INVALID_ENVELOPE), UuidParser.parse(sourceWebhookEvent.getEndpointId(), INVALID_ENVELOPE));
+        if (!WebhookAttemptState.hasValidCounters(sourceWebhookEvent) || !Objects.equals(replayCommand.deliveryKey(), deliveryKey) || sourceWebhookEvent.getReplayCount() != replayCommand.sourceReplayCount() || sourceWebhookEvent.getDeliveryAttemptCount() != replayCommand.deliveryAttemptCount()) {
             throw new IllegalArgumentException(INVALID_ENVELOPE);
         }
         return ReplayEventRecord.create(sourceWebhookEvent, replayCommand.replayCommandId(), replayCommand.replayCount());

@@ -142,9 +142,7 @@ class EndpointProbeClaimServiceTests {
         Instant reopenedUntil = OPEN_UNTIL.plusSeconds(61);
         AtomicReference<EndpointCircuitBreaker> storedEndpointCircuitBreakerReference = this.loseTheResultOfAnAppliedWrite();
         this.returnTimes(OPEN_UNTIL, OPEN_UNTIL.plusSeconds(2));
-        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY))
-                .thenReturn(Optional.of(STORED_ENDPOINT_CIRCUIT_BREAKER))
-                .thenAnswer(_ -> Optional.of(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 9L, OPEN_UNTIL.plusSeconds(1), reopenedUntil).withProbeClaims(storedEndpointCircuitBreakerReference.get().probeClaims())));
+        Mockito.when(this.endpointCircuitBreakerRepository.findByKey(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(STORED_ENDPOINT_CIRCUIT_BREAKER)).thenAnswer(_ -> Optional.of(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 9L, OPEN_UNTIL.plusSeconds(1), reopenedUntil).withProbeClaims(storedEndpointCircuitBreakerReference.get().probeClaims())));
 
         Assertions.assertThat(this.claim(1)).contains(new DeferralTarget(OPEN_UNTIL.plusSeconds(2), reopenedUntil));
 
@@ -225,11 +223,7 @@ class EndpointProbeClaimServiceTests {
 
     @Test
     void defersUntilTheBlockingExpiryUnderALoweredLimit() {
-        this.returnBreakers(STORED_ENDPOINT_CIRCUIT_BREAKER.withProbeClaims(List.of(
-                EndpointProbeClaimFixtures.claim(1, Instant.parse("2026-01-01T12:01:10Z")),
-                EndpointProbeClaimFixtures.claim(2, Instant.parse("2026-01-01T12:01:20Z")),
-                EndpointProbeClaimFixtures.claim(3, Instant.parse("2026-01-01T12:01:30Z"))
-        )));
+        this.returnBreakers(STORED_ENDPOINT_CIRCUIT_BREAKER.withProbeClaims(List.of(EndpointProbeClaimFixtures.claim(1, Instant.parse("2026-01-01T12:01:10Z")), EndpointProbeClaimFixtures.claim(2, Instant.parse("2026-01-01T12:01:20Z")), EndpointProbeClaimFixtures.claim(3, Instant.parse("2026-01-01T12:01:30Z")))));
         this.returnTimes(OPEN_UNTIL);
 
         Assertions.assertThat(this.claim(1)).contains(new DeferralTarget(OPEN_UNTIL, Instant.parse("2026-01-01T12:01:30Z")));

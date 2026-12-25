@@ -55,13 +55,7 @@ class WebhookEnvelopeDiagnosticsTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "org.apache.avro.Schema",
-            "org.apache.avro.LogicalTypes",
-            "org.apache.avro.SchemaCompatibility",
-            "io.confluent.kafka.schemaregistry.client.rest.RestService",
-            "io.confluent.kafka.serializers.KafkaAvroSerializerConfig"
-    })
+    @ValueSource(strings = {"org.apache.avro.Schema", "org.apache.avro.LogicalTypes", "org.apache.avro.SchemaCompatibility", "io.confluent.kafka.schemaregistry.client.rest.RestService", "io.confluent.kafka.serializers.KafkaAvroSerializerConfig"})
     void disablesEverySuppressedLoggerAtEveryLevelOnlyInsideTheScope(String loggerName) {
         Logger logger = this.traceLogger(loggerName);
 
@@ -72,14 +66,7 @@ class WebhookEnvelopeDiagnosticsTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "gregor.avro.WebhookEnvelopeDiagnosticsTests",
-            "org.apache.avro.SchemaBuilder",
-            "org.apache.avro",
-            "io.confluent.kafka.schemaregistry",
-            "io.confluent.kafka.serializersFixture",
-            "io.confluent.kafka.streams.Fixture"
-    })
+    @ValueSource(strings = {"gregor.avro.WebhookEnvelopeDiagnosticsTests", "org.apache.avro.SchemaBuilder", "org.apache.avro", "io.confluent.kafka.schemaregistry", "io.confluent.kafka.serializersFixture", "io.confluent.kafka.streams.Fixture"})
     void keepsUnrelatedLoggersAtTheirConfiguredLevelsInsideTheScope(String loggerName) {
         Logger logger = this.traceLogger(loggerName);
 

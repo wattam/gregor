@@ -34,19 +34,7 @@ public final class WebhookEnvelopeFixtures {
     public static final Instant NEXT_ELIGIBLE_AT = Instant.parse("2026-07-10T12:00:00.456Z");
 
     public static WebhookEvent currentEvent(String eventId, int replayCount, Instant nextEligibleAt) {
-        return WebhookEvent
-                .newBuilder()
-                .setEventId(eventId)
-                .setEventType(EVENT_TYPE)
-                .setTenantId(TENANT_ID)
-                .setEndpointId(ENDPOINT_ID)
-                .setCreatedAt(CREATED_AT)
-                .setPayload(ByteBuffer.wrap(new byte[]{0x7b, 0x20, 0x7d}))
-                .setRetryCount(3)
-                .setNextEligibleAt(nextEligibleAt)
-                .setDeliveryAttemptCount(4)
-                .setReplayCount(replayCount)
-                .build();
+        return WebhookEvent.newBuilder().setEventId(eventId).setEventType(EVENT_TYPE).setTenantId(TENANT_ID).setEndpointId(ENDPOINT_ID).setCreatedAt(CREATED_AT).setPayload(ByteBuffer.wrap(new byte[]{0x7b, 0x20, 0x7d})).setRetryCount(3).setNextEligibleAt(nextEligibleAt).setDeliveryAttemptCount(4).setReplayCount(replayCount).build();
     }
 
     public static byte[] frame(int writerSchemaId, byte[] datumBytes) {
@@ -74,9 +62,7 @@ public final class WebhookEnvelopeFixtures {
     }
 
     public static byte[] writeDatum(IndexedRecord indexedRecord) throws IOException {
-        DatumWriter<IndexedRecord> datumWriter = indexedRecord instanceof SpecificRecordBase specificRecordBase
-                ? new SpecificDatumWriter<>(specificRecordBase.getSchema(), SpecificData.getForClass(specificRecordBase.getClass()))
-                : new GenericDatumWriter<>(indexedRecord.getSchema());
+        DatumWriter<IndexedRecord> datumWriter = indexedRecord instanceof SpecificRecordBase specificRecordBase ? new SpecificDatumWriter<>(specificRecordBase.getSchema(), SpecificData.getForClass(specificRecordBase.getClass())) : new GenericDatumWriter<>(indexedRecord.getSchema());
         ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
         BinaryEncoder binaryEncoder = EncoderFactory.get().binaryEncoder(byteArrayOutputStream, null);
         datumWriter.write(indexedRecord, binaryEncoder);

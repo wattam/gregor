@@ -24,13 +24,7 @@ public final class ReplayEventRecord {
     }
 
     private static WebhookEvent.Builder builder(WebhookEvent sourceWebhookEvent, UUID replayCommandId, int replayCount) {
-        return WebhookEvent
-                .newBuilder(sourceWebhookEvent)
-                .setReplayCount(replayCount)
-                .setReplayCommandId(replayCommandId.toString())
-                .setGenerationStartAttemptCount(sourceWebhookEvent.getDeliveryAttemptCount())
-                .setRetryCount(0)
-                .setNextEligibleAt(null);
+        return WebhookEvent.newBuilder(sourceWebhookEvent).setReplayCount(replayCount).setReplayCommandId(replayCommandId.toString()).setGenerationStartAttemptCount(sourceWebhookEvent.getDeliveryAttemptCount()).setRetryCount(0).setNextEligibleAt(null);
     }
 
     public static int maximumDatumSize(WebhookEvent sourceWebhookEvent, int maximumAttempts) {
@@ -41,16 +35,7 @@ public final class ReplayEventRecord {
         int maximumAttemptCount = Math.clamp((long) sourceWebhookEvent.getDeliveryAttemptCount() + maximumAttempts, 0, Integer.MAX_VALUE);
         int nextReplayCount = sourceWebhookEvent.getReplayCount() + 1;
         WebhookEvent replayWebhookEvent = builder(sourceWebhookEvent, SIZING_ID, nextReplayCount).setNextEligibleAt(MAXIMUM_TIMESTAMP).setDeliveryAttemptCount(maximumAttemptCount).build();
-        DeliveryAttempt deliveryAttempt = DeliveryAttemptRecord
-                .builder(replayWebhookEvent, SIZING_ID)
-                .setOutcome(DeliveryOutcome.RETRYABLE_FAILURE)
-                .setHttpStatus(Integer.MAX_VALUE)
-                .setLatencyMs(Long.MAX_VALUE)
-                .setAttemptedAt(MAXIMUM_TIMESTAMP)
-                .setDetails(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "A".repeat(DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH)))
-                .setRetryCount(maximumAttempts - 1)
-                .setDeadLettered(true)
-                .build();
+        DeliveryAttempt deliveryAttempt = DeliveryAttemptRecord.builder(replayWebhookEvent, SIZING_ID).setOutcome(DeliveryOutcome.RETRYABLE_FAILURE).setHttpStatus(Integer.MAX_VALUE).setLatencyMs(Long.MAX_VALUE).setAttemptedAt(MAXIMUM_TIMESTAMP).setDetails(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "A".repeat(DeliveryAttemptRecord.MAXIMUM_EXCEPTION_CLASS_LENGTH))).setRetryCount(maximumAttempts - 1).setDeadLettered(true).build();
         return Math.max(datumSize(replayWebhookEvent), datumSize(deliveryAttempt));
     }
 

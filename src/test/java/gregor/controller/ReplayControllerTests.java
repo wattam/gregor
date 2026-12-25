@@ -125,13 +125,7 @@ class ReplayControllerTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "ABSENT, 404, Occurrence not found, The dead-letter occurrence is unknown or expired.",
-            "DISPLACED, 404, Occurrence not found, The dead-letter occurrence is unknown or expired.",
-            "CONFLICT, 409, Replay already accepted, A replay was already accepted for this occurrence.",
-            "UNCONFIRMED, 503, Replay admission unavailable, Replay admission could not be confirmed.",
-            "LOOKUP_FAILED, 503, Replay admission unavailable, Replay admission could not be confirmed."
-    })
+    @CsvSource({"ABSENT, 404, Occurrence not found, The dead-letter occurrence is unknown or expired.", "DISPLACED, 404, Occurrence not found, The dead-letter occurrence is unknown or expired.", "CONFLICT, 409, Replay already accepted, A replay was already accepted for this occurrence.", "UNCONFIRMED, 503, Replay admission unavailable, Replay admission could not be confirmed.", "LOOKUP_FAILED, 503, Replay admission unavailable, Replay admission could not be confirmed."})
     void returnsSanitizedFailuresForKnownAndUnknownStorageOutcomes(String outcome, int status, String title, String detail) throws Exception {
         DeadLetterOccurrence occurrence = retainedOccurrence();
         switch (outcome) {

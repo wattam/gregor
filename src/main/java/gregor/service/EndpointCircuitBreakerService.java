@@ -41,9 +41,7 @@ public class EndpointCircuitBreakerService {
     }
 
     private boolean write(EndpointCircuitBreaker updatedEndpointCircuitBreaker, @Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker) {
-        return Objects.isNull(storedEndpointCircuitBreaker)
-                ? this.endpointCircuitBreakerRepository.insertIfAbsent(updatedEndpointCircuitBreaker)
-                : this.endpointCircuitBreakerRepository.replace(updatedEndpointCircuitBreaker, storedEndpointCircuitBreaker.revision());
+        return Objects.isNull(storedEndpointCircuitBreaker) ? this.endpointCircuitBreakerRepository.insertIfAbsent(updatedEndpointCircuitBreaker) : this.endpointCircuitBreakerRepository.replace(updatedEndpointCircuitBreaker, storedEndpointCircuitBreaker.revision());
     }
 
     private static IllegalStateException notConfirmed() {

@@ -2,7 +2,7 @@
 
 - Document only current behavior in `README.md`. Omit roadmap references and future work.
 - During this development phase, support only the current version of each schema. Update readers, writers, and fixtures together. Do not retain superseded schemas, migration paths, or compatibility code or tests for prior versions.
-- Always treat formatting-only changes as intentional.
+- Ignore `IMPLEMENTATION-PHASES.md`. Do not read, follow, or update it.
 - Never use deprecated APIs, dependencies, commands, or configuration options. Use supported replacements.
 
 ## Package structure
@@ -12,7 +12,7 @@ Application code lives under `gregor` (`src/main/java/gregor`).
 ```text
 gregor
 ├── avro                 Kafka record types, Confluent Avro codecs, and registry schema resolution
-├── component            Outbound HTTP, webhook signing, occurrence ID generation, health cursors, health and circuit breaker transition recording, probe claim recording, and deferral recording
+├── component            Outbound HTTP, webhook signing, Kafka event publishing, occurrence ID generation, health cursors, health and circuit breaker transition recording, probe claim recording, deferral recording, and shared helpers
 ├── config               Spring bean wiring and Kafka topic declarations
 │   └── properties       Typed configuration bindings
 ├── controller           HTTP endpoints
@@ -22,8 +22,10 @@ gregor
 ├── exception            Application exceptions
 ├── repository           Cassandra CQL access
 ├── route                Camel message flow and Kafka offset commits
-└── service              Delivery, deferral, and retry policy, dead-letter handling, and persistence coordination
+└── service              Delivery, deferral, and retry policy, endpoint health, circuit breaker, and probe claim policy, replay admission and relay, dead-letter handling, and persistence coordination
 ```
+
+Always update this tree when packages or their responsibilities change.
 
 ## Java
 
@@ -31,10 +33,10 @@ gregor
 - Use explicit local variable types. Never use `var`.
 - Name fields, parameters, and locals after their declared type (`ObjectMapper objectMapper`). If several variables share a type, prefix their roles (`receivedWebhookEvent`, `attemptedWebhookEvent`). Apply the same rule to constants in uppercase snake case (`TEST_RECEIVER`).
 - Use plural names for collections, maps, arrays, and similar containers (`List<WebhookEvent> webhookEvents`). Use descriptive names for primitives, boxed primitives, `String`, `Object`, and value types such as `UUID`, `Instant`, and `Duration`.
-- Limit lines to 240 columns. Keep arguments and parameters on one line or put exactly one per line. Put `)` on its own line when wrapping the list, not when only a lambda body wraps.
-- Keep a method chain on one line or put each chained call on its own line, breaking before the leading dot. Keep the receiver or initial call on the first line (`Assertions.assertThat(...)`). Camel EIPs follow the rule below.
-- In wrapped map factory calls, keep each key and value together. Put exactly one pair per line.
-- Keep array initializers on one line or put exactly one element per line with `}` on its own line.
+- Java lines have no maximum length. This overrides any other line limit.
+- Never wrap a statement, declaration header, or annotation, including its arguments, parameters, record components, method chains, array initializers, and try-with-resources headers. Only text blocks and the bodies of block lambdas, anonymous classes, and switch expressions may span lines inside one. Camel EIPs follow the rule below.
+- Put each statement, enum constant, and type, field, or method annotation on its own line. Keep parameter and record component annotations inline.
+- Never put a comment inside a statement, declaration header, or annotation, except in a nested block body. Put it above, and name the item it describes when unclear. A trailing comment after a complete statement is allowed (`Thread.interrupted(); // Reason.`).
 - Qualify instance members with `this.` or `super.`. Qualify external statics with their declaring class; leave own statics unqualified. Never use static imports.
 - For string and character checks other than equality, use non-deprecated `org.apache.commons.lang3.StringUtils` methods such as `isBlank` and `isEmpty`. For checks moved to `org.apache.commons.lang3.Strings`, use `Strings.CS` for case-sensitive checks (`startsWith`, `contains`) and `Strings.CI` for case-insensitive variants.
 - Use `Objects.equals` for non-primitive equality; negate it for inequality.
@@ -46,8 +48,10 @@ gregor
 - Use Jackson 3 (`tools.jackson.databind`), not transitive Jackson 2. Keep core annotations under `com.fasterxml.jackson.annotation`. Inject the configured mapper in production.
 
 ## Configuration and tests
-- Run `docker compose up -d --wait` before live integration tests against Kafka, Confluent Schema Registry, or Cassandra. Use isolated fixture identities and topics. Keep focused offline checks independent of infrastructure.
-- Before verifying a changed persisted schema, stop Gregor and run the destructive reset `docker compose down -v --remove-orphans`, then `docker compose up -d --wait`.
+
+- Before reporting a code change as done, run only the tests relevant to it: `bash ./gradlew test --tests 'gregor.service.WebhookServiceTests'`. Do not run the full suite unless asked.
+- Only `gregor.integration.*` tests need live Kafka, Confluent Schema Registry, and Cassandra. Run `docker compose up -d --wait` before them. Use isolated fixture identities and topics. Keep tests in all other packages independent of infrastructure.
+- Local Docker data is disposable. Reset it without asking whenever needed, and always before verifying a changed persisted schema: stop Gregor, run `docker compose down -v --remove-orphans`, then `docker compose up -d --wait`.
 - Add metadata for every `camel.*` key in `application.yaml` to `src/main/resources/META-INF/additional-spring-configuration-metadata.json`; Camel does not supply it.
 - Cover status and validation matrices in focused tests. Use full-stack tests for representative wiring and recovery cases. Verify current Avro records with Confluent-framed fixtures. Verify persistence mappings against real Cassandra, exact deadlines with a controlled clock, and independent TTL expiry with bounded polling.
 - Use qualified AssertJ `Assertions` calls. Assert behavior with explicit expected values or fixed vectors, not implementation details or log output.

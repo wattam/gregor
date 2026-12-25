@@ -117,19 +117,13 @@ class ConfluentAvroIntegrationTests {
         String eventTopic = "gregor-it-restart-events-" + UUID.randomUUID();
         String attemptTopic = "gregor-it-restart-attempts-" + UUID.randomUUID();
         List<String> topics = List.of(eventTopic, attemptTopic);
-        List<Object> inputRecords = List.of(
-                WebhookEnvelopeFixtures.currentEvent(eventId, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT),
-                DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 2, new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null))
-        );
+        List<Object> inputRecords = List.of(WebhookEnvelopeFixtures.currentEvent(eventId, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT), DeliveryAttemptFixtures.attempt(UUID.randomUUID().toString(), eventId, 2, new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)));
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             adminClient.createTopics(topics.stream().map(topic -> new NewTopic(topic, 1, (short) 1)).toList()).all().get(15, TimeUnit.SECONDS);
             try {
                 List<RecordMetadata> records;
                 try (KafkaProducer<String, Object> kafkaProducer = KafkaTestRecords.confluentProducer()) {
-                    records = List.of(
-                            kafkaProducer.send(new ProducerRecord<>(eventTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(0))).get(15, TimeUnit.SECONDS),
-                            kafkaProducer.send(new ProducerRecord<>(attemptTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(1))).get(15, TimeUnit.SECONDS)
-                    );
+                    records = List.of(kafkaProducer.send(new ProducerRecord<>(eventTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(0))).get(15, TimeUnit.SECONDS), kafkaProducer.send(new ProducerRecord<>(attemptTopic, WebhookEnvelopeFixtures.ENDPOINT_ID, inputRecords.get(1))).get(15, TimeUnit.SECONDS));
                 }
 
                 List<WireRecord> beforeRestart = new ArrayList<>();
@@ -138,10 +132,7 @@ class ConfluentAvroIntegrationTests {
                 }
                 restartSchemaRegistry();
 
-                try (
-                        RestService freshRestService = new RestService(KafkaTestRecords.registryUrl());
-                        ConfigurableApplicationContext freshContext = LiveTestApplication.start("30d")
-                ) {
+                try (RestService freshRestService = new RestService(KafkaTestRecords.registryUrl()); ConfigurableApplicationContext freshContext = LiveTestApplication.start("30d")) {
                     ConfluentAvroValueReader freshReader = freshContext.getBean(ConfluentAvroValueReader.class);
                     for (int index = 0; index < records.size(); index++) {
                         RecordMetadata recordMetadata = records.get(index);

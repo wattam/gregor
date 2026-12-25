@@ -19,14 +19,7 @@ public final class EndpointHealthCursorCodec {
     public static String encode(EndpointHealthCursor endpointHealthCursor) {
         UUID tenantId = endpointHealthCursor.endpointHealthKey().tenantId();
         UUID endpointId = endpointHealthCursor.endpointHealthKey().endpointId();
-        byte[] cursorBytes = ByteBuffer
-                .allocate(CURSOR_BYTES)
-                .putLong(endpointHealthCursor.token())
-                .putLong(tenantId.getMostSignificantBits())
-                .putLong(tenantId.getLeastSignificantBits())
-                .putLong(endpointId.getMostSignificantBits())
-                .putLong(endpointId.getLeastSignificantBits())
-                .array();
+        byte[] cursorBytes = ByteBuffer.allocate(CURSOR_BYTES).putLong(endpointHealthCursor.token()).putLong(tenantId.getMostSignificantBits()).putLong(tenantId.getLeastSignificantBits()).putLong(endpointId.getMostSignificantBits()).putLong(endpointId.getLeastSignificantBits()).array();
         return Base64.getUrlEncoder().withoutPadding().encodeToString(cursorBytes);
     }
 

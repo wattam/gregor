@@ -45,14 +45,7 @@ class WebhookServiceTests {
     @Test
     void sendsTheWebhookAndAdvancesTheEnvelopeDeliveryAttemptCount() {
         RestComponent restComponent = Mockito.mock(RestComponent.class);
-        WebhookService webhookService = new WebhookService(
-                restComponent,
-                new ObjectMapper(),
-                WebhookPropertiesFixtures.create(),
-                KAFKA_CONSUMER_PROPERTIES,
-                new WebhookEventPublisher(Mockito.mock(ProducerTemplate.class)),
-                Clock.systemUTC()
-        );
+        WebhookService webhookService = new WebhookService(restComponent, new ObjectMapper(), WebhookPropertiesFixtures.create(), KAFKA_CONSUMER_PROPERTIES, new WebhookEventPublisher(Mockito.mock(ProducerTemplate.class)), Clock.systemUTC());
         WebhookEvent webhookEvent = event(2, 1, 3);
         DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH.plusSeconds(2), null);
         WebhookRouteMessage inputWebhookRouteMessage = new WebhookRouteMessage(webhookEvent, null);
@@ -70,14 +63,7 @@ class WebhookServiceTests {
         ObjectMapper objectMapper = new ObjectMapper();
         WebhookService webhookService = service(objectMapper);
         WebhookEvent webhookEvent = event(2, 5, 3);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                503,
-                37L,
-                Instant.parse("2026-07-10T12:00:00Z"),
-                Instant.parse("2026-07-10T12:00:02Z"),
-                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)
-        );
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, 503, 37L, Instant.parse("2026-07-10T12:00:00Z"), Instant.parse("2026-07-10T12:00:02Z"), new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
 
         WebhookRouteMessage inputWebhookRouteMessage = new WebhookRouteMessage(webhookEvent, deliveryAttemptResult);
 
@@ -101,14 +87,7 @@ class WebhookServiceTests {
     @Test
     void preservesMaximumLengthTransportDetails() {
         WebhookService webhookService = service(new ObjectMapper());
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                null,
-                1L,
-                Instant.EPOCH,
-                Instant.EPOCH,
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128))
-        );
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, 1L, Instant.EPOCH, Instant.EPOCH, new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(128)));
 
         DeliveryAttempt deliveryAttempt = webhookService.createAttempt(new WebhookRouteMessage(event(1), deliveryAttemptResult));
 
@@ -153,14 +132,7 @@ class WebhookServiceTests {
     void appliesTheAttemptBudgetToTransportFailuresWithoutAnHttpStatus(DeliveryFailureType deliveryFailureType, int maximumAttempts, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
         WebhookEvent inputWebhookEvent = event(1);
-        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                null,
-                1_000L,
-                Instant.parse("2026-07-10T11:59:59Z"),
-                Instant.parse("2026-07-10T12:00:00Z"),
-                new DeliveryFailureDetails(deliveryFailureType, null)
-        );
+        DeliveryAttemptResult deliveryAttemptResult = new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, null, 1_000L, Instant.parse("2026-07-10T11:59:59Z"), Instant.parse("2026-07-10T12:00:00Z"), new DeliveryFailureDetails(deliveryFailureType, null));
         WebhookEvent expectedWebhookEvent = webhookEvent(1, 1, 0, Instant.parse("2026-07-10T12:01:00Z"));
 
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(inputWebhookEvent, deliveryAttemptResult);
@@ -178,18 +150,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "3, RETRYABLE_FAILURE, 503, 3, 0, true",
-            "4, SUCCEEDED, 204, 2, 0, false",
-            "4, SUCCEEDED, 204, 4, 3, false",
-            "4, PERMANENT_FAILURE, 400, 1, 0, true",
-            "4, PERMANENT_FAILURE, 400, 2, 1, true",
-            "4, PERMANENT_FAILURE, 400, 3, 2, true",
-            "4, PERMANENT_FAILURE, 400, 4, 3, true",
-            "4, RETRYABLE_FAILURE, 503, 2, 3, true",
-            "4, RETRYABLE_FAILURE, 503, 2, 7, true",
-            "4, RETRYABLE_FAILURE, 503, 2, 2147483647, true"
-    })
+    @CsvSource({"3, RETRYABLE_FAILURE, 503, 3, 0, true", "4, SUCCEEDED, 204, 2, 0, false", "4, SUCCEEDED, 204, 4, 3, false", "4, PERMANENT_FAILURE, 400, 1, 0, true", "4, PERMANENT_FAILURE, 400, 2, 1, true", "4, PERMANENT_FAILURE, 400, 3, 2, true", "4, PERMANENT_FAILURE, 400, 4, 3, true", "4, RETRYABLE_FAILURE, 503, 2, 3, true", "4, RETRYABLE_FAILURE, 503, 2, 7, true", "4, RETRYABLE_FAILURE, 503, 2, 2147483647, true"})
     void distinguishesSuccessFromFailuresWithoutASuccessor(int maximumAttempts, DeliveryOutcome deliveryOutcome, int httpStatus, int attempt, int retries, boolean terminal) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts));
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(event(attempt, retries, 0), new DeliveryAttemptResult(deliveryOutcome, httpStatus, 1L, Instant.EPOCH, Instant.EPOCH, null));
@@ -212,14 +173,7 @@ class WebhookServiceTests {
     void flagsOnlyTheLastAttemptInEachConfiguredRetryChain(int maximumAttempts) {
         RestComponent restComponent = Mockito.mock(RestComponent.class);
         Mockito.when(restComponent.sendWebhook(Mockito.any())).thenReturn(retryableResult());
-        WebhookService webhookService = new WebhookService(
-                restComponent,
-                new ObjectMapper(),
-                WebhookPropertiesFixtures.create(maximumAttempts),
-                KAFKA_CONSUMER_PROPERTIES,
-                new WebhookEventPublisher(Mockito.mock(ProducerTemplate.class)),
-                Clock.systemUTC()
-        );
+        WebhookService webhookService = new WebhookService(restComponent, new ObjectMapper(), WebhookPropertiesFixtures.create(maximumAttempts), KAFKA_CONSUMER_PROPERTIES, new WebhookEventPublisher(Mockito.mock(ProducerTemplate.class)), Clock.systemUTC());
         List<String> retryTopics = List.of("webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h");
         WebhookEvent webhookEvent = event();
         for (int attempt = 1; attempt <= maximumAttempts; attempt++) {
@@ -243,14 +197,7 @@ class WebhookServiceTests {
     }
 
     private static DeliveryAttemptResult retryableResult() {
-        return new DeliveryAttemptResult(
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                503,
-                2_123L,
-                Instant.parse("2026-07-10T12:00:00Z"),
-                Instant.parse("2026-07-10T12:00:02.123456789Z"),
-                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null)
-        );
+        return new DeliveryAttemptResult(DeliveryOutcome.RETRYABLE_FAILURE, 503, 2_123L, Instant.parse("2026-07-10T12:00:00Z"), Instant.parse("2026-07-10T12:00:02.123456789Z"), new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null));
     }
 
     @ParameterizedTest
@@ -265,17 +212,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "0, 0, 0, , false",
-            "3, 0, 0, , false",
-            "4, 0, 0, , true",
-            "5, 0, 0, , true",
-            "-1, 0, 0, , true",
-            "0, -1, 0, , true",
-            "0, 0, -1, , true",
-            "1, 3, 0, , false",
-            "0, 0, 0, 2026-07-10T12:00:00Z, false"
-    })
+    @CsvSource({"0, 0, 0, , false", "3, 0, 0, , false", "4, 0, 0, , true", "5, 0, 0, , true", "-1, 0, 0, , true", "0, -1, 0, , true", "0, 0, -1, , true", "1, 3, 0, , false", "0, 0, 0, 2026-07-10T12:00:00Z, false"})
     void detectsOnlyImpossibleDeliveryStates(int attempts, int retries, int replays, Instant nextEligibleAt, boolean impossible) {
         WebhookService webhookService = service(new ObjectMapper(), WebhookPropertiesFixtures.create(4));
         WebhookRouteMessage webhookRouteMessage = new WebhookRouteMessage(webhookEvent(attempts, retries, replays, nextEligibleAt), null);
@@ -295,16 +232,7 @@ class WebhookServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "0, 0, 0, , true",
-            "4, 0, 0, 2026-07-10T12:00:00Z, true",
-            "-1, 0, 0, 2026-07-10T12:00:00Z, true",
-            "0, -1, 0, 2026-07-10T12:00:00Z, true",
-            "0, 0, -1, 2026-07-10T12:00:00Z, true",
-            "0, 0, 0, 2026-07-10T13:10:00.000000001Z, true",
-            "0, 0, 0, 2026-07-10T13:10:00Z, false",
-            "0, 3, 0, 2026-07-10T12:00:00Z, false"
-    })
+    @CsvSource({"0, 0, 0, , true", "4, 0, 0, 2026-07-10T12:00:00Z, true", "-1, 0, 0, 2026-07-10T12:00:00Z, true", "0, -1, 0, 2026-07-10T12:00:00Z, true", "0, 0, -1, 2026-07-10T12:00:00Z, true", "0, 0, 0, 2026-07-10T13:10:00.000000001Z, true", "0, 0, 0, 2026-07-10T13:10:00Z, false", "0, 3, 0, 2026-07-10T12:00:00Z, false"})
     void detectsMalformedRetryEnvelopesAtTheMaximumPermittedWaitBoundary(int attempts, int retries, int replays, Instant nextEligibleAt, boolean malformed) {
         Clock clock = Clock.fixed(Instant.parse("2026-07-10T12:00:00Z"), ZoneOffset.UTC);
         WebhookService webhookService = webhookService(new ObjectMapper(), WebhookPropertiesFixtures.create(4), Mockito.mock(ProducerTemplate.class), clock);
@@ -430,19 +358,6 @@ class WebhookServiceTests {
     }
 
     private static WebhookEvent webhookEvent(int deliveryAttemptCount, int retryCount, int replayCount, Instant nextEligibleAt) {
-        return new WebhookEvent(
-                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-                "order.created",
-                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-                "cccccccc-cccc-cccc-cccc-cccccccccccc",
-                Instant.EPOCH,
-                ByteBuffer.wrap("{\"secret\":\"payload-marker\",\"key\":\"signing-secret\"}".getBytes(StandardCharsets.UTF_8)),
-                retryCount,
-                nextEligibleAt,
-                deliveryAttemptCount,
-                replayCount,
-                0,
-                null
-        );
+        return new WebhookEvent("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "order.created", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "cccccccc-cccc-cccc-cccc-cccccccccccc", Instant.EPOCH, ByteBuffer.wrap("{\"secret\":\"payload-marker\",\"key\":\"signing-secret\"}".getBytes(StandardCharsets.UTF_8)), retryCount, nextEligibleAt, deliveryAttemptCount, replayCount, 0, null);
     }
 }

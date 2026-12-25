@@ -17,12 +17,7 @@ public class MockReceiveController {
     private final SignatureComponent signatureComponent;
 
     @PostMapping
-    public ResponseEntity<Void> receive(
-            @RequestBody byte[] bodyBytes,
-            @RequestHeader(name = "webhook-id", required = false) String webhookId,
-            @RequestHeader(name = "webhook-timestamp", required = false) String timestampHeader,
-            @RequestHeader(name = "webhook-signature", required = false) String signatureHeader
-    ) {
+    public ResponseEntity<Void> receive(@RequestBody byte[] bodyBytes, @RequestHeader(name = "webhook-id", required = false) String webhookId, @RequestHeader(name = "webhook-timestamp", required = false) String timestampHeader, @RequestHeader(name = "webhook-signature", required = false) String signatureHeader) {
         if (this.signatureComponent.verify(webhookId, timestampHeader, signatureHeader, bodyBytes)) {
             return ResponseEntity.noContent().build();
         }

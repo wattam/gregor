@@ -25,43 +25,29 @@ class KafkaConfigurationTests {
     }
 
     private static void assertTopics(KafkaTopicProperties kafkaTopicProperties, int partitions, int replicas, String retryRetention, String deadLetterRetention) {
-        Map<String, String> expectedRetentions = Map.of(
-                "webhook-events", "604800000",
-                "persist-delivery-attempt", "2592000000",
-                "webhook-events-retry-1m", retryRetention,
-                "webhook-events-retry-10m", retryRetention,
-                "webhook-events-retry-1h", retryRetention,
-                "webhook-events-dead-letter", deadLetterRetention
-        );
-        new ApplicationContextRunner()
-                .withUserConfiguration(KafkaConfiguration.class)
-                .withBean(KafkaTopicProperties.class, () -> kafkaTopicProperties)
-                .run(context -> {
-                    OfflineKafkaAdmin offlineKafkaAdmin = new OfflineKafkaAdmin();
-                    offlineKafkaAdmin.setApplicationContext(context);
-                    Collection<NewTopic> newTopics = offlineKafkaAdmin.newTopics();
-                    Assertions.assertThat(newTopics).extracting(NewTopic::name).containsExactlyInAnyOrderElementsOf(expectedRetentions.keySet());
-                    for (NewTopic newTopic : newTopics) {
-                        Assertions.assertThat(newTopic.numPartitions()).as(newTopic.name()).isEqualTo(partitions);
-                        Assertions.assertThat(newTopic.replicationFactor()).as(newTopic.name()).isEqualTo((short) replicas);
-                        Assertions.assertThat(newTopic.configs()).containsEntry(TopicConfig.CLEANUP_POLICY_CONFIG, "delete").containsEntry(TopicConfig.RETENTION_MS_CONFIG, expectedRetentions.get(newTopic.name()));
-                    }
-                });
+        Map<String, String> expectedRetentions = Map.of("webhook-events", "604800000", "persist-delivery-attempt", "2592000000", "webhook-events-retry-1m", retryRetention, "webhook-events-retry-10m", retryRetention, "webhook-events-retry-1h", retryRetention, "webhook-events-dead-letter", deadLetterRetention);
+        new ApplicationContextRunner().withUserConfiguration(KafkaConfiguration.class).withBean(KafkaTopicProperties.class, () -> kafkaTopicProperties).run(context -> {
+            OfflineKafkaAdmin offlineKafkaAdmin = new OfflineKafkaAdmin();
+            offlineKafkaAdmin.setApplicationContext(context);
+            Collection<NewTopic> newTopics = offlineKafkaAdmin.newTopics();
+            Assertions.assertThat(newTopics).extracting(NewTopic::name).containsExactlyInAnyOrderElementsOf(expectedRetentions.keySet());
+            for (NewTopic newTopic : newTopics) {
+                Assertions.assertThat(newTopic.numPartitions()).as(newTopic.name()).isEqualTo(partitions);
+                Assertions.assertThat(newTopic.replicationFactor()).as(newTopic.name()).isEqualTo((short) replicas);
+                Assertions.assertThat(newTopic.configs()).containsEntry(TopicConfig.CLEANUP_POLICY_CONFIG, "delete").containsEntry(TopicConfig.RETENTION_MS_CONFIG, expectedRetentions.get(newTopic.name()));
+            }
+        });
     }
 
     @Test
     void defersRegistryClientAndSeparatesPersistenceFactories() {
-        new ApplicationContextRunner()
-                .withUserConfiguration(KafkaConfiguration.class)
-                .withBean(KafkaTopicProperties.class, () -> new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30)))
-                .run(assertableApplicationContext -> {
-                    Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
-                    String[] readerNames = assertableApplicationContext.getBeanNamesForType(RestService.class);
-                    Assertions.assertThat(readerNames).hasSize(1);
-                    Assertions.assertThat(assertableApplicationContext.getBeanFactory().containsSingleton(readerNames[0])).isFalse();
-                    Assertions.assertThat(assertableApplicationContext.getBean("deadLetterKafkaClientFactory", KafkaClientFactory.class))
-                            .isNotSameAs(assertableApplicationContext.getBean("deliveryAttemptKafkaClientFactory", KafkaClientFactory.class));
-                });
+        new ApplicationContextRunner().withUserConfiguration(KafkaConfiguration.class).withBean(KafkaTopicProperties.class, () -> new KafkaTopicProperties(12, 1, Duration.ofDays(7), Duration.ofDays(30))).run(assertableApplicationContext -> {
+            Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
+            String[] readerNames = assertableApplicationContext.getBeanNamesForType(RestService.class);
+            Assertions.assertThat(readerNames).hasSize(1);
+            Assertions.assertThat(assertableApplicationContext.getBeanFactory().containsSingleton(readerNames[0])).isFalse();
+            Assertions.assertThat(assertableApplicationContext.getBean("deadLetterKafkaClientFactory", KafkaClientFactory.class)).isNotSameAs(assertableApplicationContext.getBean("deliveryAttemptKafkaClientFactory", KafkaClientFactory.class));
+        });
     }
 
     private static final class OfflineKafkaAdmin extends KafkaAdmin {

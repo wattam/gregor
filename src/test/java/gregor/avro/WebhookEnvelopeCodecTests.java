@@ -103,11 +103,9 @@ class WebhookEnvelopeCodecTests {
 
     @Test
     void decodesAlternateArrayBlocksAndDoesNotInterpretOpaqueBytesAsText() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
-                """
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("""
                 {"name":"writerItems","type":{"type":"array","items":"int"}}
-                """
-        );
+                """);
         byte[] payloadBytes = HexFormat.of().parseHex("ffc08000");
         WebhookEvent webhookEvent = WebhookEvent.newBuilder(WebhookEnvelopeFixtures.currentEvent(WebhookEnvelopeFixtures.EVENT_ID, 1, WebhookEnvelopeFixtures.NEXT_ELIGIBLE_AT)).setPayload(ByteBuffer.wrap(payloadBytes)).build();
         // A sized block of two ints, an unsized block of one int, then the terminator.
@@ -117,44 +115,36 @@ class WebhookEnvelopeCodecTests {
 
     @Test
     void skipsNoncanonicalBooleanAndInvalidUtf8WriterFields() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
-                """
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("""
                 {"name":"flag","type":"boolean"},{"name":"note","type":"string"}
-                """
-        );
+                """);
         this.assertDecodesCurrentEvent(writerSchema, WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("0204c080")));
     }
 
     @Test
     void skipsFiniteRecursiveAndZeroWidthWriterFields() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
-                """
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("""
                 {"name":"emptyItems","type":{"type":"array","items":"null"}},
                 {"name":"link","type":{"type":"record","name":"Link","fields":[{"name":"next","type":["null","Link"]}]}}
-                """
-        );
+                """);
         // Two null items and an array terminator, then one nested link ending in null.
         this.assertDecodesCurrentEvent(writerSchema, WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("04000200")));
     }
 
     @Test
     void decodesSizedMapBlockWithUtf8KeyAndOpaqueFixedValue() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
-                """
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("""
                 {"name":"writerMap","type":{"type":"map","values":{"type":"fixed","name":"OpaquePair","size":2}}}
-                """
-        );
+                """);
         byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("010e08f09f9a80ff8000"));
         this.assertDecodesCurrentEvent(writerSchema, datumBytes);
     }
 
     @Test
     void decodesNestedSizedBlocksAndContinuesIntoFollowingBlocks() throws IOException {
-        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith(
-                """
+        Schema writerSchema = WebhookEnvelopeFixtures.currentSchemaWith("""
                 {"name":"writerMap","type":{"type":"map","values":{"type":"array","items":"int"}}}
-                """
-        );
+                """);
         // A sized map block for a=[1,2] with two array blocks, then an unsized block for b=[].
         byte[] datumBytes = WebhookEnvelopeFixtures.currentDatumWith(HexFormat.of().parseHex("011002610102020204000202620000"));
         this.assertDecodesCurrentEvent(writerSchema, datumBytes);
@@ -182,16 +172,11 @@ class WebhookEnvelopeCodecTests {
         byte[] attemptBytes = WebhookEnvelopeFixtures.writeDatum(DeliveryAttemptFixtures.attempt(WebhookEnvelopeFixtures.ENDPOINT_ID, WebhookEnvelopeFixtures.EVENT_ID, 2, null));
         Schema attemptSchema = DeliveryAttempt.getClassSchema();
         for (Throwable failure : Arrays.asList(new IOException("private datum"), new IllegalStateException("private schema"), new StackOverflowError("private datum"), null)) {
-            try (
-                    MockedConstruction<?> _ = Mockito.mockConstruction(
-                            SpecificDatumReader.class,
-                            (specificDatumReader, _) -> {
-                                if (Objects.nonNull(failure)) {
-                                    Mockito.doThrow(failure).<SpecificDatumReader<?>>when(specificDatumReader).read(Mockito.isNull(), Mockito.any(Decoder.class));
-                                }
-                            }
-                    )
-            ) {
+            try (MockedConstruction<?> _ = Mockito.mockConstruction(SpecificDatumReader.class, (specificDatumReader, _) -> {
+                if (Objects.nonNull(failure)) {
+                    Mockito.doThrow(failure).<SpecificDatumReader<?>>when(specificDatumReader).read(Mockito.isNull(), Mockito.any(Decoder.class));
+                }
+            })) {
                 // For a null result, leave no unread bytes that could independently cause rejection.
                 this.assertMalformed(WebhookEvent.getClassSchema(), Objects.isNull(failure) ? new byte[0] : webhookBytes);
                 byte[] datumBytes = Objects.isNull(failure) ? new byte[0] : attemptBytes;
@@ -228,17 +213,7 @@ class WebhookEnvelopeCodecTests {
 
     private static Stream<Schema> incompatibleSchemas() {
         String currentSchemaJson = WebhookEvent.getClassSchema().toString();
-        return Stream.of(
-                Schema.create(Schema.Type.STRING),
-                SchemaParser.parseSingle(currentSchemaJson.replace("gregor.avro", "different.avro")),
-                SchemaParser.parseSingle(currentSchemaJson.replace("timestamp-millis", "timestamp-micros")),
-                withReplacedField("endpointId", "endpointId", Schema.create(Schema.Type.BYTES)),
-                withReplacedField("endpointId", "endpointId", SchemaParser.parseSingle("[\"string\",\"bytes\"]")),
-                withReplacedField("createdAt", "createdAt", Schema.create(Schema.Type.LONG)),
-                withReplacedField("payload", "payload", Schema.create(Schema.Type.STRING)),
-                withReplacedField("endpointId", "otherId", Schema.create(Schema.Type.STRING)),
-                withReplacedField("nextEligibleAt", "nextEligibleAt", SchemaParser.parseSingle("[\"null\",\"long\"]"))
-        );
+        return Stream.of(Schema.create(Schema.Type.STRING), SchemaParser.parseSingle(currentSchemaJson.replace("gregor.avro", "different.avro")), SchemaParser.parseSingle(currentSchemaJson.replace("timestamp-millis", "timestamp-micros")), withReplacedField("endpointId", "endpointId", Schema.create(Schema.Type.BYTES)), withReplacedField("endpointId", "endpointId", SchemaParser.parseSingle("[\"string\",\"bytes\"]")), withReplacedField("createdAt", "createdAt", Schema.create(Schema.Type.LONG)), withReplacedField("payload", "payload", Schema.create(Schema.Type.STRING)), withReplacedField("endpointId", "otherId", Schema.create(Schema.Type.STRING)), withReplacedField("nextEligibleAt", "nextEligibleAt", SchemaParser.parseSingle("[\"null\",\"long\"]")));
     }
 
     private static Schema withReplacedField(String fieldName, String replacementName, Schema fieldSchema) {
@@ -279,11 +254,6 @@ class WebhookEnvelopeCodecTests {
     }
 
     private static void assertFailure(ThrowingCallable throwingCallable, String message) {
-        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class)
-                .isThrownBy(throwingCallable)
-                .isInstanceOf(IllegalArgumentException.class)
-                .withMessage(message)
-                .withNoCause()
-                .satisfies(exception -> Assertions.assertThat(exception.getSuppressed()).isEmpty());
+        Assertions.assertThatExceptionOfType(InvalidWebhookEnvelopeException.class).isThrownBy(throwingCallable).isInstanceOf(IllegalArgumentException.class).withMessage(message).withNoCause().satisfies(exception -> Assertions.assertThat(exception.getSuppressed()).isEmpty());
     }
 }

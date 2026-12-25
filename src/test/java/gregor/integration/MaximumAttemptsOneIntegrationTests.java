@@ -87,10 +87,7 @@ class MaximumAttemptsOneIntegrationTests {
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             Map<TopicPartition, Long> retryOffsets = KafkaTestRecords.retryEndOffsets(adminClient);
             Map<TopicPartition, Long> expectedDeadLetterOffsets = new HashMap<>(KafkaTestRecords.endOffsets(adminClient, DEAD_LETTER_TOPIC));
-            try (
-                    KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, WebhookRoute.WEBHOOK_EVENT_TOPIC));
-                    KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)
-            ) {
+            try (KafkaConsumer<String, Object> sourceKafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, WebhookRoute.WEBHOOK_EVENT_TOPIC)); KafkaConsumer<String, Object> deadLetterKafkaConsumer = KafkaTestRecords.consumer(expectedDeadLetterOffsets)) {
                 String eventId = this.postEvent();
                 ConsumerRecord<String, Object> inputConsumerRecord = KafkaTestRecords.awaitRecord(sourceKafkaConsumer, eventId);
                 KafkaTestRecords.awaitCommit(adminClient, inputConsumerRecord);
@@ -103,13 +100,7 @@ class MaximumAttemptsOneIntegrationTests {
                 Assertions.assertThat(((WebhookEvent) deadLetterConsumerRecord.value()).getNextEligibleAt()).isNull();
                 expectedDeadLetterOffsets.compute(new TopicPartition(DEAD_LETTER_TOPIC, deadLetterConsumerRecord.partition()), (_, offset) -> offset + 1);
                 Assertions.assertThat(KafkaTestRecords.endOffsets(adminClient, DEAD_LETTER_TOPIC)).isEqualTo(expectedDeadLetterOffsets);
-                Assertions.assertThat(this.awaitAttemptRow(eventId))
-                        .containsEntry("attempt_number", 1)
-                        .containsEntry("outcome", "RETRYABLE_FAILURE")
-                        .containsEntry("http_status", 503)
-                        .containsEntry("retry_count", 0)
-                        .containsEntry("replay_count", 0)
-                        .containsEntry("dead_lettered", true);
+                Assertions.assertThat(this.awaitAttemptRow(eventId)).containsEntry("attempt_number", 1).containsEntry("outcome", "RETRYABLE_FAILURE").containsEntry("http_status", 503).containsEntry("retry_count", 0).containsEntry("replay_count", 0).containsEntry("dead_lettered", true);
                 Assertions.assertThat(KafkaTestRecords.retryEndOffsets(adminClient)).isEqualTo(retryOffsets);
                 KafkaTestRecords.awaitCommit(adminClient, deadLetterConsumerRecord);
                 UUID eventUuid = UUID.fromString(eventId);
@@ -124,31 +115,12 @@ class MaximumAttemptsOneIntegrationTests {
 
     @Test
     void exposesOnlyTheIngestReplayEndpointHealthAndMockReceiverHttpEndpoints() {
-        List<RequestMappingInfo> requestMappingInfos = this.requestMappingHandlerMapping
-                .getHandlerMethods()
-                .entrySet()
-                .stream()
-                .filter(entry -> Strings.CS.startsWith(entry.getValue().getBeanType().getPackageName(), "gregor."))
-                .map(Map.Entry::getKey)
-                .toList();
-        Assertions.assertThat(requestMappingInfos)
-                .extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods()))
-                .containsExactlyInAnyOrder(
-                        Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)),
-                        Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)),
-                        Assertions.tuple(Set.of("/api/endpoint-health"), Set.of(RequestMethod.GET)),
-                        Assertions.tuple(Set.of("/api/endpoint-health/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)),
-                        Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST))
-                );
+        List<RequestMappingInfo> requestMappingInfos = this.requestMappingHandlerMapping.getHandlerMethods().entrySet().stream().filter(entry -> Strings.CS.startsWith(entry.getValue().getBeanType().getPackageName(), "gregor.")).map(Map.Entry::getKey).toList();
+        Assertions.assertThat(requestMappingInfos).extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods())).containsExactlyInAnyOrder(Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/endpoint-health"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/endpoint-health/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST)));
     }
 
     private String postEvent() throws Exception {
-        HttpRequest httpRequest = HttpRequest
-                .newBuilder()
-                .uri(URI.create("http://localhost:" + this.serverPort + "/api/events"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"eventType\":\"single-attempt.test\",\"payload\":{}}", StandardCharsets.UTF_8))
-                .build();
+        HttpRequest httpRequest = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + this.serverPort + "/api/events")).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{\"eventType\":\"single-attempt.test\",\"payload\":{}}", StandardCharsets.UTF_8)).build();
 
         HttpResponse<String> httpResponse = HttpClient.newHttpClient().send(httpRequest, HttpResponse.BodyHandlers.ofString());
 

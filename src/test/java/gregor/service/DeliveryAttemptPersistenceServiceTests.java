@@ -47,16 +47,7 @@ class DeliveryAttemptPersistenceServiceTests {
 
     private static Stream<Arguments> validDetails() {
         String maximumName = "$_9" + "a".repeat(125);
-        return Stream.of(
-                Arguments.of(null, Map.of()),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null), Map.of("type", "HTTP_FAILURE")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null), Map.of("type", "TIMEOUT", "message", "Webhook request timed out.")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "HttpTimeoutException"), Map.of("type", "TIMEOUT", "exceptionClass", "HttpTimeoutException", "message", "Webhook request timed out.")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "_"), Map.of("type", "INVALID_RESPONSE", "exceptionClass", "_", "message", "Webhook response was invalid.")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, null), Map.of("type", "INVALID_RESPONSE", "message", "Webhook response was invalid.")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, maximumName), Map.of("type", "CONNECTION_FAILURE", "exceptionClass", maximumName, "message", "Webhook connection failed.")),
-                Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, null), Map.of("type", "CONNECTION_FAILURE", "message", "Webhook connection failed."))
-        );
+        return Stream.of(Arguments.of(null, Map.of()), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, null), Map.of("type", "HTTP_FAILURE")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, null), Map.of("type", "TIMEOUT", "message", "Webhook request timed out.")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "HttpTimeoutException"), Map.of("type", "TIMEOUT", "exceptionClass", "HttpTimeoutException", "message", "Webhook request timed out.")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "_"), Map.of("type", "INVALID_RESPONSE", "exceptionClass", "_", "message", "Webhook response was invalid.")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, null), Map.of("type", "INVALID_RESPONSE", "message", "Webhook response was invalid.")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, maximumName), Map.of("type", "CONNECTION_FAILURE", "exceptionClass", maximumName, "message", "Webhook connection failed.")), Arguments.of(new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, null), Map.of("type", "CONNECTION_FAILURE", "message", "Webhook connection failed.")));
     }
 
     @ParameterizedTest
@@ -79,15 +70,7 @@ class DeliveryAttemptPersistenceServiceTests {
     }
 
     private static Stream<DeliveryFailureDetails> invalidDetails() {
-        return Stream.of(
-                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "Foo.Bar"),
-                new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, ""),
-                new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "1Bad"),
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "Café"),
-                new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(129)),
-                new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException"),
-                new DeliveryFailureDetails()
-        );
+        return Stream.of(new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, "Foo.Bar"), new DeliveryFailureDetails(DeliveryFailureType.TIMEOUT, ""), new DeliveryFailureDetails(DeliveryFailureType.INVALID_RESPONSE, "1Bad"), new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "Café"), new DeliveryFailureDetails(DeliveryFailureType.CONNECTION_FAILURE, "X".repeat(129)), new DeliveryFailureDetails(DeliveryFailureType.HTTP_FAILURE, "IOException"), new DeliveryFailureDetails());
     }
 
     @Test
@@ -138,19 +121,7 @@ class DeliveryAttemptPersistenceServiceTests {
     }
 
     private void assertAudit(gregor.entity.DeliveryAttempt mappedDeliveryAttempt, Map<String, String> expectedDetails) {
-        Assertions.assertThat(mappedDeliveryAttempt).isEqualTo(new gregor.entity.DeliveryAttempt(
-                new DeliveryAttemptKey(UUID.fromString("00000000-0000-0000-0000-000000000001"), EVENT_ID, UUID.fromString("00000000-0000-0000-0000-000000000002"), 1, 3),
-                ATTEMPT_ID,
-                "delivery.test",
-                DeliveryOutcome.RETRYABLE_FAILURE,
-                null,
-                25L,
-                Instant.parse("2026-01-01T12:00:00.123Z"),
-                expectedDetails,
-                0,
-                2,
-                true
-        ));
+        Assertions.assertThat(mappedDeliveryAttempt).isEqualTo(new gregor.entity.DeliveryAttempt(new DeliveryAttemptKey(UUID.fromString("00000000-0000-0000-0000-000000000001"), EVENT_ID, UUID.fromString("00000000-0000-0000-0000-000000000002"), 1, 3), ATTEMPT_ID, "delivery.test", DeliveryOutcome.RETRYABLE_FAILURE, null, 25L, Instant.parse("2026-01-01T12:00:00.123Z"), expectedDetails, 0, 2, true));
         Assertions.assertThatThrownBy(() -> mappedDeliveryAttempt.details().put("type", "CONNECTION_FAILURE")).isInstanceOf(UnsupportedOperationException.class);
     }
 }

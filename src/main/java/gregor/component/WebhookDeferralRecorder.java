@@ -17,28 +17,10 @@ public class WebhookDeferralRecorder {
 
     public void recordDeferral(RetryPublication retryPublication) {
         WebhookEvent webhookEvent = retryPublication.webhookEvent();
-        BestEffortRecording.record(
-                () -> log.info(
-                        "Webhook delivery deferred [eventId={}] [tenantId={}] [endpointId={}] [retryCount={}] [replayCount={}] [topic={}] [nextEligibleAt={}]",
-                        webhookEvent.getEventId(),
-                        webhookEvent.getTenantId(),
-                        webhookEvent.getEndpointId(),
-                        webhookEvent.getRetryCount(),
-                        webhookEvent.getReplayCount(),
-                        retryPublication.topic(),
-                        webhookEvent.getNextEligibleAt()
-                ),
-                () -> this.meterRegistry.counter("gregor.webhook.delivery.deferrals", "topic", retryPublication.topic()).increment(),
-                () -> log.warn("Webhook delivery deferral metric was not recorded")
-        );
+        BestEffortRecording.record(() -> log.info("Webhook delivery deferred [eventId={}] [tenantId={}] [endpointId={}] [retryCount={}] [replayCount={}] [topic={}] [nextEligibleAt={}]", webhookEvent.getEventId(), webhookEvent.getTenantId(), webhookEvent.getEndpointId(), webhookEvent.getRetryCount(), webhookEvent.getReplayCount(), retryPublication.topic(), webhookEvent.getNextEligibleAt()), () -> this.meterRegistry.counter("gregor.webhook.delivery.deferrals", "topic", retryPublication.topic()).increment(), () -> log.warn("Webhook delivery deferral metric was not recorded"));
     }
 
     public void recordUnreadableState(WebhookEvent webhookEvent) {
-        BestEffortRecording.writeLog(() -> log.warn(
-                "Endpoint circuit breaker state is unreadable, delivering as CLOSED [eventId={}] [tenantId={}] [endpointId={}]",
-                webhookEvent.getEventId(),
-                webhookEvent.getTenantId(),
-                webhookEvent.getEndpointId()
-        ));
+        BestEffortRecording.writeLog(() -> log.warn("Endpoint circuit breaker state is unreadable, delivering as CLOSED [eventId={}] [tenantId={}] [endpointId={}]", webhookEvent.getEventId(), webhookEvent.getTenantId(), webhookEvent.getEndpointId()));
     }
 }

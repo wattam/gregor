@@ -98,42 +98,8 @@ class WebhookRouteTests {
     private Clock clock;
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, , 4, 101, RETRYABLE_FAILURE, 0, 0, NONE, webhook-events-retry-1m, HTTP/attempt/retry/commit",
-            "webhook-events, , 1, 101, RETRYABLE_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events, , 4, 408, RETRYABLE_FAILURE, 0, 0, NONE, webhook-events-retry-1m, HTTP/attempt/retry/commit",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 429, RETRYABLE_FAILURE, 1, 1, NONE, webhook-events-retry-10m, HTTP/attempt/retry/commit",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, NONE, webhook-events-retry-1h, HTTP/attempt/retry/commit",
-            "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 0, ATTEMPT, , HTTP/attempt",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, ATTEMPT, , HTTP/attempt",
-            "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 0, RETRY, webhook-events-retry-1m, HTTP/attempt/retry",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, RETRY, webhook-events-retry-1h, HTTP/attempt/retry",
-            "webhook-events, , 4, 204, SUCCEEDED, 0, 0, NONE, , HTTP/attempt/commit",
-            "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 299, SUCCEEDED, 3, 3, NONE, , HTTP/attempt/commit",
-            "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events, 1970-01-01T00:01:00Z, 4, 400, PERMANENT_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 302, PERMANENT_FAILURE, 1, 1, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events, , 1, 503, RETRYABLE_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 2, 503, RETRYABLE_FAILURE, 1, 1, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events-retry-10m, 1970-01-01T00:01:00Z, 3, 408, RETRYABLE_FAILURE, 2, 2, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 429, RETRYABLE_FAILURE, 3, 3, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 3, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 7, NONE, , HTTP/dead-letter/attempt/commit",
-            "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, DEAD_LETTER, , HTTP/dead-letter",
-            "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 3, 3, ATTEMPT, , HTTP/dead-letter/attempt"
-    })
-    void publishesOnceInOrderAndCommitsOnlyAfterRequiredSends(
-            String topic,
-            Instant nextEligibleAt,
-            int maximumAttempts,
-            int httpStatus,
-            DeliveryOutcome deliveryOutcome,
-            int priorAttempts,
-            int retryCount,
-            FailedPublication failedPublication,
-            String expectedRetryTopic,
-            String expectedOperations
-    ) throws Exception {
+    @CsvSource({"webhook-events, , 4, 101, RETRYABLE_FAILURE, 0, 0, NONE, webhook-events-retry-1m, HTTP/attempt/retry/commit", "webhook-events, , 1, 101, RETRYABLE_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events, , 4, 408, RETRYABLE_FAILURE, 0, 0, NONE, webhook-events-retry-1m, HTTP/attempt/retry/commit", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 429, RETRYABLE_FAILURE, 1, 1, NONE, webhook-events-retry-10m, HTTP/attempt/retry/commit", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, NONE, webhook-events-retry-1h, HTTP/attempt/retry/commit", "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 0, ATTEMPT, , HTTP/attempt", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, ATTEMPT, , HTTP/attempt", "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 0, RETRY, webhook-events-retry-1m, HTTP/attempt/retry", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 2, RETRY, webhook-events-retry-1h, HTTP/attempt/retry", "webhook-events, , 4, 204, SUCCEEDED, 0, 0, NONE, , HTTP/attempt/commit", "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 299, SUCCEEDED, 3, 3, NONE, , HTTP/attempt/commit", "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events, 1970-01-01T00:01:00Z, 4, 400, PERMANENT_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 302, PERMANENT_FAILURE, 1, 1, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events, , 1, 503, RETRYABLE_FAILURE, 0, 0, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 2, 503, RETRYABLE_FAILURE, 1, 1, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events-retry-10m, 1970-01-01T00:01:00Z, 3, 408, RETRYABLE_FAILURE, 2, 2, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 429, RETRYABLE_FAILURE, 3, 3, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events, , 4, 503, RETRYABLE_FAILURE, 0, 3, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events-retry-1m, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 1, 7, NONE, , HTTP/dead-letter/attempt/commit", "webhook-events, , 4, 400, PERMANENT_FAILURE, 0, 0, DEAD_LETTER, , HTTP/dead-letter", "webhook-events-retry-1h, 1970-01-01T00:01:00Z, 4, 503, RETRYABLE_FAILURE, 3, 3, ATTEMPT, , HTTP/dead-letter/attempt"})
+    void publishesOnceInOrderAndCommitsOnlyAfterRequiredSends(String topic, Instant nextEligibleAt, int maximumAttempts, int httpStatus, DeliveryOutcome deliveryOutcome, int priorAttempts, int retryCount, FailedPublication failedPublication, String expectedRetryTopic, String expectedOperations) throws Exception {
         Mockito.doReturn(maximumAttempts).when(this.webhookProperties).maximumAttempts();
         String consumerRoute = this.adviseDeliveryRoutes(topic);
 
@@ -178,20 +144,7 @@ class WebhookRouteTests {
         });
         this.startDeliveryRoutes(consumerRoute);
 
-        Throwable publicationFailure = Assertions.catchThrowable(
-                () -> this.producerTemplate.sendBodyAndHeaders(
-                        INPUT,
-                        this.valueBytes,
-                        Map.of(
-                                KafkaConstants.MANUAL_COMMIT, kafkaManualCommit,
-                                KafkaConstants.KEY, "wrong-inbound-key",
-                                KafkaConstants.TOPIC, topic,
-                                KafkaConstants.PARTITION, 11,
-                                "source-metadata", "discard",
-                                "webhook-signature", "discard"
-                        )
-                )
-        );
+        Throwable publicationFailure = Assertions.catchThrowable(() -> this.producerTemplate.sendBodyAndHeaders(INPUT, this.valueBytes, Map.of(KafkaConstants.MANUAL_COMMIT, kafkaManualCommit, KafkaConstants.KEY, "wrong-inbound-key", KafkaConstants.TOPIC, topic, KafkaConstants.PARTITION, 11, "source-metadata", "discard", "webhook-signature", "discard")));
 
         if (Objects.equals(failedPublication, FailedPublication.NONE)) {
             Assertions.assertThat(publicationFailure).isNull();
@@ -203,20 +156,7 @@ class WebhookRouteTests {
         Assertions.assertThat(operations).containsExactly(expectedOperations.split("/"));
         boolean terminal = Strings.CS.contains(expectedOperations, "/dead-letter");
         if (terminal) {
-            WebhookEvent expectedWebhookEvent = new WebhookEvent(
-                    "event-1",
-                    "order.created",
-                    "tenant-1",
-                    "endpoint-1",
-                    createdAt,
-                    ByteBuffer.wrap(new byte[]{0, -1, 10, 32}),
-                    retryCount,
-                    nextEligibleAt,
-                    priorAttempts + 1,
-                    replayCount,
-                    0,
-                    null
-            );
+            WebhookEvent expectedWebhookEvent = new WebhookEvent("event-1", "order.created", "tenant-1", "endpoint-1", createdAt, ByteBuffer.wrap(new byte[]{0, -1, 10, 32}), retryCount, nextEligibleAt, priorAttempts + 1, replayCount, 0, null);
             Assertions.assertThat(deadLetterMockEndpoint.getExchanges()).singleElement().satisfies(exchange -> {
                 Assertions.assertThat(exchange.getMessage().getBody()).isEqualTo(expectedWebhookEvent);
                 Assertions.assertThat(exchange.getMessage().getHeaders()).containsExactlyEntriesOf(Map.of(KafkaConstants.KEY, "endpoint-1"));
@@ -254,13 +194,7 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, order.created, -1,",
-            "webhook-events, delivery.🚀, 0,",
-            "webhook-events-retry-1m, order.é, 1, 1970-01-01T00:00:00Z",
-            "webhook-events-retry-1m, order.created, 0,",
-            "webhook-events-retry-1h, order.created, 4, 1970-01-01T00:01:00Z"
-    })
+    @CsvSource({"webhook-events, order.created, -1,", "webhook-events, delivery.🚀, 0,", "webhook-events-retry-1m, order.é, 1, 1970-01-01T00:00:00Z", "webhook-events-retry-1m, order.created, 0,", "webhook-events-retry-1h, order.created, 4, 1970-01-01T00:01:00Z"})
     void commitsRejectedEnvelopesWithoutHttpOrPublication(String topic, String eventType, int priorAttempts, Instant nextEligibleAt) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
@@ -276,14 +210,7 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, 0, 30, webhook-events-retry-1m, 30, false",
-            "webhook-events-retry-1m, 1, 1500, webhook-events-retry-10m, 600, false",
-            "webhook-events-retry-10m, 2, 86400, webhook-events-retry-1h, 3600, false",
-            "webhook-events-retry-1h, 3, 30, webhook-events-retry-1m, 30, false",
-            "webhook-events, 0, 30, webhook-events-retry-1m, 30, true",
-            "webhook-events-retry-1h, 3, 7200, webhook-events-retry-1h, 3600, true"
-    })
+    @CsvSource({"webhook-events, 0, 30, webhook-events-retry-1m, 30, false", "webhook-events-retry-1m, 1, 1500, webhook-events-retry-10m, 600, false", "webhook-events-retry-10m, 2, 86400, webhook-events-retry-1h, 3600, false", "webhook-events-retry-1h, 3, 30, webhook-events-retry-1m, 30, false", "webhook-events, 0, 30, webhook-events-retry-1m, 30, true", "webhook-events-retry-1h, 3, 7200, webhook-events-retry-1h, 3600, true"})
     void defersAnOpenEndpointWithoutHttpAndCommitsOnlyAfterPublication(String topic, int priorAttempts, long cooldownSeconds, String expectedTopic, long expectedWaitSeconds, boolean publicationFails) throws Exception {
         this.returnBreaker(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, DECIDED_AT.minusSeconds(1), DECIDED_AT.plusSeconds(cooldownSeconds)));
 
@@ -412,16 +339,7 @@ class WebhookRouteTests {
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "webhook-events, 0, false",
-            "webhook-events, 0, true",
-            "webhook-events-retry-1m, 1, false",
-            "webhook-events-retry-1m, 1, true",
-            "webhook-events-retry-10m, 2, false",
-            "webhook-events-retry-10m, 2, true",
-            "webhook-events-retry-1h, 3, false",
-            "webhook-events-retry-1h, 3, true"
-    })
+    @CsvSource({"webhook-events, 0, false", "webhook-events, 0, true", "webhook-events-retry-1m, 1, false", "webhook-events-retry-1m, 1, true", "webhook-events-retry-10m, 2, false", "webhook-events-retry-10m, 2, true", "webhook-events-retry-1h, 3, false", "webhook-events-retry-1h, 3, true"})
     void rejectsInvalidCommitMetadataBeforeDecodeOrSideEffects(String topic, int priorAttempts, boolean wrongType) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes(topic);
         AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_RETRY_ELIGIBILITY_DIRECT, false, advice -> advice.weaveAddFirst().to(ELIGIBILITY_INPUT));
@@ -449,29 +367,20 @@ class WebhookRouteTests {
     @ValueSource(booleans = {false, true})
     void failsFinalCommitWhenTheIngressHandleIsRemovedOrReplaced(boolean wrongType) throws Exception {
         String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
-        AdviceWith.adviceWith(
-                this.camelContext,
-                consumerRoute,
-                false,
-                advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> {
-                    if (wrongType) {
-                        exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, INVALID_HEADER);
-                    } else {
-                        exchange.getMessage().removeHeader(KafkaConstants.MANUAL_COMMIT);
-                    }
-                })
-        );
+        AdviceWith.adviceWith(this.camelContext, consumerRoute, false, advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> {
+            if (wrongType) {
+                exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, INVALID_HEADER);
+            } else {
+                exchange.getMessage().removeHeader(KafkaConstants.MANUAL_COMMIT);
+            }
+        }));
         byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
         AtomicBoolean convertedHeader = new AtomicBoolean();
         KafkaManualCommit convertedKafkaManualCommit = this.registerHeaderConverter(convertedHeader);
         this.startDeliveryRoutes(consumerRoute);
 
-        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit))
-                .cause()
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage(EXPECTED_METADATA_ERROR)
-                .hasNoCause();
+        Assertions.assertThatThrownBy(() -> this.producerTemplate.sendBodyAndHeader(INPUT, framedValueBytes, KafkaConstants.MANUAL_COMMIT, kafkaManualCommit)).cause().isExactlyInstanceOf(IllegalStateException.class).hasMessage(EXPECTED_METADATA_ERROR).hasNoCause();
         Mockito.verify(this.confluentAvroValueReader).readWebhookEvent(framedValueBytes);
         Mockito.verify(this.restComponent).sendWebhook(Mockito.any(WebhookEvent.class));
         Assertions.assertThat(this.camelContext.getEndpoint(ATTEMPT_OUTPUT, MockEndpoint.class).getExchanges()).hasSize(1);
@@ -484,12 +393,7 @@ class WebhookRouteTests {
         String consumerRoute = this.adviseDeliveryRoutes("webhook-events");
         KafkaManualCommit ingressKafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
         KafkaManualCommit finalKafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
-        AdviceWith.adviceWith(
-                this.camelContext,
-                consumerRoute,
-                false,
-                advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, finalKafkaManualCommit))
-        );
+        AdviceWith.adviceWith(this.camelContext, consumerRoute, false, advice -> advice.weaveByToUri(WebhookRoute.WEBHOOK_DELIVERY_ATTEMPT_DIRECT).after().process(exchange -> exchange.getMessage().setHeader(KafkaConstants.MANUAL_COMMIT, finalKafkaManualCommit)));
         byte[] framedValueBytes = this.stubDeliverableRecord(0, null);
         this.startDeliveryRoutes(consumerRoute);
 
@@ -584,20 +488,7 @@ class WebhookRouteTests {
     }
 
     private byte[] stubDeliverableRecord(int priorAttempts, Instant nextEligibleAt) throws Exception {
-        WebhookEvent webhookEvent = new WebhookEvent(
-                WebhookEnvelopeFixtures.EVENT_ID,
-                "order.created",
-                WebhookEnvelopeFixtures.TENANT_ID,
-                WebhookEnvelopeFixtures.ENDPOINT_ID,
-                Instant.EPOCH,
-                ByteBuffer.wrap(PAYLOAD.getBytes(StandardCharsets.UTF_8)),
-                priorAttempts,
-                nextEligibleAt,
-                priorAttempts,
-                0,
-                0,
-                null
-        );
+        WebhookEvent webhookEvent = new WebhookEvent(WebhookEnvelopeFixtures.EVENT_ID, "order.created", WebhookEnvelopeFixtures.TENANT_ID, WebhookEnvelopeFixtures.ENDPOINT_ID, Instant.EPOCH, ByteBuffer.wrap(PAYLOAD.getBytes(StandardCharsets.UTF_8)), priorAttempts, nextEligibleAt, priorAttempts, 0, 0, null);
         byte[] framedValueBytes = WebhookEnvelopeFixtures.frame(17, WebhookEnvelopeFixtures.writeDatum(webhookEvent));
         Mockito.when(this.confluentAvroValueReader.readWebhookEvent(framedValueBytes)).thenReturn(webhookEvent);
         Mockito.when(this.restComponent.sendWebhook(webhookEvent)).thenReturn(new DeliveryAttemptResult(DeliveryOutcome.SUCCEEDED, 204, 1L, Instant.EPOCH, Instant.EPOCH, null));
@@ -611,17 +502,13 @@ class WebhookRouteTests {
 
     private KafkaManualCommit registerHeaderConverter(AtomicBoolean convertedHeader) {
         KafkaManualCommit kafkaManualCommit = Mockito.mock(KafkaManualCommit.class);
-        this.camelContext.getTypeConverterRegistry().addTypeConverter(
-                KafkaManualCommit.class,
-                String.class,
-                new TypeConverterSupport() {
-                    @Override
-                    public <T> T convertTo(@NonNull Class<T> type, Exchange exchange, Object value) {
-                        convertedHeader.set(true);
-                        return type.cast(kafkaManualCommit);
-                    }
-                }
-        );
+        this.camelContext.getTypeConverterRegistry().addTypeConverter(KafkaManualCommit.class, String.class, new TypeConverterSupport() {
+            @Override
+            public <T> T convertTo(@NonNull Class<T> type, Exchange exchange, Object value) {
+                convertedHeader.set(true);
+                return type.cast(kafkaManualCommit);
+            }
+        });
         return kafkaManualCommit;
     }
 
@@ -637,18 +524,14 @@ class WebhookRouteTests {
     private String adviseDeliveryRoutes(String topic) throws Exception {
         String consumerRoute = "kafka:" + topic + "?groupId=" + topic;
         AdviceWith.adviceWith(this.camelContext, consumerRoute, adviceWithRouteBuilder -> adviceWithRouteBuilder.replaceFromWith(INPUT));
-        AdviceWith.adviceWith(
-                this.camelContext,
-                WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT,
-                adviceWithRouteBuilder -> {
-                    adviceWithRouteBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to(ATTEMPT_OUTPUT);
-                    adviceWithRouteBuilder.weaveByToUri("kafka:webhook-events-retry-1m").replace().to(RETRY_OUTPUT);
-                    adviceWithRouteBuilder.interceptSendToEndpoint("kafka:webhook-events-dead-letter").skipSendToOriginalEndpoint().to(DEAD_LETTER_OUTPUT);
-                    for (String retryTopic : RETRY_TOPICS) {
-                        adviceWithRouteBuilder.interceptSendToEndpoint("kafka:" + retryTopic).skipSendToOriginalEndpoint().to(DEFERRAL_OUTPUT + retryTopic);
-                    }
-                }
-        );
+        AdviceWith.adviceWith(this.camelContext, WebhookRoute.WEBHOOK_DELIVERY_RESULT_DIRECT, adviceWithRouteBuilder -> {
+            adviceWithRouteBuilder.weaveByToUri("kafka:" + WebhookRoute.PERSIST_DELIVERY_ATTEMPT_TOPIC).replace().to(ATTEMPT_OUTPUT);
+            adviceWithRouteBuilder.weaveByToUri("kafka:webhook-events-retry-1m").replace().to(RETRY_OUTPUT);
+            adviceWithRouteBuilder.interceptSendToEndpoint("kafka:webhook-events-dead-letter").skipSendToOriginalEndpoint().to(DEAD_LETTER_OUTPUT);
+            for (String retryTopic : RETRY_TOPICS) {
+                adviceWithRouteBuilder.interceptSendToEndpoint("kafka:" + retryTopic).skipSendToOriginalEndpoint().to(DEFERRAL_OUTPUT + retryTopic);
+            }
+        });
         return consumerRoute;
     }
 

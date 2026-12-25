@@ -64,45 +64,34 @@ class EventIngestAcknowledgementIntegrationTests {
                         CompletableFuture<RecordMetadata> observedResult = new CompletableFuture<>();
                         Assertions.assertThat(producerRecord.topic()).isEqualTo(TOPIC);
                         ProducerRecord<Object, Object> fixtureRecord = new ProducerRecord<>(fixtureTopic, producerRecord.partition(), producerRecord.timestamp(), producerRecord.key(), producerRecord.value(), producerRecord.headers());
-                        super.send(
-                                fixtureRecord,
-                                (recordMetadata, exception) -> {
-                                    if (Objects.nonNull(exception)) {
-                                        brokerAcknowledged.completeExceptionally(exception);
-                                    } else {
-                                        brokerAcknowledged.complete((WebhookEvent) producerRecord.value());
-                                    }
-                                    release.whenComplete((_, _) -> {
-                                        Exception reportedFailure = loseAcknowledgement ? new IllegalStateException("private-broker-failure-marker") : exception;
-                                        if (Objects.isNull(reportedFailure)) {
-                                            observedResult.complete(recordMetadata);
-                                        } else {
-                                            observedResult.completeExceptionally(reportedFailure);
-                                        }
-                                        if (Objects.nonNull(callback)) {
-                                            callback.onCompletion(recordMetadata, reportedFailure);
-                                        }
-                                    });
+                        super.send(fixtureRecord, (recordMetadata, exception) -> {
+                            if (Objects.nonNull(exception)) {
+                                brokerAcknowledged.completeExceptionally(exception);
+                            } else {
+                                brokerAcknowledged.complete((WebhookEvent) producerRecord.value());
+                            }
+                            release.whenComplete((_, _) -> {
+                                Exception reportedFailure = loseAcknowledgement ? new IllegalStateException("private-broker-failure-marker") : exception;
+                                if (Objects.isNull(reportedFailure)) {
+                                    observedResult.complete(recordMetadata);
+                                } else {
+                                    observedResult.completeExceptionally(reportedFailure);
                                 }
-                        );
+                                if (Objects.nonNull(callback)) {
+                                    callback.onCompletion(recordMetadata, reportedFailure);
+                                }
+                            });
+                        });
                         return observedResult;
                     }
                 };
             }
         });
-        HttpRequest httpRequest = HttpRequest
-                .newBuilder(URI.create("http://127.0.0.1:" + this.serverPort + "/api/events"))
-                .header("Content-Type", "application/json")
-                .timeout(Duration.ofSeconds(30))
-                .POST(HttpRequest.BodyPublishers.ofString("{\"eventType\":\"order.created\",\"payload\":{\"orderId\":\"123\"}}"))
-                .build();
+        HttpRequest httpRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + this.serverPort + "/api/events")).header("Content-Type", "application/json").timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString("{\"eventType\":\"order.created\",\"payload\":{\"orderId\":\"123\"}}")).build();
 
         try (AdminClient adminClient = KafkaTestRecords.adminClient()) {
             adminClient.createTopics(List.of(new NewTopic(fixtureTopic, 1, (short) 1))).all().get(15, TimeUnit.SECONDS);
-            try (
-                    KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, fixtureTopic));
-                    HttpClient httpClient = HttpClient.newHttpClient()
-            ) {
+            try (KafkaConsumer<String, Object> kafkaConsumer = KafkaTestRecords.consumer(KafkaTestRecords.endOffsets(adminClient, fixtureTopic)); HttpClient httpClient = HttpClient.newHttpClient()) {
                 CompletableFuture<HttpResponse<String>> response = httpClient.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString());
                 try {
                     WebhookEvent webhookEvent = brokerAcknowledged.get(15, TimeUnit.SECONDS);
@@ -113,10 +102,7 @@ class EventIngestAcknowledgementIntegrationTests {
                     HttpResponse<String> httpResponse = response.get(15, TimeUnit.SECONDS);
                     if (loseAcknowledgement) {
                         Assertions.assertThat(httpResponse.statusCode()).isEqualTo(503);
-                        Assertions.assertThat(httpResponse.body())
-                                .contains("\"title\":\"Event publication unavailable\"")
-                                .contains("\"detail\":\"The event could not be published.\"")
-                                .doesNotContain("eventId", "Kafka", "private-broker-failure-marker");
+                        Assertions.assertThat(httpResponse.body()).contains("\"title\":\"Event publication unavailable\"").contains("\"detail\":\"The event could not be published.\"").doesNotContain("eventId", "Kafka", "private-broker-failure-marker");
                     } else {
                         Assertions.assertThat(httpResponse.statusCode()).isEqualTo(202);
                         Assertions.assertThat(this.objectMapper.readTree(httpResponse.body()).get("eventId").asString()).isEqualTo(webhookEvent.getEventId());

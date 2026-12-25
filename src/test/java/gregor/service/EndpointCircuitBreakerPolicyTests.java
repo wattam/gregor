@@ -46,13 +46,7 @@ class EndpointCircuitBreakerPolicyTests {
 
     @Test
     void countsPermanentAndRetryableFailures() {
-        List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                signal(1, "12:00:00", DeliveryOutcome.PERMANENT_FAILURE),
-                signal(2, "12:01:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(3, "12:02:00", DeliveryOutcome.PERMANENT_FAILURE),
-                signal(4, "12:03:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(5, "12:04:00", DeliveryOutcome.PERMANENT_FAILURE)
-        );
+        List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(1, "12:00:00", DeliveryOutcome.PERMANENT_FAILURE), signal(2, "12:01:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(3, "12:02:00", DeliveryOutcome.PERMANENT_FAILURE), signal(4, "12:03:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(5, "12:04:00", DeliveryOutcome.PERMANENT_FAILURE));
 
         assertChange(null, endpointHealthSignals, DEFAULT_CIRCUIT_BREAKER_PROPERTIES, open(1L, "12:04:00", "12:05:00"));
     }
@@ -88,13 +82,7 @@ class EndpointCircuitBreakerPolicyTests {
 
     @Test
     void ignoresALateFailureAfterClosing() {
-        List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                signal(1, "12:01:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(2, "12:02:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(3, "12:03:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(4, "12:04:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(5, "12:04:50", DeliveryOutcome.RETRYABLE_FAILURE)
-        );
+        List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(1, "12:01:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(2, "12:02:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(3, "12:03:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(4, "12:04:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(5, "12:04:50", DeliveryOutcome.RETRYABLE_FAILURE));
 
         assertNoChange(CLOSED_ENDPOINT_CIRCUIT_BREAKER, endpointHealthSignals, DEFAULT_CIRCUIT_BREAKER_PROPERTIES);
     }
@@ -136,12 +124,7 @@ class EndpointCircuitBreakerPolicyTests {
     @Test
     void aFailureBeforeTheSuccessThresholdReopensAndRestartsTheSuccessCount() {
         CircuitBreakerProperties circuitBreakerProperties = CircuitBreakerPropertiesFixtures.withSuccessThreshold(2);
-        List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                signal(1, "12:05:10", DeliveryOutcome.SUCCEEDED),
-                signal(2, "12:05:20", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(3, "12:06:20", DeliveryOutcome.SUCCEEDED),
-                signal(4, "12:06:30", DeliveryOutcome.SUCCEEDED)
-        );
+        List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(1, "12:05:10", DeliveryOutcome.SUCCEEDED), signal(2, "12:05:20", DeliveryOutcome.RETRYABLE_FAILURE), signal(3, "12:06:20", DeliveryOutcome.SUCCEEDED), signal(4, "12:06:30", DeliveryOutcome.SUCCEEDED));
 
         assertChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, endpointHealthSignals.subList(0, 2), circuitBreakerProperties, open(4L, "12:05:20", "12:06:20"));
         assertChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, endpointHealthSignals.subList(0, 3), circuitBreakerProperties, open(4L, "12:05:20", "12:06:20"));
@@ -161,15 +144,7 @@ class EndpointCircuitBreakerPolicyTests {
 
     @Test
     void continuesThroughSeveralTransitionsInOneEvaluation() {
-        List<EndpointHealthSignal> endpointHealthSignals = List.of(
-                signal(1, "12:05:10", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(2, "12:06:10", DeliveryOutcome.SUCCEEDED),
-                signal(3, "12:07:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(4, "12:08:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(5, "12:09:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(6, "12:10:00", DeliveryOutcome.RETRYABLE_FAILURE),
-                signal(7, "12:11:00", DeliveryOutcome.RETRYABLE_FAILURE)
-        );
+        List<EndpointHealthSignal> endpointHealthSignals = List.of(signal(1, "12:05:10", DeliveryOutcome.RETRYABLE_FAILURE), signal(2, "12:06:10", DeliveryOutcome.SUCCEEDED), signal(3, "12:07:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(4, "12:08:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(5, "12:09:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(6, "12:10:00", DeliveryOutcome.RETRYABLE_FAILURE), signal(7, "12:11:00", DeliveryOutcome.RETRYABLE_FAILURE));
 
         assertChange(OPEN_ENDPOINT_CIRCUIT_BREAKER, endpointHealthSignals, DEFAULT_CIRCUIT_BREAKER_PROPERTIES, open(4L, "12:11:00", "12:12:00"));
     }
@@ -201,12 +176,7 @@ class EndpointCircuitBreakerPolicyTests {
         assertNoChange(endpointCircuitBreaker, EndpointHealthFixtures.signals("FFFFF"), DEFAULT_CIRCUIT_BREAKER_PROPERTIES);
     }
 
-    private static void assertChange(
-            @Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker,
-            List<EndpointHealthSignal> endpointHealthSignals,
-            CircuitBreakerProperties circuitBreakerProperties,
-            EndpointCircuitBreaker expectedEndpointCircuitBreaker
-    ) {
+    private static void assertChange(@Nullable EndpointCircuitBreaker storedEndpointCircuitBreaker, List<EndpointHealthSignal> endpointHealthSignals, CircuitBreakerProperties circuitBreakerProperties, EndpointCircuitBreaker expectedEndpointCircuitBreaker) {
         EndpointHealth endpointHealth = health(EndpointHealthState.DEGRADED, endpointHealthSignals);
 
         Assertions.assertThat(EndpointCircuitBreakerPolicy.evaluate(storedEndpointCircuitBreaker, endpointHealth, circuitBreakerProperties)).contains(expectedEndpointCircuitBreaker);

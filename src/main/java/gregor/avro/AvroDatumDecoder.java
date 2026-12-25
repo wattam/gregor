@@ -40,9 +40,7 @@ final class AvroDatumDecoder {
     }
 
     private static boolean isCompatible(Schema writerSchema, Schema readerSchema) {
-        if (!Objects.equals(writerSchema.getType(), Schema.Type.RECORD)
-                || !Objects.equals(readerSchema.getFullName(), writerSchema.getFullName())
-                || !Objects.equals(SchemaCompatibility.checkReaderWriterCompatibility(readerSchema, writerSchema).getType(), SchemaCompatibility.SchemaCompatibilityType.COMPATIBLE)) {
+        if (!Objects.equals(writerSchema.getType(), Schema.Type.RECORD) || !Objects.equals(readerSchema.getFullName(), writerSchema.getFullName()) || !Objects.equals(SchemaCompatibility.checkReaderWriterCompatibility(readerSchema, writerSchema).getType(), SchemaCompatibility.SchemaCompatibilityType.COMPATIBLE)) {
             return false;
         }
         for (Schema.Field readerField : readerSchema.getFields()) {
@@ -52,10 +50,7 @@ final class AvroDatumDecoder {
             }
             List<Schema> readerBranches = branches(readerField.schema());
             for (Schema writerBranch : branches(writerField.schema())) {
-                boolean matches = readerBranches
-                        .stream()
-                        .anyMatch(readerBranch -> Objects.equals(readerBranch.getType(), writerBranch.getType())
-                                && (Objects.isNull(readerBranch.getLogicalType()) || Objects.nonNull(writerBranch.getLogicalType()) && Objects.equals(readerBranch.getLogicalType().getName(), writerBranch.getLogicalType().getName())));
+                boolean matches = readerBranches.stream().anyMatch(readerBranch -> Objects.equals(readerBranch.getType(), writerBranch.getType()) && (Objects.isNull(readerBranch.getLogicalType()) || Objects.nonNull(writerBranch.getLogicalType()) && Objects.equals(readerBranch.getLogicalType().getName(), writerBranch.getLogicalType().getName())));
                 if (!matches) {
                     return false;
                 }

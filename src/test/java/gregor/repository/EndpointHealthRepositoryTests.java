@@ -32,13 +32,7 @@ class EndpointHealthRepositoryTests {
     private static final long TOKEN = 7L;
     private static final EndpointHealthQuery FIRST_PAGE_QUERY = new EndpointHealthQuery(null, null, 2, null);
     // Cassandra returns keys that share a token in unsigned byte order.
-    private static final List<EndpointHealthKey> ENDPOINT_HEALTH_KEYS = List.of(
-            key("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000001"),
-            key("00000000-0000-0000-0000-000000000001", "7fffffff-0000-0000-0000-000000000000"),
-            key("00000000-0000-0000-0000-000000000001", "80000000-0000-0000-0000-000000000000"),
-            key("80000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000001"),
-            key("80000000-0000-0000-0000-000000000000", "ffffffff-0000-0000-0000-000000000000")
-    );
+    private static final List<EndpointHealthKey> ENDPOINT_HEALTH_KEYS = List.of(key("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000001"), key("00000000-0000-0000-0000-000000000001", "7fffffff-0000-0000-0000-000000000000"), key("00000000-0000-0000-0000-000000000001", "80000000-0000-0000-0000-000000000000"), key("80000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000001"), key("80000000-0000-0000-0000-000000000000", "ffffffff-0000-0000-0000-000000000000"));
 
     private final CqlSession cqlSession = Mockito.mock(CqlSession.class);
     private final ObjectProvider<CassandraStore> cassandraStores = Mockito.mock();
@@ -85,12 +79,10 @@ class EndpointHealthRepositoryTests {
             }
         });
 
-        Assertions.assertThat(this.endpointHealthRepository.findStored(FIRST_PAGE_QUERY, 3))
-                .hasSize(3)
-                .allSatisfy(storedEndpointHealth -> {
-                    Assertions.assertThat(storedEndpointHealth.token()).isEqualTo(TOKEN);
-                    Assertions.assertThat(storedEndpointHealth.endpointHealth()).isNull();
-                });
+        Assertions.assertThat(this.endpointHealthRepository.findStored(FIRST_PAGE_QUERY, 3)).hasSize(3).allSatisfy(storedEndpointHealth -> {
+            Assertions.assertThat(storedEndpointHealth.token()).isEqualTo(TOKEN);
+            Assertions.assertThat(storedEndpointHealth.endpointHealth()).isNull();
+        });
     }
 
     @Test
@@ -158,10 +150,6 @@ class EndpointHealthRepositoryTests {
     }
 
     private static void assertReadFailure(Runnable read) {
-        Assertions.assertThatThrownBy(read::run)
-                .isExactlyInstanceOf(IllegalStateException.class)
-                .hasMessage("Endpoint health read failed")
-                .hasNoCause()
-                .satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
+        Assertions.assertThatThrownBy(read::run).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint health read failed").hasNoCause().satisfies(failure -> Assertions.assertThat(failure.getSuppressed()).isEmpty());
     }
 }

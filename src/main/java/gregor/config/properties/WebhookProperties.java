@@ -13,16 +13,7 @@ import java.time.Duration;
 
 @Validated
 @ConfigurationProperties("gregor.webhook")
-public record WebhookProperties(
-        String tenantId,
-        String endpointId,
-        @NotNull URI receiverUrl,
-        @NotBlank String signingSecret,
-        @NotNull @DurationMin(inclusive = false) Duration connectionTimeout,
-        @NotNull Duration responseTimeout,
-        @NotNull @DurationMin Duration receiverTimestampTolerance,
-        @Min(1) @Max(WebhookProperties.MAXIMUM_ATTEMPTS) int maximumAttempts
-) {
+public record WebhookProperties(String tenantId, String endpointId, @NotNull URI receiverUrl, @NotBlank String signingSecret, @NotNull @DurationMin(inclusive = false) Duration connectionTimeout, @NotNull Duration responseTimeout, @NotNull @DurationMin Duration receiverTimestampTolerance, @Min(1) @Max(WebhookProperties.MAXIMUM_ATTEMPTS) int maximumAttempts) {
 
     public static final int MAXIMUM_ATTEMPTS = 4;
 }
