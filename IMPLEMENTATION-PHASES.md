@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3E are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3F are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -25,7 +25,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 3C            | Implemented                        | Phase 3B                                                            |
 | Phase 3D            | Implemented                        | Phase 3C                                                            |
 | Phase 3E            | Implemented                        | Phase 3D                                                            |
-| Phase 3F through 3J | Planned                            | Phase 3E; subphases in listed order                                 |
+| Phase 3F            | Implemented                        | Phase 3E                                                            |
+| Phase 3G through 3J | Planned                            | Phase 3F; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -509,21 +510,33 @@ Breakers close or reopen from bounded probe results, and a recovering endpoint r
 - A crash or failed commit after probe HTTP can create a deferred copy that repeats HTTP later. A lost acknowledgement or failed commit can duplicate a deferred copy.
 - The counter `gregor.endpoint.circuit.breaker.probes` and one `INFO` line record each confirmed claim on a best-effort basis. Each unconfirmed claim writes one `WARN` line.
 
-### Phase 3F: Endpoint lifecycle model and operator API
+### Phase 3F: Endpoint lifecycle model and operator API (IMPLEMENTED)
 
 **Goal:** Let operators disable and recover endpoints deliberately with durable, auditable state.
 
 #### Tasks
 
-- [ ] Define enabled, manually disabled, automatically disabled, and recovery states with reason, actor, and transition timestamps.
-- [ ] Add inspect, disable, and re-enable operations with version-checked Cassandra writes.
-- [ ] Publish auditable lifecycle transitions and expose sanitized recent-failure context.
-- [ ] Keep write operations restricted to trusted operational use until Phase 5 adds authentication and authorization.
-- [ ] Test repeated commands, concurrent conflicting commands, restart persistence, and audit completeness.
+- [x] Define enabled, manually disabled, automatically disabled, and recovery states with reason, actor, and transition timestamps.
+- [x] Add inspect, disable, and re-enable operations with version-checked Cassandra writes.
+- [x] Publish auditable lifecycle transitions and expose sanitized recent-failure context.
+- [x] Keep write operations restricted to trusted operational use until Phase 5 adds authentication and authorization.
+- [x] Test repeated commands, concurrent conflicting commands, restart persistence, and audit completeness.
 
 #### Completion gate
 
 Endpoint lifecycle state is durable, operator-controllable, and auditable, while the delivery path does not consult it yet.
+
+#### Status notes
+
+- `GET /api/endpoint-lifecycle/{tenantId}/{endpointId}` inspects one endpoint. `POST` to its `/disable` and `/re-enable` subpaths changes the state.
+- The states are `ENABLED`, `MANUALLY_DISABLED`, `AUTOMATICALLY_DISABLED`, and `RECOVERING`. No operation sets `AUTOMATICALLY_DISABLED`. Re-enabling from it gives `RECOVERING`.
+- Cassandra table `endpoint_lifecycle_transition` has the key `((tenant_id, endpoint_id), revision)`. Each row is both state and audit entry. Rows have no TTL. An endpoint without a row is `ENABLED` at revision 0.
+- Each command needs a matching `expectedRevision`. A mismatch returns `409`. A command that does not change the state adds no audit entry.
+- Each command cycle reads the state serially, then writes conditionally, for at most 10 cycles. A `503` can leave an applied transition.
+- `gregor.webhook.lifecycle.writes-enabled` defaults to `false`, which returns `403` for valid commands. It is a safety switch, not authentication. The actor is an unverified claim.
+- Inspection includes at most 10 sanitized recent failures from the health record. An invalid or unreadable health record does not fail the inspection.
+- The counter `gregor.endpoint.lifecycle.transitions` and one `INFO` line record each confirmed transition on a best-effort basis.
+- No delivery decision reads lifecycle state.
 
 ### Phase 3G: Disabled-endpoint delivery semantics
 
