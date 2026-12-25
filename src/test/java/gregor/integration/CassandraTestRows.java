@@ -123,9 +123,24 @@ final class CassandraTestRows {
         this.mutate("endpoint_circuit_breaker", endpointHealthKey, assignment);
     }
 
+    // Returns the audit entries in revision order.
+    List<Map<String, Object>> lifecycleRows(EndpointHealthKey endpointHealthKey) {
+        String cql = "SELECT revision, transition_id, from_state, to_state, actor, actor_type, reason, transitioned_at, TTL(transition_id) AS ttl, WRITETIME(transition_id) AS written_at FROM " + this.table("endpoint_lifecycle_transition") + " WHERE tenant_id = ? AND endpoint_id = ? ORDER BY revision ASC";
+        return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
+    }
+
+    void mutateLifecycle(EndpointHealthKey endpointHealthKey, long revision, String assignment) {
+        Row row = this.query("UPDATE " + this.table("endpoint_lifecycle_transition") + " SET " + assignment + " WHERE tenant_id = ? AND endpoint_id = ? AND revision = ? IF EXISTS", endpointHealthKey.tenantId(), endpointHealthKey.endpointId(), revision).getFirst();
+        requireApplied(row, "endpoint_lifecycle_transition", assignment);
+    }
+
     private void mutate(String tableName, EndpointHealthKey endpointHealthKey, String assignment) {
         // A conditional update is ordered after the conditional write that it corrupts.
         Row row = this.query("UPDATE " + this.table(tableName) + " SET " + assignment + " WHERE tenant_id = ? AND endpoint_id = ? IF EXISTS", endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).getFirst();
+        requireApplied(row, tableName, assignment);
+    }
+
+    private static void requireApplied(Row row, String tableName, String assignment) {
         if (!row.getBoolean("[applied]")) {
             throw new AssertionError("Fixture row was not changed in " + tableName + ": " + assignment);
         }
@@ -166,6 +181,10 @@ final class CassandraTestRows {
 
     static boolean isCircuitBreakerWrite(Statement<?> statement) {
         return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_circuit_breaker");
+    }
+
+    static boolean isLifecycleWrite(Statement<?> statement) {
+        return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_lifecycle_transition");
     }
 
     private static boolean isWrite(Statement<?> statement) {

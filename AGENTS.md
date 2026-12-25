@@ -12,7 +12,7 @@ Application code lives under `gregor` (`src/main/java/gregor`).
 ```text
 gregor
 ├── avro                 Kafka record types, Confluent Avro codecs, and registry schema resolution
-├── component            Outbound HTTP, webhook signing, Kafka event publishing, occurrence ID generation, health cursors, health and circuit breaker transition recording, probe claim recording, deferral recording, and shared helpers
+├── component            Outbound HTTP, webhook signing, Kafka event publishing, occurrence ID generation, health cursors, health and circuit breaker transition recording, probe claim recording, deferral recording, lifecycle request parsing, lifecycle transition recording, and shared helpers
 ├── config               Spring bean wiring and Kafka topic declarations
 │   └── properties       Typed configuration bindings
 ├── controller           HTTP endpoints
@@ -22,7 +22,7 @@ gregor
 ├── exception            Application exceptions
 ├── repository           Cassandra CQL access
 ├── route                Camel message flow and Kafka offset commits
-└── service              Delivery, deferral, and retry policy, endpoint health, circuit breaker, and probe claim policy, replay admission and relay, dead-letter handling, and persistence coordination
+└── service              Delivery, deferral, and retry policy, endpoint health, circuit breaker, probe claim, and endpoint lifecycle policy, replay admission and relay, dead-letter handling, and persistence coordination
 ```
 
 Always update this tree when packages or their responsibilities change.

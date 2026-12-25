@@ -5,6 +5,7 @@ import gregor.config.properties.CircuitBreakerProperties;
 import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.KafkaTopicProperties;
+import gregor.config.properties.LifecycleProperties;
 import gregor.config.properties.WebhookProperties;
 import gregor.service.DeadLetterRetention;
 import org.apache.commons.lang3.Strings;
@@ -64,6 +65,7 @@ class ConfigurationPropertiesTests {
             Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
             Assertions.assertThat(assertableApplicationContext.getBean(WebhookProperties.class).maximumAttempts()).isEqualTo(4);
             Assertions.assertThat(assertableApplicationContext.getBean(CircuitBreakerProperties.class)).isEqualTo(new CircuitBreakerProperties(5, Duration.ofHours(24), Duration.ofMinutes(1), 1, 1));
+            Assertions.assertThat(assertableApplicationContext.getBean(LifecycleProperties.class).writesEnabled()).isFalse();
             KafkaConsumerProperties kafkaConsumerProperties = assertableApplicationContext.getBean(KafkaConsumerProperties.class);
             Assertions.assertThat(kafkaConsumerProperties.maxPollIntervalMs()).isEqualTo(4_500_000);
             Assertions.assertThat(kafkaConsumerProperties.maximumPermittedWait()).isEqualTo(Duration.ofMinutes(70));
@@ -151,6 +153,18 @@ class ConfigurationPropertiesTests {
         Map<String, String> settings = Map.of("failure-threshold", "5", "failure-window", "24h", "cooldown", "1m", "half-open-success-threshold", "1", "half-open-maximum-probes", "1");
         String[] properties = settings.entrySet().stream().filter(entry -> !Objects.equals(entry.getKey(), missingProperty)).map(entry -> "gregor.webhook.circuit-breaker." + entry.getKey() + "=" + entry.getValue()).toArray(String[]::new);
         new ApplicationContextRunner(ExpectedStartupFailureContext::new).withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment")).withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class)).withUserConfiguration(CircuitBreakerPropertiesConfiguration.class).withPropertyValues(properties).run(context -> assertInvalidField(context.getStartupFailure(), field));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "on, true", "yes, true", "1, true", "false, false", "off, false", "no, false", "0, false"})
+    void bindsEveryBooleanFormOfTheLifecycleWritesOverride(String value, boolean writesEnabled) {
+        this.applicationContextRunner.withInitializer(context -> addEnvironmentOverrides(context.getEnvironment(), Map.of("WEBHOOK_LIFECYCLE_WRITES_ENABLED", value))).run(context -> Assertions.assertThat(context.getBean(LifecycleProperties.class).writesEnabled()).isEqualTo(writesEnabled));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "nonsense"})
+    void rejectsEmptyOrMalformedLifecycleWritesOverrides(String value) {
+        this.withInvalidEnvironmentOverride("WEBHOOK_LIFECYCLE_WRITES_ENABLED", value).run(context -> Assertions.assertThat(context.getStartupFailure()).hasStackTraceContaining("gregor.webhook.lifecycle"));
     }
 
     @Test
@@ -355,6 +369,6 @@ class ConfigurationPropertiesTests {
     private static class KafkaTopicPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({WebhookProperties.class, CircuitBreakerProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, CassandraStoreProperties.class})
+    @EnableConfigurationProperties({WebhookProperties.class, CircuitBreakerProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, LifecycleProperties.class, CassandraStoreProperties.class})
     private static class PropertiesConfiguration {}
 }

@@ -1,6 +1,6 @@
 # Gregor
 
-Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, circuit breaker state, dead-letter occurrences, and replay commands.
+Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, circuit breaker state, endpoint lifecycle state, dead-letter occurrences, and replay commands.
 
 ## Run locally
 
@@ -35,6 +35,7 @@ Gregor creates the Cassandra keyspace, tables, health signal and probe claim typ
 | `WEBHOOK_CIRCUIT_BREAKER_COOLDOWN` | `1m` |
 | `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD` | `1` |
 | `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES` | `1` |
+| `WEBHOOK_LIFECYCLE_WRITES_ENABLED` | `false` |
 | `KAFKA_LISTENER_CONCURRENCY` | `1` |
 | `KAFKA_SOURCE_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
 | `KAFKA_RETRY_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
@@ -525,7 +526,7 @@ The counter and log lines are best effort. A failure to record does not fail or 
 
 ### Rebuild endpoint health and circuit breakers
 
-A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update. It clears probe claims together with breaker state and does not recreate them.
+A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update. It clears probe claims together with breaker state and does not recreate them. It does not change lifecycle state or audit entries.
 
 Rebuilt breaker state can differ from the earlier state, because late arrival and configuration changes affect which transitions occurred. A rebuild can store an `OPEN` breaker whose `open_until` is already in the past.
 
@@ -549,6 +550,187 @@ Rebuilt breaker state can differ from the earlier state, because late arrival an
     ```
 
 5. Start Gregor.
+
+## Endpoint lifecycle
+
+Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint in the Cassandra table `endpoint_lifecycle_transition`. Operators can inspect an endpoint, disable it, and re-enable it over HTTP.
+
+**No delivery decision reads lifecycle state. Disabling an endpoint does not stop delivery.** The state records operator intent only.
+
+| State | Meaning |
+|---|---|
+| `ENABLED` | The endpoint is enabled. An endpoint without a record is `ENABLED` at revision 0. |
+| `MANUALLY_DISABLED` | An operator disabled the endpoint. |
+| `AUTOMATICALLY_DISABLED` | The endpoint was disabled automatically. No operation sets this state. |
+| `RECOVERING` | An operator re-enabled an automatically disabled endpoint, and its recovery is not yet confirmed. |
+
+| Command | Current state | Result |
+|---|---|---|
+| Disable | `ENABLED`, `AUTOMATICALLY_DISABLED`, `RECOVERING` | `MANUALLY_DISABLED` |
+| Disable | `MANUALLY_DISABLED` | Unchanged |
+| Re-enable | `MANUALLY_DISABLED`, `RECOVERING` | `ENABLED` |
+| Re-enable | `AUTOMATICALLY_DISABLED` | `RECOVERING` |
+| Re-enable | `ENABLED` | Unchanged |
+
+### Lifecycle write setting
+
+The property `gregor.webhook.lifecycle.writes-enabled` controls both commands. Its environment override is `WEBHOOK_LIFECYCLE_WRITES_ENABLED`, and its default is `false`. It accepts Spring Boot's boolean forms: `true`, `on`, `yes`, and `1`, or `false`, `off`, `no`, and `0`. Any other value, including an empty one, fails startup.
+
+When it is `false`, a valid command returns `403` without storage access. Inspect stays available. Start Gregor with lifecycle writes enabled:
+
+```bash
+WEBHOOK_LIFECYCLE_WRITES_ENABLED=true bash ./gradlew bootRun
+```
+
+### Endpoint lifecycle API
+
+Tenant and endpoint IDs are canonical UUIDs in either case. Gregor does not check that an endpoint is configured or known.
+
+Inspect one endpoint:
+
+```bash
+curl http://localhost:8080/api/endpoint-lifecycle/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002
+```
+
+An endpoint without lifecycle or health records returns:
+
+```json
+{
+  "tenantId": "00000000-0000-0000-0000-000000000001",
+  "endpointId": "00000000-0000-0000-0000-000000000002",
+  "state": "ENABLED",
+  "revision": 0,
+  "recentFailuresStatus": "NO_RECORD",
+  "recentFailures": []
+}
+```
+
+`latestTransition` is present when the revision is at least 1. `recentFailures` is always present. It contains at most 10 failures, newest first, with the same fields as the [endpoint health API](#endpoint-health-api).
+
+| `recentFailuresStatus` | Health record | `recentFailures` |
+|---|---|---|
+| `AVAILABLE` | Valid | The retained failures, or `[]` when there are none |
+| `NO_RECORD` | Absent | `[]` |
+| `UNAVAILABLE` | Invalid or unreadable | `[]` |
+
+The health record never changes the status code or the lifecycle fields.
+
+Disable an endpoint:
+
+```bash
+curl --include \
+    --request POST \
+    --header 'Content-Type: application/json' \
+    --data '{"expectedRevision":0,"actor":"alice","reason":"Receiver maintenance"}' \
+    http://localhost:8080/api/endpoint-lifecycle/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/disable
+```
+
+```json
+{
+  "tenantId": "00000000-0000-0000-0000-000000000001",
+  "endpointId": "00000000-0000-0000-0000-000000000002",
+  "state": "MANUALLY_DISABLED",
+  "revision": 1,
+  "latestTransition": {
+    "transitionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    "fromState": "ENABLED",
+    "actor": "alice",
+    "actorType": "OPERATOR",
+    "reason": "Receiver maintenance",
+    "transitionedAt": "2026-01-01T12:00:00Z"
+  }
+}
+```
+
+Re-enable it:
+
+```bash
+curl --include \
+    --request POST \
+    --header 'Content-Type: application/json' \
+    --data '{"expectedRevision":1,"actor":"bob","reason":"Maintenance finished"}' \
+    http://localhost:8080/api/endpoint-lifecycle/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/re-enable
+```
+
+```json
+{
+  "tenantId": "00000000-0000-0000-0000-000000000001",
+  "endpointId": "00000000-0000-0000-0000-000000000002",
+  "state": "ENABLED",
+  "revision": 2,
+  "latestTransition": {
+    "transitionId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "fromState": "MANUALLY_DISABLED",
+    "actor": "bob",
+    "actorType": "OPERATOR",
+    "reason": "Maintenance finished",
+    "transitionedAt": "2026-01-01T12:30:00Z"
+  }
+}
+```
+
+A command body is a JSON object with exactly these fields:
+
+| Field | Rule |
+|---|---|
+| `expectedRevision` | An integer from `0` through `9223372036854775807` |
+| `actor` | 1 to 128 printable ASCII characters, not blank |
+| `reason` | 1 to 512 Unicode code points, not blank, no control characters or unpaired surrogates |
+
+Gregor stores and returns `actor` and `reason` without trimming. Unknown fields, duplicate fields, trailing content, and invalid UTF-8 are rejected.
+
+The body is always read as UTF-8. A `charset` parameter such as `UTF-16` is ignored when the content type can be parsed. A content type with an unsupported charset or a malformed parameter cannot be parsed and returns `415` with a non-empty body. An empty body returns `400` whatever the content type.
+
+A changed state and an unchanged result both need an `expectedRevision` that matches the current revision. An unchanged result returns the stored state. It adds no revision, audit entry, log line, or metric count, and keeps the earlier actor and reason.
+
+| Status | Title | Detail |
+|---|---|---|
+| `400 Bad Request` | Invalid request | The path or request body is invalid. |
+| `403 Forbidden` | Lifecycle writes disabled | Endpoint lifecycle writes are disabled. |
+| `409 Conflict` | Revision conflict | The expected revision is not the current revision. |
+| `415 Unsupported Media Type` | Unsupported media type | The request body must be application/json. |
+| `503 Service Unavailable` | Endpoint lifecycle unavailable | Endpoint lifecycle state could not be read or confirmed. |
+
+A command whose `Accept` header does not allow `application/json` returns the framework's `406` response and stores nothing. A state change at revision `9223372036854775807` returns `503` and stores nothing.
+
+### Unconfirmed lifecycle commands
+
+A command uses at most 10 cycles. Each cycle reads the current state again. A write with a rejected or unknown result starts a new cycle. A failed read ends the command with `503`. A command runs at most 20 Cassandra statements. This takes about 40 seconds at the default `spring.cassandra.request.timeout` of `2s` once storage is initialized.
+
+Gregor recognizes its own transition by its ID and does not apply it twice. If another command supersedes the transition first, the response still shows the state and revision that this command produced.
+
+A `503` can leave an applied transition with its audit entry. A repeated command after a lost success response returns `409`. After a `409` or `503`, inspect the endpoint before sending another command.
+
+### Lifecycle storage and audit history
+
+The table key is `((tenant_id, endpoint_id), revision)`. One row is both the state and the audit entry. The row at the highest revision is the current state. Rows have no TTL and are never updated or deleted. The first transition has revision 1, and each later transition adds 1. Revisions give the order. Timestamps can go backwards between hosts.
+
+Lifecycle reads use `LOCAL_SERIAL`. A row with an unknown state or actor type, a revision below 1, or missing data is invalid. Gregor returns `503` for an invalid record and does not repair it.
+
+Read the full audit history of one endpoint:
+
+```bash
+docker compose exec -T cassandra cqlsh -e 'SELECT * FROM gregor.endpoint_lifecycle_transition
+WHERE tenant_id = 00000000-0000-0000-0000-000000000001
+  AND endpoint_id = 00000000-0000-0000-0000-000000000002
+ORDER BY revision ASC;'
+```
+
+### Lifecycle metric and log
+
+The counter `gregor.endpoint.lifecycle.transitions` counts confirmed transitions. Its only tags are `from` and `to`, the lifecycle states before and after the transition.
+
+```bash
+curl http://localhost:8080/actuator/metrics/gregor.endpoint.lifecycle.transitions
+```
+
+The path returns `404` before the first transition since startup. Each confirmed transition also writes one `INFO` line:
+
+```text
+Endpoint lifecycle transition [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [from=ENABLED] [to=MANUALLY_DISABLED] [revision=1] [transitionedAt=2026-01-01T12:00:00Z]
+```
+
+Metrics and logs are best effort. The table is the authority. Logs and metric tags never contain the actor or reason.
 
 ## Kafka and schema registry
 
@@ -637,6 +819,8 @@ empty `401 Unauthorized` response. The default timestamp tolerance is five minut
 
 ## Safety boundaries
 
-The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. The endpoint health API is unauthenticated, covers all tenants, and is for trusted local use only. `/actuator/metrics` exposes standard JVM and HTTP metrics without authentication on the application port. All other actuator endpoints are unavailable. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
+The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. The endpoint health API is unauthenticated, covers all tenants, and is for trusted local use only. The endpoint lifecycle API is also unauthenticated, covers all tenants, and is for trusted local use only. `/actuator/metrics` exposes standard JVM and HTTP metrics without authentication on the application port. All other actuator endpoints are unavailable. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
+
+`WEBHOOK_LIFECYCLE_WRITES_ENABLED` is a safety switch, not authentication. Gregor listens on all interfaces unless configured otherwise. The lifecycle `actor` is an unverified claim. Do not put secrets in `actor` or `reason`, because Gregor stores and returns both as given.
 
 Restrict access to the Kafka and Cassandra payload stores to trusted local operators. Keep exchange body and message history body logging off. Do not trace payloads, raw registry responses, bound CQL values, or database and Kafka protocol traffic.

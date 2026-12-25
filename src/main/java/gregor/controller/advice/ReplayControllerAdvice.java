@@ -13,16 +13,10 @@ public class ReplayControllerAdvice {
     @ExceptionHandler(ReplayAdmissionException.class)
     public ProblemDetail handleReplayFailure(ReplayAdmissionException replayAdmissionException) {
         return switch (replayAdmissionException.getReason()) {
-            case INVALID_REQUEST -> problem(HttpStatus.BAD_REQUEST, "Invalid request", "An occurrence UUID and an empty request body are required.");
-            case NOT_FOUND -> problem(HttpStatus.NOT_FOUND, "Occurrence not found", "The dead-letter occurrence is unknown or expired.");
-            case CONFLICT -> problem(HttpStatus.CONFLICT, "Replay already accepted", "A replay was already accepted for this occurrence.");
-            case UNAVAILABLE -> problem(HttpStatus.SERVICE_UNAVAILABLE, "Replay admission unavailable", "Replay admission could not be confirmed.");
+            case INVALID_REQUEST -> ProblemDetails.create(HttpStatus.BAD_REQUEST, "Invalid request", "An occurrence UUID and an empty request body are required.");
+            case NOT_FOUND -> ProblemDetails.create(HttpStatus.NOT_FOUND, "Occurrence not found", "The dead-letter occurrence is unknown or expired.");
+            case CONFLICT -> ProblemDetails.create(HttpStatus.CONFLICT, "Replay already accepted", "A replay was already accepted for this occurrence.");
+            case UNAVAILABLE -> ProblemDetails.create(HttpStatus.SERVICE_UNAVAILABLE, "Replay admission unavailable", "Replay admission could not be confirmed.");
         };
-    }
-
-    private static ProblemDetail problem(HttpStatus httpStatus, String title, String detail) {
-        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(httpStatus, detail);
-        problemDetail.setTitle(title);
-        return problemDetail;
     }
 }

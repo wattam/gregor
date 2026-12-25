@@ -6,7 +6,7 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Statement;
 
-public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements, EndpointHealthStatements endpointHealthStatements, EndpointCircuitBreakerStatements endpointCircuitBreakerStatements) {
+public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccurrence, PreparedStatement insertLocator, ReplayCommandStatements replayCommandStatements, EndpointHealthStatements endpointHealthStatements, EndpointCircuitBreakerStatements endpointCircuitBreakerStatements, EndpointLifecycleStatements endpointLifecycleStatements) {
 
     ResultSet execute(Statement<?> statement) {
         // Spring manages the shared session's lifecycle.
@@ -35,7 +35,7 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
                             :bucket, :row_kind, :row_id, :key_tenant_id, :key_endpoint_id, :replay_count,
                             :target_tenant_id, :target_event_id, :target_endpoint_id, :target_replay_count
                         ) IF NOT EXISTS USING TTL :ttl_seconds
-                        """.formatted(occurrences)), ReplayCommandStatements.prepare(cqlSession, occurrences), EndpointHealthStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_health"), EndpointCircuitBreakerStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_circuit_breaker"));
+                        """.formatted(occurrences)), ReplayCommandStatements.prepare(cqlSession, occurrences), EndpointHealthStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_health"), EndpointCircuitBreakerStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_circuit_breaker"), EndpointLifecycleStatements.prepare(cqlSession, qualifiedKeyspace + ".endpoint_lifecycle_transition"));
     }
 
     private static void initializeSchema(CqlSession cqlSession, String qualifiedKeyspace) {
@@ -87,6 +87,13 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
                     probe_claims frozen<list<frozen<endpoint_probe_claim>>>,
                     PRIMARY KEY ((tenant_id, endpoint_id))
                 )
+                """.formatted(qualifiedKeyspace));
+        cqlSession.execute("""
+                CREATE TABLE IF NOT EXISTS %s.endpoint_lifecycle_transition (
+                    tenant_id uuid, endpoint_id uuid, revision bigint, transition_id uuid,
+                    from_state text, to_state text, actor text, actor_type text, reason text, transitioned_at timestamp,
+                    PRIMARY KEY ((tenant_id, endpoint_id), revision)
+                ) WITH CLUSTERING ORDER BY (revision DESC)
                 """.formatted(qualifiedKeyspace));
         cqlSession.execute("""
                 CREATE TABLE IF NOT EXISTS %s (
