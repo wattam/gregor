@@ -64,7 +64,7 @@ public record CassandraStore(CqlSession cqlSession, PreparedStatement insertOccu
         cqlSession.execute("""
                 CREATE TABLE IF NOT EXISTS %s.endpoint_health (
                     tenant_id uuid, endpoint_id uuid, revision bigint, state text, transitioned_at timestamp,
-                    newest_attempted_at timestamp, consecutive_failures int, consecutive_successes int,
+                    newest_attempted_at timestamp, failing_since timestamp, consecutive_failures int, consecutive_successes int,
                     signals frozen<list<frozen<endpoint_health_signal>>>,
                     PRIMARY KEY ((tenant_id, endpoint_id))
                 )

@@ -37,6 +37,9 @@ Gregor creates the Cassandra keyspace, tables, health signal and probe claim typ
 | `WEBHOOK_CIRCUIT_BREAKER_COOLDOWN` | `1m` |
 | `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD` | `1` |
 | `WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES` | `1` |
+| `WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED` | `false` |
+| `WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_THRESHOLD` | `20` |
+| `WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_PERIOD` | `24h` |
 | `WEBHOOK_LIFECYCLE_WRITES_ENABLED` | `false` |
 | `KAFKA_LISTENER_CONCURRENCY` | `1` |
 | `KAFKA_SOURCE_CONCURRENCY` | `KAFKA_LISTENER_CONCURRENCY` |
@@ -152,7 +155,7 @@ For source and retry records, publication and commit order depend on the lifecyc
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
 
-Two separate consumers persist delivery results in Cassandra. One persists attempts and updates endpoint health and the circuit breaker. The other persists dead-letter occurrences. Delivery workers also write probe claims before HTTP. Delivery offset commits do not wait for the consumer writes.
+Two separate consumers persist delivery results in Cassandra. One persists attempts, updates endpoint health and the circuit breaker, and evaluates automatic disablement when it is enabled. The other persists dead-letter occurrences. Delivery workers also write probe claims before HTTP. Delivery offset commits do not wait for the consumer writes.
 
 A failed dead-letter send stops processing before the audit. If processing fails before the dead letter becomes durable, there is no guarantee that the first outcome is recorded. If Kafka stores the dead letter but its acknowledgement is lost, or if processing fails after dead-letter acknowledgement and before commit, redelivery can publish another dead letter for the same tenant, event, endpoint, and replay generation.
 
@@ -194,7 +197,7 @@ Each Avro delivery attempt carries nullable typed failure details. Cassandra sto
 
 ## Endpoint health projection
 
-Gregor keeps one health record for each tenant and endpoint in the Cassandra table `endpoint_health`. The table is the only authority for health. The `persist-delivery-attempt` consumer owns it. No delivery decision reads health. An endpoint without a record has unknown health.
+Gregor keeps one health record for each tenant and endpoint in the Cassandra table `endpoint_health`. The table is the only authority for health. The `persist-delivery-attempt` consumer owns it. No delivery check reads health. The circuit breaker and [automatic disablement](#automatic-disablement) are derived from it. An endpoint without a record has unknown health.
 
 Each stored attempt row is one signal, identified by event ID, replay count, and attempt number. The signal comes from the stored first write, so a duplicate record with a different result does not change health. `SUCCEEDED` is a success. `RETRYABLE_FAILURE` and `PERMANENT_FAILURE` are failures.
 
@@ -208,13 +211,21 @@ Signals are ordered by `attemptedAt`, event ID text, replay count, and attempt n
 
 State does not change with time alone. Use `newest_attempted_at` to judge how old a record is. `transitioned_at` is the newest retained `attemptedAt` when the state was first stored or last changed. It depends on arrival order and can differ after out-of-order arrival or a rebuild.
 
+`failing_since` is the start of the current failure run. The endpoint health API does not return it. Gregor maintains it even when automatic disablement is off.
+
+- It is null when the newest retained signal is a success.
+- If a success is retained and the newest signal is a failure, it is the `attemptedAt` of the first failure after the newest retained success. A late success can move it later.
+- If every retained signal is a failure, the stored value carries over while at least one earlier signal stays retained. Dropping signals by count or age does not reset it, so it can be older than every retained signal. A late, older failure that is retained can move it earlier.
+- If no earlier signal stays retained, a new run starts at the oldest retained failure.
+- A duplicate signal, or a late signal that is not retained, does not change it.
+
 Recent failures are the newest 10 failures among the retained signals. They stay visible after recovery until their signals are dropped. Each contains the event ID, replay count, attempt number, `attemptedAt`, outcome, and optional HTTP status and failure type. The health table stores no payload, receiver body, signing data, receiver URL, event type, exception class, or message text. Records have no TTL.
 
 `attemptedAt` comes from the Gregor worker clock. A future-dated attempt can push valid signals out of the window. Keep clocks synchronized within one second.
 
-The consumer confirms the attempt row, then the health update, then the circuit breaker update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. An unconfirmed health update does not by itself hold webhook delivery. The lifecycle check before each delivery still needs readable Cassandra state.
+The consumer confirms the attempt row, then the health update, then the circuit breaker update, then the lifecycle evaluation if automatic disablement is enabled, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. An unconfirmed health update does not by itself hold webhook delivery. The lifecycle check before each delivery still needs readable Cassandra state.
 
-A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild endpoint health and circuit breakers to recover.
+A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, a `failing_since` that breaks its rules, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild endpoint health and circuit breakers to recover.
 
 Inspect one record:
 
@@ -367,6 +378,8 @@ Late signals before `open_until`, or not after `closed_at`, never change the bre
 Transitions use `attemptedAt` and stored breaker times, never the wall clock. Only the derived `HALF_OPEN` state depends on the current time. `attemptedAt` comes from the Gregor worker clock. A future-dated attempt can extend the open period by the clock error.
 
 `PERMANENT_FAILURE` counts as a failure. Event-specific `4xx` responses can therefore open the breaker of an endpoint that accepts other events.
+
+The breaker and [automatic disablement](#automatic-disablement) derive independently from the same health signals. An open breaker does not disable an endpoint, and automatic disablement does not need an open breaker. Failed probes count once toward both. Deferrals count toward neither.
 
 ### Delivery enforcement
 
@@ -540,7 +553,9 @@ The counter and log lines are best effort. A failure to record does not fail or 
 
 ### Rebuild endpoint health and circuit breakers
 
-A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update. It clears probe claims together with breaker state and does not recreate them. It does not change lifecycle state or audit entries.
+A rebuild deletes the health and circuit breaker state of every endpoint and recreates both from the attempts still in the `persist-delivery-attempt` topic. **Health and breaker state that depend on attempts older than the topic retention are lost.** Attempt rows stay and remain the source of each signal. A rebuild also projects retained attempts that were consumed without a health update. It clears probe claims together with breaker state and does not recreate them. It does not delete or rewrite lifecycle state or audit entries.
+
+A rebuild recreates `failing_since` from the retained topic records, so a run that started before the oldest retained record gets a later start. When automatic disablement is enabled, each processed record is also evaluated. The 1-hour limit on the newest signal prevents transitions from old attempts. Recent attempts can still cause a transition.
 
 Rebuilt breaker state can differ from the earlier state, because late arrival and configuration changes affect which transitions occurred. A rebuild can store an `OPEN` breaker whose `open_until` is already in the past.
 
@@ -567,7 +582,7 @@ Rebuilt breaker state can differ from the earlier state, because late arrival an
 
 ## Endpoint lifecycle
 
-Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint in the Cassandra table `endpoint_lifecycle_transition`. Operators can inspect an endpoint, disable it, and re-enable it over HTTP.
+Gregor keeps a lifecycle state for each tenant and endpoint in the Cassandra table `endpoint_lifecycle_transition`. Operators can inspect an endpoint, disable it, and re-enable it over HTTP. If [automatic disablement](#automatic-disablement) is enabled, Gregor also disables failing endpoints and confirms their recovery.
 
 **Disabling an endpoint stops new deliveries to it.** Its events wait in Kafka and are released automatically after re-enabling. See [Lifecycle enforcement](#lifecycle-enforcement).
 
@@ -575,8 +590,8 @@ Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint
 |---|---|
 | `ENABLED` | The endpoint is enabled. An endpoint without a record is `ENABLED` at revision 0. |
 | `MANUALLY_DISABLED` | An operator disabled the endpoint. |
-| `AUTOMATICALLY_DISABLED` | The endpoint was disabled automatically. No operation sets this state. |
-| `RECOVERING` | An operator re-enabled an automatically disabled endpoint, and its recovery is not yet confirmed. |
+| `AUTOMATICALLY_DISABLED` | Gregor disabled the endpoint after sustained failure. Only an operator command changes this state. |
+| `RECOVERING` | An operator re-enabled an automatically disabled endpoint, and its recovery is not yet confirmed. Delivery is permitted. |
 
 | Command | Current state | Result |
 |---|---|---|
@@ -585,6 +600,64 @@ Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint
 | Re-enable | `MANUALLY_DISABLED`, `RECOVERING` | `ENABLED` |
 | Re-enable | `AUTOMATICALLY_DISABLED` | `RECOVERING` |
 | Re-enable | `ENABLED` | Unchanged |
+
+### Automatic disablement
+
+Automatic disablement is off by default.
+
+| Property under `gregor.webhook.automatic-disablement` | Environment override | Valid values | Default |
+|---|---|---|---|
+| `enabled` | `WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED` | Spring Boot boolean forms | `false` |
+| `failure-threshold` | `WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_THRESHOLD` | `1` through `100` | `20` |
+| `failure-period` | `WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_PERIOD` | `1ms` through `30d`, whole milliseconds | `24h` |
+
+An invalid value fails startup, even when `enabled` is `false`. When `enabled` is `true`, startup also fails if `failure-threshold` is below `gregor.webhook.circuit-breaker.failure-threshold`.
+
+When `enabled` is `false`, Gregor makes no automatic transition. Stored disablements stay enforced, and `RECOVERING` stays until an operator command changes it. `gregor.webhook.lifecycle.writes-enabled` controls operator commands only and does not affect automatic transitions.
+
+After each processed attempt record, Gregor evaluates the endpoint of that record. The cutoff is the time of the latest lifecycle transition. An endpoint without a transition has no cutoff.
+
+| Current state | New state | Conditions |
+|---|---|---|
+| `ENABLED`, `RECOVERING` | `AUTOMATICALLY_DISABLED` | The newest unbroken run of retained failures has at least `failure-threshold` failures after the cutoff. The time from the period start to the newest signal is at least `failure-period`. The newest signal is fresh. |
+| `RECOVERING` | `ENABLED` | The 3 newest retained signals are successes after the cutoff. The newest signal is fresh. |
+
+- The period start is the later of `failing_since` and the cutoff.
+- A signal is fresh when it is at most 1 hour older than the worker clock. A signal ahead of the worker clock is fresh.
+- A signal exactly at the cutoff does not count. Failures at or before a re-enable never count toward a later disablement.
+- `MANUALLY_DISABLED` and `AUTOMATICALLY_DISABLED` never change automatically.
+
+**Audit:** an automatic transition is an ordinary audit entry with actor type `SYSTEM` and actor `gregor`. An operator can also submit `gregor` as the actor, but that entry has actor type `OPERATOR`. The reason has one of these forms:
+
+```text
+Sustained failure: 20 consecutive retained failures. Failure period: 2026-01-01T12:00:00Z to 2026-01-02T12:00:00Z.
+Recovery confirmed: 3 consecutive successes
+```
+
+The failure count stops at 100, because health retains at most 100 signals.
+
+**Recovery path:**
+
+1. Correct the cause of the failures.
+2. Inspect the endpoint and read its `revision`.
+3. Send a re-enable command with that revision to an instance with lifecycle writes enabled. The state becomes `RECOVERING`, and delivery resumes.
+4. Three consecutive successes move the endpoint to `ENABLED`. A second re-enable command also moves it to `ENABLED`. A new sustained failure disables it again after a full `failure-period`.
+
+There is no timed re-enabling, and Gregor sends no probes to a disabled endpoint. Automatic transitions and re-enabling do not change the circuit breaker or its probe claims.
+
+**Coordination:** each evaluation uses at most 10 cycles. Each cycle reads lifecycle state and then the health record at `LOCAL_SERIAL`. A write applies only if its revision does not exist yet. A rejected or unknown write starts a new cycle, which decides again from the current state. Gregor recognizes its own transition by its ID and does not apply it twice. If an operator command and an automatic transition compete for the same revision, only one is stored. A command that loses returns `409`.
+
+If an evaluation cannot be confirmed, the offset stays uncommitted and the record is processed again. This happens after a failed or invalid lifecycle or health read, a missing row for the attempted revision when a later revision exists, a missing health record, 10 undecided cycles, an interruption, or a needed transition at revision `9223372036854775807`. An applied transition is counted and logged at most once. If its evaluation ends unconfirmed, the transition and its audit entry stay stored, but it is not counted or logged.
+
+**Risks and limits:**
+
+- Event-specific `4xx` responses can disable an endpoint when no other event succeeds.
+- A network outage on the Gregor side can disable every endpoint with traffic.
+- Low traffic or a long breaker cooldown can keep an endpoint below the failure count.
+- Clock error between hosts shifts the cutoff and the freshness limit.
+- Consumer lag above 1 hour delays a transition until a fresh attempt is processed.
+- An unconfirmed evaluation, such as one caused by an invalid lifecycle row, blocks later attempt records on its partition, including those of other endpoints.
+- While the feature is enabled, each attempt record adds Cassandra reads.
 
 ### Lifecycle enforcement
 
@@ -608,6 +681,8 @@ The clock is read before the lifecycle read. Both intervals are fixed. A lifecyc
 
 **Guarantee:** while the endpoint remains disabled, a delivery whose lifecycle check starts after a disable command was confirmed with `200` sends no HTTP request. A command that returns `503` gives no guarantee. Inspect the endpoint. While the endpoint remains disabled, the guarantee then applies to checks that start after inspection confirms the disabled state.
 
+The same guarantee applies to deliveries whose lifecycle check starts after Gregor confirms an automatic disablement.
+
 **Remaining window:** there is no second check before HTTP. A delivery that passed the check before the disablement can still read the breaker, claim a probe, and send its request. The breaker read and the claim can take about 42 seconds at the default Cassandra request timeout. A long process pause can extend the window. The result is processed normally: it is audited, uses retry budget, and updates health and the breaker. A retry that it schedules is deferred if the endpoint is still disabled when the retry is consumed.
 
 **Release after re-enabling:**
@@ -630,7 +705,7 @@ When it is `false`, a valid command returns `403` without storage access. Inspec
 WEBHOOK_LIFECYCLE_WRITES_ENABLED=true bash ./gradlew bootRun
 ```
 
-Delivery enforcement ignores this setting. Endpoints already stored as disabled are blocked. With writes off, re-enabling returns `403` until Gregor is restarted with writes on.
+Delivery enforcement ignores this setting. Endpoints already stored as disabled are blocked. With writes off, re-enabling returns `403` until Gregor is restarted with writes on. This also applies to automatically disabled endpoints. Automatic transitions ignore this setting.
 
 ### Endpoint lifecycle API
 
@@ -747,7 +822,7 @@ A command whose `Accept` header does not allow `application/json` returns the fr
 
 A command uses at most 10 cycles. Each cycle reads the current state again. A write with a rejected or unknown result starts a new cycle. A failed read ends the command with `503`. A command runs at most 20 Cassandra statements. This takes about 40 seconds at the default `spring.cassandra.request.timeout` of `2s` once storage is initialized.
 
-Gregor recognizes its own transition by its ID and does not apply it twice. If another command supersedes the transition first, the response still shows the state and revision that this command produced.
+Gregor recognizes its own transition by its ID and does not apply it twice. If another transition supersedes it first, the response still shows the state and revision that this command produced.
 
 A `503` can leave an applied transition with its audit entry. A repeated command after a lost success response returns `409`. After a `409` or `503`, inspect the endpoint before sending another command.
 
@@ -755,7 +830,7 @@ A `503` can leave an applied transition with its audit entry. A repeated command
 
 The table key is `((tenant_id, endpoint_id), revision)`. One row is both the state and the audit entry. The row at the highest revision is the current state. Rows have no TTL and are never updated or deleted. The first transition has revision 1, and each later transition adds 1. Revisions give the order. Timestamps can go backwards between hosts.
 
-Lifecycle commands and inspection read at `LOCAL_SERIAL`. The delivery check reads the row at the highest revision at `LOCAL_QUORUM`. Transitions commit at `LOCAL_QUORUM`, so the delivery check observes every transition confirmed before it starts. A row with an unknown state or actor type, a revision below 1, or missing data is invalid. For an invalid record, commands and inspection return `503`. An invalid current row also blocks delivery to its endpoint. Gregor does not repair it.
+Lifecycle commands, automatic evaluation, and inspection read at `LOCAL_SERIAL`. The delivery check reads the row at the highest revision at `LOCAL_QUORUM`. Transitions commit at `LOCAL_QUORUM`, so the delivery check observes every transition confirmed before it starts. A row with an unknown state or actor type, a revision below 1, or missing data is invalid. For an invalid record, commands and inspection return `503`. An invalid current row also blocks delivery to its endpoint. When automatic disablement is enabled, it also blocks the `persist-delivery-attempt` partition of the endpoint. Gregor does not repair it.
 
 Read the full audit history of one endpoint:
 
@@ -768,7 +843,7 @@ ORDER BY revision ASC;'
 
 ### Lifecycle metric and log
 
-The counter `gregor.endpoint.lifecycle.transitions` counts confirmed transitions. Its only tags are `from` and `to`, the lifecycle states before and after the transition.
+The counter `gregor.endpoint.lifecycle.transitions` counts confirmed operator and automatic transitions. Its only tags are `from` and `to`, the lifecycle states before and after the transition.
 
 ```bash
 curl http://localhost:8080/actuator/metrics/gregor.endpoint.lifecycle.transitions
@@ -799,7 +874,7 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 | Topic | Retention at creation | Producer | Consumer group |
 |---|---|---|---|
 | `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
-| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence, endpoint health, and circuit breaker (`persist-delivery-attempt`) |
+| `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence, endpoint health, circuit breaker, and automatic disablement (`persist-delivery-attempt`) |
 | `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route and breaker or unconfirmed lifecycle deferral | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
 | `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route and breaker or disabled-endpoint deferral | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
 | `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
@@ -815,7 +890,7 @@ The canonical occurrence stores the Kafka record's metadata timestamp at millise
 
 A replay command (kind `2`) uses the locator's address apart from the row kind. Its existence records acceptance. Admission atomically checks the exact canonical row and locator and inserts a TTL-free command without rewriting or extending those source cells. The pending payload lives independently of the source. After acknowledgement and Cassandra confirmation, the command retains metadata and publication time, but not the schema ID or datum bytes.
 
-Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. The attempt consumer also requires a confirmed endpoint health update and a confirmed circuit breaker update. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
+Each persistence group commits its own offset only after a confirmed Cassandra write or confirmation of its existing first write. The attempt consumer also requires a confirmed endpoint health update, a confirmed circuit breaker update, and, when automatic disablement is enabled, a confirmed lifecycle evaluation. A valid dead letter at or past its deadline can commit without a write. Redelivery or a retention configuration change does not rewrite an existing row or its deadline or refresh its TTL. After physical expiry a distinct publication with a newer, still-retained timestamp can establish a new first write. At the same retention setting the original expired publication still skips the write.
 
 On reconnect or resume, each persistence consumer retries the pending record before later records on the partition. A process restart uses broker commits or the earliest retained offset if the commit is missing or out of range. A persistently invalid record blocks its partition while retained. Gregor does not skip or quarantine failed records.
 
@@ -871,6 +946,6 @@ empty `401 Unauthorized` response. The default timestamp tolerance is five minut
 
 The application listens on port `8080` by default. Ingest, replay, and the mock receiver are reachable without application authentication or authorization. Replay performs no tenant resolution. The endpoint health API is unauthenticated, covers all tenants, and is for trusted local use only. The endpoint lifecycle API is also unauthenticated, covers all tenants, and is for trusted local use only. `/actuator/metrics` exposes standard JVM and HTTP metrics without authentication on the application port. All other actuator endpoints are unavailable. Use Gregor only for trusted local development. Do not expose it or the local Kafka, Registry, Cassandra, and management services to untrusted networks. The bundled signing secret is not for production.
 
-`WEBHOOK_LIFECYCLE_WRITES_ENABLED` is a safety switch, not authentication. Gregor listens on all interfaces unless configured otherwise. The lifecycle `actor` is an unverified claim. Do not put secrets in `actor` or `reason`, because Gregor stores and returns both as given.
+`WEBHOOK_LIFECYCLE_WRITES_ENABLED` is a safety switch for operator commands, not authentication. It does not stop automatic disablement, which `WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED` controls. Gregor listens on all interfaces unless configured otherwise. The lifecycle `actor` is an unverified claim. Do not put secrets in `actor` or `reason`, because Gregor stores and returns both as given.
 
 Restrict access to the Kafka and Cassandra payload stores to trusted local operators. Keep exchange body and message history body logging off. Do not trace payloads, raw registry responses, bound CQL values, or database and Kafka protocol traffic.

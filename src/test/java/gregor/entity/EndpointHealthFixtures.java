@@ -3,6 +3,7 @@ package gregor.entity;
 import gregor.dto.DeliveryOutcome;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -35,8 +36,13 @@ public final class EndpointHealthFixtures {
         };
     }
 
+    // Failing since is the first failure after the newest success. Use the EndpointHealth constructor for a run that started before its oldest retained signal.
     public static EndpointHealth health(EndpointHealthKey endpointHealthKey, long revision, EndpointHealthState endpointHealthState, Instant transitionedAt, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> endpointHealthSignals) {
-        return new EndpointHealth(endpointHealthKey, revision, endpointHealthState, transitionedAt, endpointHealthSignals.getLast().attemptedAt(), consecutiveFailures, consecutiveSuccesses, endpointHealthSignals);
+        return new EndpointHealth(endpointHealthKey, revision, endpointHealthState, transitionedAt, endpointHealthSignals.getLast().attemptedAt(), failingSince(endpointHealthSignals), consecutiveFailures, consecutiveSuccesses, endpointHealthSignals);
+    }
+
+    public static @Nullable Instant failingSince(List<EndpointHealthSignal> endpointHealthSignals) {
+        return endpointHealthSignals.reversed().stream().takeWhile(EndpointHealthSignal::isFailure).reduce((_, olderEndpointHealthSignal) -> olderEndpointHealthSignal).map(EndpointHealthSignal::attemptedAt).orElse(null);
     }
 
     public static DeliveryAttempt storedAttempt(EndpointHealthKey endpointHealthKey, EndpointHealthSignal endpointHealthSignal, Map<String, String> details) {

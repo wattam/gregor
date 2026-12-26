@@ -56,7 +56,21 @@ public final class EndpointHealthPolicy {
         int consecutiveSuccesses = countConsecutive(retainedSignals, false);
         EndpointHealthState endpointHealthState = selectState(retainedSignals, consecutiveFailures, consecutiveSuccesses);
         boolean sameState = Objects.nonNull(storedEndpointHealth) && Objects.equals(storedEndpointHealth.state(), endpointHealthState);
-        return new EndpointHealth(endpointHealthKey, revision, endpointHealthState, sameState ? storedEndpointHealth.transitionedAt() : newestAttemptedAt, newestAttemptedAt, consecutiveFailures, consecutiveSuccesses, retainedSignals);
+        return new EndpointHealth(endpointHealthKey, revision, endpointHealthState, sameState ? storedEndpointHealth.transitionedAt() : newestAttemptedAt, newestAttemptedAt, deriveFailingSince(storedEndpointHealth, retainedSignals, consecutiveFailures), consecutiveFailures, consecutiveSuccesses, retainedSignals);
+    }
+
+    // Trimming keeps a continuous run, so the stored start can be earlier than every retained signal.
+    private static @Nullable Instant deriveFailingSince(@Nullable EndpointHealth storedEndpointHealth, List<EndpointHealthSignal> retainedSignals, int consecutiveFailures) {
+        if (consecutiveFailures == 0) {
+            return null;
+        }
+        Instant firstFailedAt = retainedSignals.get(retainedSignals.size() - consecutiveFailures).attemptedAt();
+        boolean successRetained = consecutiveFailures < retainedSignals.size();
+        if (successRetained || Objects.isNull(storedEndpointHealth) || retainedSignals.stream().noneMatch(storedEndpointHealth.signals()::contains)) {
+            return firstFailedAt;
+        }
+        Instant storedFailingSince = storedEndpointHealth.failingSince();
+        return Objects.isNull(storedFailingSince) || firstFailedAt.isBefore(storedFailingSince) ? firstFailedAt : storedFailingSince;
     }
 
     private static List<EndpointHealthSignal> retain(List<EndpointHealthSignal> candidateSignals) {

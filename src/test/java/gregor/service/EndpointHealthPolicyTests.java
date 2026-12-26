@@ -6,6 +6,7 @@ import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthSignal;
 import gregor.entity.EndpointHealthState;
 import org.assertj.core.api.Assertions;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -28,11 +30,12 @@ class EndpointHealthPolicyTests {
     private static final String EVENT_ID = "00000000-0000-0000-0000-000000000010";
 
     @ParameterizedTest
-    @CsvSource({"S, 0, 1, HEALTHY, 0", "F, 1, 0, DEGRADED, 0", "SF, 1, 0, DEGRADED, 1", "FFFF, 4, 0, DEGRADED, 0", "FFFFF, 5, 0, UNHEALTHY, 4", "FFFFFF, 6, 0, UNHEALTHY, 4", "FFFFFS, 0, 1, DEGRADED, 5", "FFFFFSS, 0, 2, DEGRADED, 5", "FFFFFSSS, 0, 3, HEALTHY, 7"})
-    void derivesCountersStateAndTransitionTimeFromTheSequence(String outcomes, int expectedFailures, int expectedSuccesses, EndpointHealthState expectedEndpointHealthState, int transitionMinute) {
+    @CsvSource({"S, 0, 1, HEALTHY, 0,", "F, 1, 0, DEGRADED, 0, 0", "SF, 1, 0, DEGRADED, 1, 1", "FFFF, 4, 0, DEGRADED, 0, 0", "FFFFF, 5, 0, UNHEALTHY, 4, 0", "FFFFFF, 6, 0, UNHEALTHY, 4, 0", "FFFFFS, 0, 1, DEGRADED, 5,", "FFFFFSS, 0, 2, DEGRADED, 5,", "FFFFFSSS, 0, 3, HEALTHY, 7,"})
+    void derivesCountersStateTransitionTimeAndRunStartFromTheSequence(String outcomes, int expectedFailures, int expectedSuccesses, EndpointHealthState expectedEndpointHealthState, int transitionMinute, @Nullable Integer failingSinceMinute) {
         List<EndpointHealthSignal> endpointHealthSignals = EndpointHealthFixtures.signals(outcomes);
+        Instant expectedFailingSince = Objects.isNull(failingSinceMinute) ? null : EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(failingSinceMinute));
 
-        Assertions.assertThat(project(endpointHealthSignals)).isEqualTo(new EndpointHealth(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, outcomes.length(), expectedEndpointHealthState, EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(transitionMinute)), EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(outcomes.length() - 1L)), expectedFailures, expectedSuccesses, endpointHealthSignals));
+        Assertions.assertThat(project(endpointHealthSignals)).isEqualTo(new EndpointHealth(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, outcomes.length(), expectedEndpointHealthState, EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(transitionMinute)), EndpointHealthFixtures.FIRST_ATTEMPTED_AT.plus(Duration.ofMinutes(outcomes.length() - 1L)), expectedFailingSince, expectedFailures, expectedSuccesses, endpointHealthSignals));
     }
 
     @Test
@@ -214,7 +217,80 @@ class EndpointHealthPolicyTests {
     }
 
     private static EndpointHealth recordOf(EndpointHealthState endpointHealthState, Instant transitionedAt, Instant newestAttemptedAt, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> endpointHealthSignals) {
-        return new EndpointHealth(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, 1L, endpointHealthState, transitionedAt, newestAttemptedAt, consecutiveFailures, consecutiveSuccesses, endpointHealthSignals);
+        return new EndpointHealth(EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, 1L, endpointHealthState, transitionedAt, newestAttemptedAt, EndpointHealthFixtures.failingSince(endpointHealthSignals), consecutiveFailures, consecutiveSuccesses, endpointHealthSignals);
+    }
+
+    @Test
+    void aLateRetainedSuccessMovesTheRunStartToTheNextFailure() {
+        List<EndpointHealthSignal> hourlyEndpointHealthSignals = IntStream.rangeClosed(0, 8).mapToObj(hour -> failureAt(hour + 1, "2026-01-01T12:00:00Z", Duration.ofHours(hour))).toList();
+        EndpointHealth storedEndpointHealth = project(hourlyEndpointHealthSignals);
+        Assertions.assertThat(storedEndpointHealth.failingSince()).isEqualTo(Instant.parse("2026-01-01T12:00:00Z"));
+
+        EndpointHealth updatedEndpointHealth = applyConsistently(storedEndpointHealth, EndpointHealthFixtures.signal(10, Instant.parse("2026-01-01T15:30:00Z"), DeliveryOutcome.SUCCEEDED));
+
+        Assertions.assertThat(updatedEndpointHealth.failingSince()).isEqualTo(Instant.parse("2026-01-01T16:00:00Z"));
+    }
+
+    @Test
+    void aLateRetainedFailureMovesTheRunStartEarlier() {
+        EndpointHealth storedEndpointHealth = project(List.of(failureAtMinute(5), failureAtMinute(6)));
+
+        EndpointHealth updatedEndpointHealth = applyConsistently(storedEndpointHealth, failureAtMinute(2));
+
+        Assertions.assertThat(updatedEndpointHealth.failingSince()).isEqualTo(Instant.parse("2026-01-01T10:02:00Z"));
+    }
+
+    @Test
+    void trimmingByCountKeepsTheRunStart() {
+        List<EndpointHealthSignal> endpointHealthSignals = IntStream.rangeClosed(0, 1440).mapToObj(minute -> failureAt(minute + 1, "2026-01-01T12:00:00Z", Duration.ofMinutes(minute))).toList();
+
+        EndpointHealth endpointHealth = project(endpointHealthSignals);
+
+        Assertions.assertThat(endpointHealth.signals()).hasSize(100).first().extracting(EndpointHealthSignal::attemptedAt).isEqualTo(Instant.parse("2026-01-02T10:21:00Z"));
+        Assertions.assertThat(endpointHealth.failingSince()).isEqualTo(Instant.parse("2026-01-01T12:00:00Z"));
+        // The late failure is older than the retained signals but newer than the start of the run.
+        Assertions.assertThat(EndpointHealthPolicy.apply(endpointHealth, EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, failureAt(2000, "2026-01-02T10:20:30Z", Duration.ZERO))).isEmpty();
+    }
+
+    @Test
+    void trimmingByAgeKeepsTheRunStart() {
+        EndpointHealth endpointHealth = project(List.of(failureAt(1, "2026-01-01T12:00:00Z", Duration.ZERO), failureAt(2, "2026-01-02T00:00:00Z", Duration.ZERO), failureAt(3, "2026-01-02T18:00:00Z", Duration.ZERO)));
+
+        Assertions.assertThat(endpointHealth.signals()).extracting(EndpointHealthSignal::attemptedAt).containsExactly(Instant.parse("2026-01-02T00:00:00Z"), Instant.parse("2026-01-02T18:00:00Z"));
+        Assertions.assertThat(endpointHealth.failingSince()).isEqualTo(Instant.parse("2026-01-01T12:00:00Z"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2026-01-02T12:00:00Z, 2026-01-01T12:00:00Z", "2026-01-02T12:00:00.001Z, 2026-01-02T12:00:00.001Z"})
+    void startsANewRunOnlyWhenNoEarlierSignalStaysRetained(Instant nextAttemptedAt, Instant expectedFailingSince) {
+        EndpointHealth storedEndpointHealth = project(List.of(failureAt(1, "2026-01-01T12:00:00Z", Duration.ZERO)));
+
+        EndpointHealth updatedEndpointHealth = applyConsistently(storedEndpointHealth, EndpointHealthFixtures.signal(2, nextAttemptedAt, DeliveryOutcome.RETRYABLE_FAILURE));
+
+        Assertions.assertThat(updatedEndpointHealth.failingSince()).isEqualTo(expectedFailingSince);
+    }
+
+    // Each run start disagrees with the signals. All other values agree with them.
+    @ParameterizedTest
+    @CsvSource({"FFS, 2026-01-01T12:00:00Z", "FF,", "FSFF,", "FSFF, 2026-01-01T12:00:00Z", "FSFF, 2026-01-01T12:03:00Z", "FF, 2026-01-01T12:00:00.001Z"})
+    void detectsARunStartThatDisagreesWithTheSignals(String outcomes, @Nullable Instant failingSince) {
+        EndpointHealth endpointHealth = project(EndpointHealthFixtures.signals(outcomes));
+
+        Assertions.assertThat(EndpointHealthPolicy.isConsistent(withFailingSince(endpointHealth, failingSince))).isFalse();
+    }
+
+    private static EndpointHealthSignal failureAt(int eventNumber, String firstAttemptedAt, Duration elapsedDuration) {
+        return EndpointHealthFixtures.signal(eventNumber, Instant.parse(firstAttemptedAt).plus(elapsedDuration), DeliveryOutcome.RETRYABLE_FAILURE);
+    }
+
+    private static EndpointHealth withFailingSince(EndpointHealth endpointHealth, @Nullable Instant failingSince) {
+        return new EndpointHealth(endpointHealth.endpointHealthKey(), endpointHealth.revision(), endpointHealth.state(), endpointHealth.transitionedAt(), endpointHealth.newestAttemptedAt(), failingSince, endpointHealth.consecutiveFailures(), endpointHealth.consecutiveSuccesses(), endpointHealth.signals());
+    }
+
+    private static EndpointHealth applyConsistently(EndpointHealth storedEndpointHealth, EndpointHealthSignal endpointHealthSignal) {
+        EndpointHealth updatedEndpointHealth = EndpointHealthPolicy.apply(storedEndpointHealth, EndpointHealthFixtures.ENDPOINT_HEALTH_KEY, endpointHealthSignal).orElseThrow();
+        Assertions.assertThat(EndpointHealthPolicy.isConsistent(updatedEndpointHealth)).isTrue();
+        return updatedEndpointHealth;
     }
 
     // Checks every intermediate record, because a false rejection would block a partition.

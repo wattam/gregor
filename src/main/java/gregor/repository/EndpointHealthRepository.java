@@ -133,7 +133,7 @@ public class EndpointHealthRepository {
         ListType listType = (ListType) preparedStatement.getVariableDefinitions().get("signals").getType();
         UserDefinedType userDefinedType = (UserDefinedType) listType.getElementType();
         List<UdtValue> udtValues = endpointHealth.signals().stream().map(endpointHealthSignal -> writeSignal(userDefinedType, endpointHealthSignal)).toList();
-        return preparedStatement.boundStatementBuilder().setUuid("tenant_id", endpointHealth.endpointHealthKey().tenantId()).setUuid("endpoint_id", endpointHealth.endpointHealthKey().endpointId()).setLong("revision", endpointHealth.revision()).setString("state", endpointHealth.state().name()).setInstant("transitioned_at", endpointHealth.transitionedAt()).setInstant("newest_attempted_at", endpointHealth.newestAttemptedAt()).setInt("consecutive_failures", endpointHealth.consecutiveFailures()).setInt("consecutive_successes", endpointHealth.consecutiveSuccesses()).setList("signals", udtValues, UdtValue.class);
+        return preparedStatement.boundStatementBuilder().setUuid("tenant_id", endpointHealth.endpointHealthKey().tenantId()).setUuid("endpoint_id", endpointHealth.endpointHealthKey().endpointId()).setLong("revision", endpointHealth.revision()).setString("state", endpointHealth.state().name()).setInstant("transitioned_at", endpointHealth.transitionedAt()).setInstant("newest_attempted_at", endpointHealth.newestAttemptedAt()).setInstant("failing_since", endpointHealth.failingSince()).setInt("consecutive_failures", endpointHealth.consecutiveFailures()).setInt("consecutive_successes", endpointHealth.consecutiveSuccesses()).setList("signals", udtValues, UdtValue.class);
     }
 
     private static UdtValue writeSignal(UserDefinedType userDefinedType, EndpointHealthSignal endpointHealthSignal) {
@@ -158,7 +158,7 @@ public class EndpointHealthRepository {
         if (revision < 1L || udtValues.isEmpty()) {
             throw new IllegalArgumentException("Endpoint health record is invalid");
         }
-        return new EndpointHealth(endpointHealthKey, revision, EndpointHealthState.valueOf(Objects.requireNonNull(row.getString("state"))), Objects.requireNonNull(row.getInstant("transitioned_at")), Objects.requireNonNull(row.getInstant("newest_attempted_at")), Objects.requireNonNull(row.get("consecutive_failures", Integer.class)), Objects.requireNonNull(row.get("consecutive_successes", Integer.class)), udtValues.stream().map(EndpointHealthRepository::readSignal).toList());
+        return new EndpointHealth(endpointHealthKey, revision, EndpointHealthState.valueOf(Objects.requireNonNull(row.getString("state"))), Objects.requireNonNull(row.getInstant("transitioned_at")), Objects.requireNonNull(row.getInstant("newest_attempted_at")), row.getInstant("failing_since"), Objects.requireNonNull(row.get("consecutive_failures", Integer.class)), Objects.requireNonNull(row.get("consecutive_successes", Integer.class)), udtValues.stream().map(EndpointHealthRepository::readSignal).toList());
     }
 
     private static EndpointHealthSignal readSignal(UdtValue udtValue) {

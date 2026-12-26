@@ -6,7 +6,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-// Recording is best effort. The actor and the reason are operator text and are never logged.
+// Recording is best effort. The actor and the reason can be operator text and are never logged.
 @Slf4j
 @Component
 @RequiredArgsConstructor

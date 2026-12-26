@@ -102,7 +102,7 @@ final class CassandraTestRows {
     }
 
     List<Map<String, Object>> healthRows(EndpointHealthKey endpointHealthKey) {
-        String cql = "SELECT revision, state, transitioned_at, newest_attempted_at, consecutive_failures, consecutive_successes, signals, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_health") + " WHERE tenant_id = ? AND endpoint_id = ?";
+        String cql = "SELECT revision, state, transitioned_at, newest_attempted_at, failing_since, consecutive_failures, consecutive_successes, signals, TTL(revision) AS ttl, WRITETIME(revision) AS written_at FROM " + this.table("endpoint_health") + " WHERE tenant_id = ? AND endpoint_id = ?";
         return this.query(cql, endpointHealthKey.tenantId(), endpointHealthKey.endpointId()).stream().map(CassandraTestRows::columns).toList();
     }
 

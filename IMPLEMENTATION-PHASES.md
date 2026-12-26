@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3G are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3H are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -27,7 +27,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 3E            | Implemented                        | Phase 3D                                                            |
 | Phase 3F            | Implemented                        | Phase 3E                                                            |
 | Phase 3G            | Implemented                        | Phase 3F                                                            |
-| Phase 3H through 3J | Planned                            | Phase 3G; subphases in listed order                                 |
+| Phase 3H            | Implemented                        | Phase 3G                                                            |
+| Phase 3I through 3J | Planned                            | Phase 3H; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -567,21 +568,34 @@ Disablement is consistently applied to initial delivery, retries, and replay, wi
 - There is no second check before HTTP. A delivery that passed the check before the disablement can still send its request, and its result is processed normally.
 - The counter `gregor.webhook.delivery.deferrals` and its `INFO` line include the reason `CIRCUIT_BREAKER`, `ENDPOINT_DISABLED`, or `LIFECYCLE_UNCONFIRMED`.
 
-### Phase 3H: Automatic disablement after sustained failure
+### Phase 3H: Automatic disablement after sustained failure (IMPLEMENTED)
 
 **Goal:** Disable an endpoint that keeps failing beyond the configured tolerance.
 
 #### Tasks
 
-- [ ] Add configurable sustained-failure thresholds or periods that trigger automatic disablement, validated at startup.
-- [ ] Distinguish automatic from manual disablement in state, audit history, and API responses. Fence automatic transitions against manual updates.
-- [ ] Define the interaction with circuit breakers so the two mechanisms neither double-count failures nor contend for state.
-- [ ] Define automatic recovery, or require explicit operator action instead.
-- [ ] Test manual and automatic races, repeated automatic triggers, breaker interaction, and recovery.
+- [x] Add configurable sustained-failure thresholds or periods that trigger automatic disablement, validated at startup.
+- [x] Distinguish automatic from manual disablement in state, audit history, and API responses. Fence automatic transitions against manual updates.
+- [x] Define the interaction with circuit breakers so the two mechanisms neither double-count failures nor contend for state.
+- [x] Define automatic recovery, or require explicit operator action instead.
+- [x] Test manual and automatic races, repeated automatic triggers, breaker interaction, and recovery.
 
 #### Completion gate
 
 Sustained failure durably disables an endpoint with auditable cause, a documented breaker relationship, and an explicit recovery path.
+
+#### Status notes
+
+- The settings bind under `gregor.webhook.automatic-disablement`: `enabled` (`false`), `failure-threshold` (`20`), and `failure-period` (`24h`). Startup validates all three. When enabled, `failure-threshold` must be at least the breaker `failure-threshold`.
+- `ENABLED` or `RECOVERING` becomes `AUTOMATICALLY_DISABLED` when the newest unbroken run of retained failures reaches both limits. Retryable and permanent failures count. Only failures after the latest lifecycle transition count.
+- The new column `failing_since` in `endpoint_health` stores the start of the failure run. It survives signal trimming. Existing local tables need a reset.
+- Recovery requires an operator re-enable, which needs `gregor.webhook.lifecycle.writes-enabled`. The state becomes `RECOVERING`. Three consecutive successes then move it to `ENABLED`. There is no timed re-enabling.
+- Automatic transitions use the existing audit table with actor `gregor`, actor type `SYSTEM`, and the cause as the reason. No lifecycle column or API field was added.
+- Each evaluation cycle reads lifecycle state and then health serially, then writes conditionally on the next revision, for at most 10 cycles. Disabled states never change automatically.
+- The breaker and automatic disablement derive independently from the same health signals. Neither changes the state of the other. Deferrals count toward neither.
+- The order is attempt row, health record, breaker, lifecycle evaluation, offset commit. An unconfirmed evaluation leaves the Kafka offset uncommitted and blocks later records on its partition.
+- No automatic transition occurs when the newest signal is more than 1 hour older than the worker clock. A rebuild therefore does not disable endpoints for old failures.
+- A network outage on the Gregor side can disable every endpoint with traffic.
 
 ### Phase 3I: Per-endpoint rate limiting
 

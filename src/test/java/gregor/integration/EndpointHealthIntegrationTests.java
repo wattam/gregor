@@ -54,7 +54,10 @@ class EndpointHealthIntegrationTests {
             EndpointHealthSignal withoutOptionalFields = new EndpointHealthSignal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT, DeliveryOutcome.PERMANENT_FAILURE, null, null);
             EndpointHealthSignal withOptionalFields = new EndpointHealthSignal(UUID.randomUUID(), 1, 2, ATTEMPTED_AT.plusMillis(1), DeliveryOutcome.RETRYABLE_FAILURE, 503, "HTTP_FAILURE");
             EndpointHealth insertedEndpointHealth = EndpointHealthFixtures.health(endpointHealthKey, 1L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 1, 0, List.of(withoutOptionalFields));
-            EndpointHealth replacedEndpointHealth = EndpointHealthFixtures.health(endpointHealthKey, 2L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 2, 0, List.of(withoutOptionalFields, withOptionalFields));
+            // The run started before the oldest retained signal, so the stored value cannot come from the signals.
+            Instant failingSince = ATTEMPTED_AT.minus(Duration.ofHours(30));
+            EndpointHealth replacedEndpointHealth = new EndpointHealth(endpointHealthKey, 2L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, ATTEMPTED_AT.plusMillis(1), failingSince, 2, 0, List.of(withoutOptionalFields, withOptionalFields));
+            EndpointHealth recoveredEndpointHealth = healthyRecord(endpointHealthKey, 3L);
             Assertions.assertThat(endpointHealthRepository.findByKey(endpointHealthKey)).isEmpty();
 
             Assertions.assertThat(endpointHealthRepository.insertIfAbsent(insertedEndpointHealth)).isTrue();
@@ -63,7 +66,11 @@ class EndpointHealthIntegrationTests {
 
             Assertions.assertThat(endpointHealthRepository.replace(replacedEndpointHealth, 1L)).isTrue();
             Assertions.assertThat(endpointHealthRepository.findByKey(endpointHealthKey)).contains(replacedEndpointHealth);
-            Assertions.assertThat(cassandraTestRows.healthRow(endpointHealthKey)).containsEntry("ttl", null);
+            Assertions.assertThat(cassandraTestRows.healthRow(endpointHealthKey)).containsEntry("ttl", null).containsEntry("failing_since", failingSince);
+
+            Assertions.assertThat(endpointHealthRepository.replace(recoveredEndpointHealth, 2L)).isTrue();
+            Assertions.assertThat(endpointHealthRepository.findByKey(endpointHealthKey)).contains(recoveredEndpointHealth);
+            Assertions.assertThat(cassandraTestRows.healthRow(endpointHealthKey)).containsEntry("failing_since", null);
         }
     }
 
@@ -304,25 +311,29 @@ class EndpointHealthIntegrationTests {
     @Test
     void failsForNewAndDuplicateAttemptsWithoutChangingAnInconsistentRecord() {
         try (ConfigurableApplicationContext applicationContext = LiveTestApplication.start("30d")) {
-            EndpointHealthRepository endpointHealthRepository = applicationContext.getBean(EndpointHealthRepository.class);
-            DeliveryAttemptPersistenceService deliveryAttemptPersistenceService = applicationContext.getBean(DeliveryAttemptPersistenceService.class);
-            CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
             String storedSignal = StringUtils.substringBetween(signalsLiteral(Map.of()), "[", "]");
-            List<String> mutations = List.of("consecutive_failures = -1", "state = 'UNHEALTHY'", "transitioned_at = '2026-01-01T12:00:00.124Z'", "signals = [" + storedSignal + ", " + storedSignal + "]");
-
-            for (String mutation : mutations) {
-                EndpointHealthKey endpointHealthKey = newKey();
-                Assertions.assertThat(endpointHealthRepository.insertIfAbsent(healthyRecord(endpointHealthKey, 1L))).isTrue();
-                cassandraTestRows.mutateHealth(endpointHealthKey, mutation);
-                Map<String, Object> inconsistentRow = cassandraTestRows.healthRow(endpointHealthKey);
-                EndpointHealthSignal duplicateEndpointHealthSignal = endpointHealthRepository.findByKey(endpointHealthKey).orElseThrow().signals().getLast();
-                EndpointHealthSignal newEndpointHealthSignal = signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(1), DeliveryOutcome.SUCCEEDED);
-
-                for (EndpointHealthSignal endpointHealthSignal : List.of(newEndpointHealthSignal, duplicateEndpointHealthSignal)) {
-                    assertNotConfirmed(mutation, () -> deliveryAttemptPersistenceService.persist(attempt(endpointHealthKey, endpointHealthSignal)));
-                    Assertions.assertThat(cassandraTestRows.healthRow(endpointHealthKey)).as(mutation).isEqualTo(inconsistentRow);
-                }
+            for (String mutation : List.of("consecutive_failures = -1", "state = 'UNHEALTHY'", "transitioned_at = '2026-01-01T12:00:00.124Z'", "signals = [" + storedSignal + ", " + storedSignal + "]", "failing_since = '2026-01-01T12:00:00.123Z'")) {
+                assertInconsistent(applicationContext, healthyRecord(newKey(), 1L), mutation);
             }
+            for (String mutation : List.of("failing_since = null", "failing_since = '2026-01-01T12:00:00.124Z'")) {
+                assertInconsistent(applicationContext, EndpointHealthFixtures.health(newKey(), 1L, EndpointHealthState.DEGRADED, ATTEMPTED_AT, 1, 0, List.of(signal(new UUID(0L, 1L), 0, 1, ATTEMPTED_AT, DeliveryOutcome.RETRYABLE_FAILURE))), mutation);
+            }
+        }
+    }
+
+    private static void assertInconsistent(ConfigurableApplicationContext applicationContext, EndpointHealth endpointHealth, String mutation) {
+        EndpointHealthRepository endpointHealthRepository = applicationContext.getBean(EndpointHealthRepository.class);
+        CassandraTestRows cassandraTestRows = LiveTestApplication.rows(applicationContext);
+        EndpointHealthKey endpointHealthKey = endpointHealth.endpointHealthKey();
+        Assertions.assertThat(endpointHealthRepository.insertIfAbsent(endpointHealth)).isTrue();
+        cassandraTestRows.mutateHealth(endpointHealthKey, mutation);
+        Map<String, Object> inconsistentRow = cassandraTestRows.healthRow(endpointHealthKey);
+        EndpointHealthSignal duplicateEndpointHealthSignal = endpointHealthRepository.findByKey(endpointHealthKey).orElseThrow().signals().getLast();
+        EndpointHealthSignal newEndpointHealthSignal = signal(UUID.randomUUID(), 0, 1, ATTEMPTED_AT.plusSeconds(1), DeliveryOutcome.SUCCEEDED);
+
+        for (EndpointHealthSignal endpointHealthSignal : List.of(newEndpointHealthSignal, duplicateEndpointHealthSignal)) {
+            assertNotConfirmed(mutation, () -> applicationContext.getBean(DeliveryAttemptPersistenceService.class).persist(attempt(endpointHealthKey, endpointHealthSignal)));
+            Assertions.assertThat(cassandraTestRows.healthRow(endpointHealthKey)).as(mutation).isEqualTo(inconsistentRow);
         }
     }
 

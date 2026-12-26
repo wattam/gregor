@@ -27,12 +27,15 @@ public class DeliveryAttemptPersistenceService {
     private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final EndpointHealthService endpointHealthService;
     private final EndpointCircuitBreakerService endpointCircuitBreakerService;
+    private final AutomaticLifecycleService automaticLifecycleService;
 
     public void persist(DeliveryAttempt deliveryAttempt) {
         DeliveryAttemptKey deliveryAttemptKey = new DeliveryAttemptKey(parseId(deliveryAttempt.getTenantId()), parseId(deliveryAttempt.getEventId()), parseId(deliveryAttempt.getEndpointId()), deliveryAttempt.getReplayCount(), deliveryAttempt.getAttemptNumber());
         gregor.entity.DeliveryAttempt storedDeliveryAttempt = this.deliveryAttemptRepository.insertIfAbsent(new gregor.entity.DeliveryAttempt(deliveryAttemptKey, parseId(deliveryAttempt.getAttemptId()), deliveryAttempt.getEventType(), DeliveryOutcome.valueOf(deliveryAttempt.getOutcome().name()), deliveryAttempt.getHttpStatus(), deliveryAttempt.getLatencyMs(), deliveryAttempt.getAttemptedAt(), mapDetails(deliveryAttempt.getDetails()), deliveryAttempt.getRetryCount(), deliveryAttempt.getGenerationStartAttemptCount(), deliveryAttempt.getDeadLettered()));
         this.endpointHealthService.project(storedDeliveryAttempt);
-        this.endpointCircuitBreakerService.evaluate(new EndpointHealthKey(storedDeliveryAttempt.tenantId(), storedDeliveryAttempt.endpointId()));
+        EndpointHealthKey endpointHealthKey = new EndpointHealthKey(storedDeliveryAttempt.tenantId(), storedDeliveryAttempt.endpointId());
+        this.endpointCircuitBreakerService.evaluate(endpointHealthKey);
+        this.automaticLifecycleService.evaluate(endpointHealthKey);
     }
 
     private static UUID parseId(String id) {

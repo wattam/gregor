@@ -53,3 +53,7 @@ gregor:
             cooldown: 1m
             half-open-success-threshold: 1
             half-open-maximum-probes: 1
+        automatic-disablement:
+            enabled: false
+            failure-threshold: 20
+            failure-period: 24h

@@ -37,6 +37,10 @@ gregor:
             cooldown: ${WEBHOOK_CIRCUIT_BREAKER_COOLDOWN:1m}
             half-open-success-threshold: ${WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_SUCCESS_THRESHOLD:1}
             half-open-maximum-probes: ${WEBHOOK_CIRCUIT_BREAKER_HALF_OPEN_MAXIMUM_PROBES:1}
+        automatic-disablement:
+            enabled: ${WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED:false}
+            failure-threshold: ${WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_THRESHOLD:20}
+            failure-period: ${WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_PERIOD:24h}
         lifecycle:
             writes-enabled: ${WEBHOOK_LIFECYCLE_WRITES_ENABLED:false}
 

@@ -4,6 +4,7 @@ import gregor.config.OfflineKafkaTest;
 import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
 import gregor.entity.EndpointHealthState;
+import gregor.entity.EndpointLifecycleActorType;
 import gregor.entity.EndpointLifecycleState;
 import gregor.entity.EndpointLifecycleTransition;
 import gregor.entity.EndpointLifecycleTransitionFixtures;
@@ -32,6 +33,7 @@ import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -110,6 +112,31 @@ class EndpointLifecycleControllerTests {
                         "httpStatus": 503,
                         "failureType": "HTTP_FAILURE"
                     }]
+                }
+                """);
+    }
+
+    @Test
+    void inspectsAnAutomaticDisablementWithItsSystemActorAndReason() throws Exception {
+        String reason = "Sustained failure: 20 consecutive retained failures. Failure period: 2026-01-01T12:00:00Z to 2026-01-02T12:00:00Z.";
+        Mockito.when(this.endpointLifecycleRepository.findLatest(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(new EndpointLifecycleTransition(ENDPOINT_HEALTH_KEY, 1L, EndpointLifecycleTransitionFixtures.TRANSITION_ID, EndpointLifecycleState.ENABLED, EndpointLifecycleState.AUTOMATICALLY_DISABLED, "gregor", EndpointLifecycleActorType.SYSTEM, reason, Instant.parse("2026-01-02T12:00:05Z"))));
+
+        this.assertJson(this.perform(MockMvcRequestBuilders.get(RECORD_PATH)), """
+                {
+                    "tenantId": "00000000-0000-0000-0000-000000000001",
+                    "endpointId": "00000000-0000-0000-0000-000000000002",
+                    "state": "AUTOMATICALLY_DISABLED",
+                    "revision": 1,
+                    "latestTransition": {
+                        "transitionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                        "fromState": "ENABLED",
+                        "actor": "gregor",
+                        "actorType": "SYSTEM",
+                        "reason": "Sustained failure: 20 consecutive retained failures. Failure period: 2026-01-01T12:00:00Z to 2026-01-02T12:00:00Z.",
+                        "transitionedAt": "2026-01-02T12:00:05Z"
+                    },
+                    "recentFailuresStatus": "NO_RECORD",
+                    "recentFailures": []
                 }
                 """);
     }

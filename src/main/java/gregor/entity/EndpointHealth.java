@@ -1,9 +1,12 @@
 package gregor.entity;
 
+import org.jspecify.annotations.Nullable;
+
 import java.time.Instant;
 import java.util.List;
 
-public record EndpointHealth(EndpointHealthKey endpointHealthKey, long revision, EndpointHealthState state, Instant transitionedAt, Instant newestAttemptedAt, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> signals) {
+// Failing since is the start of the current failure run, and is null when the newest signal is a success.
+public record EndpointHealth(EndpointHealthKey endpointHealthKey, long revision, EndpointHealthState state, Instant transitionedAt, Instant newestAttemptedAt, @Nullable Instant failingSince, int consecutiveFailures, int consecutiveSuccesses, List<EndpointHealthSignal> signals) {
 
     private static final int MAXIMUM_RECENT_FAILURES = 10;
 

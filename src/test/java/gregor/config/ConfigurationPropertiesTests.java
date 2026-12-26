@@ -1,5 +1,6 @@
 package gregor.config;
 
+import gregor.config.properties.AutomaticDisablementProperties;
 import gregor.config.properties.CassandraStoreProperties;
 import gregor.config.properties.CircuitBreakerProperties;
 import gregor.config.properties.KafkaConcurrencyProperties;
@@ -7,6 +8,7 @@ import gregor.config.properties.KafkaConsumerProperties;
 import gregor.config.properties.KafkaTopicProperties;
 import gregor.config.properties.LifecycleProperties;
 import gregor.config.properties.WebhookProperties;
+import gregor.service.AutomaticLifecyclePolicy;
 import gregor.service.DeadLetterRetention;
 import org.apache.commons.lang3.Strings;
 import org.assertj.core.api.Assertions;
@@ -65,6 +67,7 @@ class ConfigurationPropertiesTests {
             Assertions.assertThat(assertableApplicationContext.getStartupFailure()).isNull();
             Assertions.assertThat(assertableApplicationContext.getBean(WebhookProperties.class).maximumAttempts()).isEqualTo(4);
             Assertions.assertThat(assertableApplicationContext.getBean(CircuitBreakerProperties.class)).isEqualTo(new CircuitBreakerProperties(5, Duration.ofHours(24), Duration.ofMinutes(1), 1, 1));
+            Assertions.assertThat(assertableApplicationContext.getBean(AutomaticDisablementProperties.class)).isEqualTo(new AutomaticDisablementProperties(false, 20, Duration.ofHours(24)));
             Assertions.assertThat(assertableApplicationContext.getBean(LifecycleProperties.class).writesEnabled()).isFalse();
             KafkaConsumerProperties kafkaConsumerProperties = assertableApplicationContext.getBean(KafkaConsumerProperties.class);
             Assertions.assertThat(kafkaConsumerProperties.maxPollIntervalMs()).isEqualTo(4_500_000);
@@ -165,6 +168,58 @@ class ConfigurationPropertiesTests {
     @ValueSource(strings = {"", "nonsense"})
     void rejectsEmptyOrMalformedLifecycleWritesOverrides(String value) {
         this.withInvalidEnvironmentOverride("WEBHOOK_LIFECYCLE_WRITES_ENABLED", value).run(context -> Assertions.assertThat(context.getStartupFailure()).hasStackTraceContaining("gregor.webhook.lifecycle"));
+    }
+
+    @Test
+    void bindsAutomaticDisablementEnvironmentOverrides() {
+        this.applicationContextRunner.withInitializer(context -> addEnvironmentOverrides(context.getEnvironment(), Map.of("WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED", "true", "WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_THRESHOLD", "7", "WEBHOOK_AUTOMATIC_DISABLEMENT_FAILURE_PERIOD", "2h"))).run(context -> Assertions.assertThat(context.getBean(AutomaticDisablementProperties.class)).isEqualTo(new AutomaticDisablementProperties(true, 7, Duration.ofHours(2))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 1ms, PT0.001S", "100, 30d, PT720H"})
+    void acceptsAutomaticDisablementSettingsAtTheirBounds(int failureThreshold, String failurePeriod, Duration expectedFailurePeriod) {
+        this.applicationContextRunner.withPropertyValues("gregor.webhook.automatic-disablement.failure-threshold=" + failureThreshold, "gregor.webhook.automatic-disablement.failure-period=" + failurePeriod).run(context -> Assertions.assertThat(context.getBean(AutomaticDisablementProperties.class)).isEqualTo(new AutomaticDisablementProperties(false, failureThreshold, expectedFailurePeriod)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"failure-threshold, 0, failureThreshold", "failure-threshold, 101, failureThreshold", "failure-period, 0ms, failurePeriod", "failure-period, 2592000001ms, failurePeriod", "failure-period, PT0.0015S, failurePeriodInWholeMilliseconds"})
+    void rejectsInvalidAutomaticDisablementSettingsWhetherOrNotTheFeatureIsEnabled(String property, String value, String field) {
+        for (boolean enabled : new boolean[]{false, true}) {
+            this.invalidPropertiesApplicationContextRunner.withPropertyValues("gregor.webhook.automatic-disablement.enabled=" + enabled, "gregor.webhook.automatic-disablement." + property + "=" + value).run(context -> assertInvalidField(context.getStartupFailure(), field));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"failure-threshold=20, failurePeriod", "failure-period=24h, failureThreshold"})
+    void requiresBothAutomaticDisablementLimits(String presentSetting, String missingField) {
+        new ApplicationContextRunner(ExpectedStartupFailureContext::new).withInitializer(context -> context.getEnvironment().getPropertySources().remove("systemEnvironment")).withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class, ValidationAutoConfiguration.class)).withUserConfiguration(AutomaticDisablementPropertiesConfiguration.class).withPropertyValues("gregor.webhook.automatic-disablement." + presentSetting).run(context -> assertInvalidField(context.getStartupFailure(), missingField));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "nonsense"})
+    void rejectsEmptyOrMalformedAutomaticDisablementOverrides(String value) {
+        this.withInvalidEnvironmentOverride("WEBHOOK_AUTOMATIC_DISABLEMENT_ENABLED", value).run(context -> Assertions.assertThat(context.getStartupFailure()).hasStackTraceContaining("gregor.webhook.automatic-disablement"));
+    }
+
+    // Lifecycle writes stay at their default, which is off.
+    @ParameterizedTest
+    @CsvSource({"true, 30, 30", "true, 31, 30", "false, 20, 30"})
+    void startsWhenTheAutomaticThresholdCoversTheBreakerThresholdOrTheFeatureIsOff(boolean enabled, int automaticFailureThreshold, int breakerFailureThreshold) {
+        this.applicationContextRunner.withUserConfiguration(AutomaticLifecyclePolicy.class).withPropertyValues(thresholds(enabled, automaticFailureThreshold, breakerFailureThreshold)).run(context -> {
+            Assertions.assertThat(context).hasNotFailed();
+            Assertions.assertThat(context.getBean(LifecycleProperties.class).writesEnabled()).isFalse();
+            Assertions.assertThat(context.getBean(AutomaticLifecyclePolicy.class).isEnabled()).isEqualTo(enabled);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {20, 29})
+    void rejectsAnEnabledAutomaticThresholdBelowTheBreakerThreshold(int automaticFailureThreshold) {
+        this.invalidPropertiesApplicationContextRunner.withUserConfiguration(AutomaticLifecyclePolicy.class).withPropertyValues(thresholds(true, automaticFailureThreshold, 30)).run(context -> Assertions.assertThat(context.getStartupFailure()).hasRootCauseMessage("Automatic disablement failure-threshold must be at least the circuit breaker failure-threshold"));
+    }
+
+    private static String[] thresholds(boolean enabled, int automaticFailureThreshold, int breakerFailureThreshold) {
+        return new String[]{"gregor.webhook.automatic-disablement.enabled=" + enabled, "gregor.webhook.automatic-disablement.failure-threshold=" + automaticFailureThreshold, "gregor.webhook.circuit-breaker.failure-threshold=" + breakerFailureThreshold};
     }
 
     @Test
@@ -365,10 +420,14 @@ class ConfigurationPropertiesTests {
     private static class CircuitBreakerPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(AutomaticDisablementProperties.class)
+    private static class AutomaticDisablementPropertiesConfiguration {}
+
+    @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(KafkaTopicProperties.class)
     private static class KafkaTopicPropertiesConfiguration {}
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties({WebhookProperties.class, CircuitBreakerProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, LifecycleProperties.class, CassandraStoreProperties.class})
+    @EnableConfigurationProperties({WebhookProperties.class, CircuitBreakerProperties.class, AutomaticDisablementProperties.class, KafkaConcurrencyProperties.class, KafkaConsumerProperties.class, KafkaTopicProperties.class, LifecycleProperties.class, CassandraStoreProperties.class})
     private static class PropertiesConfiguration {}
 }
