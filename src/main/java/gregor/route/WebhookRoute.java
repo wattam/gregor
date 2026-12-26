@@ -6,6 +6,7 @@ import gregor.avro.WebhookEvent;
 import gregor.config.properties.KafkaConcurrencyProperties;
 import gregor.dto.RetryPublication;
 import gregor.dto.RetryTier;
+import gregor.dto.WebhookDeferral;
 import gregor.dto.WebhookRouteMessage;
 import gregor.service.WebhookDeferralService;
 import gregor.service.WebhookService;
@@ -111,7 +112,7 @@ public class WebhookRoute extends BaseRoute {
 
     private void planDeferral(Exchange exchange) throws InvalidPayloadException {
         WebhookRouteMessage webhookRouteMessage = exchange.getMessage().getMandatoryBody(WebhookRouteMessage.class);
-        this.webhookDeferralService.planDeferral(webhookRouteMessage).ifPresent(retryPublication -> exchange.setProperty(DEFERRAL_PROPERTY, retryPublication));
+        this.webhookDeferralService.planDeferral(webhookRouteMessage).ifPresent(webhookDeferral -> exchange.setProperty(DEFERRAL_PROPERTY, webhookDeferral));
     }
 
     private boolean isDeferred(Exchange exchange) {
@@ -119,7 +120,7 @@ public class WebhookRoute extends BaseRoute {
     }
 
     private void publishDeferral(Exchange exchange) throws NoSuchPropertyException {
-        this.webhookDeferralService.publishDeferral(ExchangeHelper.getMandatoryProperty(exchange, DEFERRAL_PROPERTY, RetryPublication.class));
+        this.webhookDeferralService.publishDeferral(ExchangeHelper.getMandatoryProperty(exchange, DEFERRAL_PROPERTY, WebhookDeferral.class));
     }
 
     private void prepareAttemptPublication(Exchange exchange) throws InvalidPayloadException {

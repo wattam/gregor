@@ -1,6 +1,6 @@
 # Webhook Delivery Service: Build Phases
 
-This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3F are implemented and are kept
+This document is the complete implementation roadmap for the webhook delivery service. Phase 1, Phases 2A through 2J, and Phases 3A through 3G are implemented and are kept
 whole. Every remaining phase is broken into the smallest dependency-ordered increment that still has a useful, independently testable
 boundary and its own completion gate. Phase 6 stays one release unit because splitting it would advertise an ordering guarantee that does
 not hold yet. Completing groundwork or an isolated test suite does not mark an increment as implemented.
@@ -26,7 +26,8 @@ not hold yet. Completing groundwork or an isolated test suite does not mark an i
 | Phase 3D            | Implemented                        | Phase 3C                                                            |
 | Phase 3E            | Implemented                        | Phase 3D                                                            |
 | Phase 3F            | Implemented                        | Phase 3E                                                            |
-| Phase 3G through 3J | Planned                            | Phase 3F; subphases in listed order                                 |
+| Phase 3G            | Implemented                        | Phase 3F                                                            |
+| Phase 3H through 3J | Planned                            | Phase 3G; subphases in listed order                                 |
 | Phase 4A through 4B | Planned                            | Stable Phase 2 event contract; can proceed in parallel with Phase 3 |
 | Phase 5A through 5R | Planned                            | Phases 2 through 4; subphases in listed order                       |
 | Phase 6             | Planned as one release unit        | Phases 2, 3, and 5                                                  |
@@ -538,21 +539,33 @@ Endpoint lifecycle state is durable, operator-controllable, and auditable, while
 - The counter `gregor.endpoint.lifecycle.transitions` and one `INFO` line record each confirmed transition on a best-effort basis.
 - No delivery decision reads lifecycle state.
 
-### Phase 3G: Disabled-endpoint delivery semantics
+### Phase 3G: Disabled-endpoint delivery semantics (IMPLEMENTED)
 
 **Goal:** Apply disablement consistently to initial delivery, delayed retries, and replay.
 
 #### Tasks
 
-- [ ] Define what happens to initial events, delayed retries, and replays received while an endpoint is disabled.
-- [ ] Enforce that decision before HTTP delivery so a disabled endpoint receives no request.
-- [ ] Define and implement whether re-enabling releases waiting work automatically or requires operator replay.
-- [ ] Keep retry-budget, dead-letter, and audit semantics explicit for disabled-endpoint deferrals.
-- [ ] Test disablement during in-flight retries, re-enable release behavior, replay into a disabled endpoint, and restart mid-deferral.
+- [x] Define what happens to initial events, delayed retries, and replays received while an endpoint is disabled.
+- [x] Enforce that decision before HTTP delivery so a disabled endpoint receives no request.
+- [x] Define and implement whether re-enabling releases waiting work automatically or requires operator replay.
+- [x] Keep retry-budget, dead-letter, and audit semantics explicit for disabled-endpoint deferrals.
+- [x] Test disablement during in-flight retries, re-enable release behavior, replay into a disabled endpoint, and restart mid-deferral.
 
 #### Completion gate
 
 Disablement is consistently applied to initial delivery, retries, and replay, with a defined and tested release path after re-enabling.
+
+#### Status notes
+
+- The shared delivery path reads lifecycle state once at `LOCAL_QUORUM`, before the breaker, for initial, retry, and replayed deliveries. `gregor.webhook.lifecycle.writes-enabled` does not affect enforcement.
+- `MANUALLY_DISABLED` and `AUTOMATICALLY_DISABLED` defer the event for 10 minutes to `webhook-events-retry-10m` without an HTTP request. `ENABLED`, `RECOVERING`, and an absent record continue to the breaker check.
+- A failed read or an invalid current row defers the event for 1 minute to `webhook-events-retry-1m` with one `WARN` line. A Cassandra outage therefore pauses delivery for every endpoint.
+- A non-UUID tenant or endpoint ID skips the lifecycle read and keeps the existing breaker behavior.
+- Re-enabling releases waiting events automatically when their stored `nextEligibleAt` is reached. No operator replay is needed. Breaker rules still apply.
+- A deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt record, and never publishes a dead letter. There is no deferral limit.
+- Ingest and replay still return `202` for a disabled endpoint.
+- There is no second check before HTTP. A delivery that passed the check before the disablement can still send its request, and its result is processed normally.
+- The counter `gregor.webhook.delivery.deferrals` and its `INFO` line include the reason `CIRCUIT_BREAKER`, `ENDPOINT_DISABLED`, or `LIFECYCLE_UNCONFIRMED`.
 
 ### Phase 3H: Automatic disablement after sustained failure
 

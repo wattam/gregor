@@ -6,22 +6,29 @@ import gregor.component.WebhookDeferralRecorder;
 import gregor.component.WebhookEventPublisher;
 import gregor.config.CircuitBreakerPropertiesFixtures;
 import gregor.config.WebhookPropertiesFixtures;
+import gregor.dto.DeferralReason;
 import gregor.dto.RetryPublication;
+import gregor.dto.WebhookDeferral;
 import gregor.dto.WebhookRouteMessage;
 import gregor.entity.EndpointCircuitBreaker;
 import gregor.entity.EndpointCircuitBreakerFixtures;
 import gregor.entity.EndpointHealthFixtures;
 import gregor.entity.EndpointHealthKey;
+import gregor.entity.EndpointLifecycleState;
+import gregor.entity.EndpointLifecycleTransitionFixtures;
 import gregor.entity.EndpointProbeClaimFixtures;
 import gregor.exception.CircuitBreakerReadInterruptedException;
+import gregor.exception.EndpointLifecycleReadInterruptedException;
 import gregor.exception.ProbeClaimInterruptedException;
 import gregor.repository.EndpointCircuitBreakerRepository;
+import gregor.repository.EndpointLifecycleRepository;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -42,12 +49,13 @@ class WebhookDeferralServiceTests {
     private static final Instant OPEN_UNTIL = Instant.parse("2026-01-01T12:00:30Z");
     private static final WebhookEvent INITIAL_WEBHOOK_EVENT = event(0, 0, 0, 0, null, null);
 
+    private final EndpointLifecycleRepository endpointLifecycleRepository = Mockito.mock(EndpointLifecycleRepository.class);
     private final EndpointCircuitBreakerRepository endpointCircuitBreakerRepository = Mockito.mock(EndpointCircuitBreakerRepository.class);
     private final WebhookEventPublisher webhookEventPublisher = Mockito.mock(WebhookEventPublisher.class);
     private final WebhookDeferralRecorder webhookDeferralRecorder = Mockito.mock(WebhookDeferralRecorder.class);
     private final EndpointProbeRecorder endpointProbeRecorder = Mockito.mock(EndpointProbeRecorder.class);
     private final Clock clock = Mockito.mock(Clock.class);
-    private final WebhookDeferralService webhookDeferralService = new WebhookDeferralService(this.endpointCircuitBreakerRepository, new EndpointProbeClaimService(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, CircuitBreakerPropertiesFixtures.create(), WebhookPropertiesFixtures.create(), this.clock), this.webhookEventPublisher, this.webhookDeferralRecorder, this.clock);
+    private final WebhookDeferralService webhookDeferralService = new WebhookDeferralService(this.endpointLifecycleRepository, this.endpointCircuitBreakerRepository, new EndpointProbeClaimService(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, CircuitBreakerPropertiesFixtures.create(), WebhookPropertiesFixtures.create(), this.clock), this.webhookEventPublisher, this.webhookDeferralRecorder, this.clock);
 
     @AfterEach
     void clearInterruption() {
@@ -84,21 +92,26 @@ class WebhookDeferralServiceTests {
         this.returnBreaker(openUntil);
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT.plusNanos(999_999));
 
-        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).hasValueSatisfying(retryPublication -> {
+        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).hasValueSatisfying(webhookDeferral -> {
+            RetryPublication retryPublication = webhookDeferral.retryPublication();
             Assertions.assertThat(retryPublication.topic()).isEqualTo(expectedTopic);
             Assertions.assertThat(retryPublication.webhookEvent().getNextEligibleAt()).isEqualTo(expectedNextEligibleAt).isBeforeOrEqualTo(openUntil);
         });
     }
 
     @Test
-    void usesOneClockReadingForTheStateAndTheDestination() {
+    void readsTheClockOnceBeforeTheLifecycleAndBreakerReads() {
         this.returnBreaker(OPEN_UNTIL);
         Mockito.when(this.clock.instant()).thenReturn(OPEN_UNTIL.minusMillis(1), OPEN_UNTIL.plusSeconds(60));
 
-        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).contains(new RetryPublication("webhook-events-retry-1m", WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setNextEligibleAt(OPEN_UNTIL).build()));
+        this.assertDeferred("webhook-events-retry-1m", OPEN_UNTIL);
 
+        InOrder inOrder = Mockito.inOrder(this.clock, this.endpointLifecycleRepository, this.endpointCircuitBreakerRepository);
+        inOrder.verify(this.clock).instant();
+        inOrder.verify(this.endpointLifecycleRepository).findCurrent(ENDPOINT_HEALTH_KEY);
+        inOrder.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
+        inOrder.verifyNoMoreInteractions();
         Mockito.verify(this.clock).instant();
-        Mockito.verifyNoMoreInteractions(this.clock);
     }
 
     @ParameterizedTest
@@ -187,9 +200,9 @@ class WebhookDeferralServiceTests {
         }
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
 
-        Optional<RetryPublication> retryPublication = this.plan(event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, nextEligibleAt, replayCommandId));
+        Optional<WebhookDeferral> webhookDeferral = this.plan(event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, nextEligibleAt, replayCommandId));
 
-        Assertions.assertThat(retryPublication).contains(new RetryPublication("webhook-events-retry-1m", event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, deferredUntil, replayCommandId)));
+        Assertions.assertThat(webhookDeferral).contains(new WebhookDeferral(DeferralReason.CIRCUIT_BREAKER, new RetryPublication("webhook-events-retry-1m", event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, deferredUntil, replayCommandId))));
     }
 
     @Test
@@ -214,43 +227,101 @@ class WebhookDeferralServiceTests {
 
         Mockito.verify(this.webhookDeferralRecorder).recordUnreadableState(webhookEvent);
         Mockito.verifyNoMoreInteractions(this.webhookDeferralRecorder);
-        Mockito.verifyNoInteractions(this.endpointCircuitBreakerRepository);
+        Mockito.verifyNoInteractions(this.endpointLifecycleRepository, this.endpointCircuitBreakerRepository);
     }
 
     @ParameterizedTest
-    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
-    void failsAnInterruptedReadWithoutAReport(boolean interruptedBeforeRead, boolean readFails) {
+    @ValueSource(booleans = {false, true})
+    void failsAnInterruptedReadWithoutAReport(boolean readFails) {
         Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
         Mockito.when(this.endpointCircuitBreakerRepository.findCurrentByKey(ENDPOINT_HEALTH_KEY)).thenAnswer(_ -> {
-            if (!interruptedBeforeRead) {
-                Thread.currentThread().interrupt();
-            }
+            Thread.currentThread().interrupt();
             if (readFails) {
                 throw new IllegalStateException("Endpoint circuit breaker read failed");
             }
             return Optional.of(EndpointCircuitBreakerFixtures.open(ENDPOINT_HEALTH_KEY, 1L, OPENED_AT, OPEN_UNTIL));
         });
+
+        this.assertInterrupted(INITIAL_WEBHOOK_EVENT, CircuitBreakerReadInterruptedException.class, "Circuit breaker read was interrupted");
+    }
+
+    @Test
+    void failsAnInterruptedDeliveryWithoutAReportForAnIdentityThatIsNotAUuid() {
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
+        Thread.currentThread().interrupt();
+
+        this.assertInterrupted(WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setEndpointId("endpoint-1").build(), CircuitBreakerReadInterruptedException.class, "Circuit breaker read was interrupted");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void failsAnInterruptedLifecycleReadWithoutAReportOrABreakerRead(boolean interruptedBeforeRead, boolean readFails) {
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
+        Mockito.when(this.endpointLifecycleRepository.findCurrent(ENDPOINT_HEALTH_KEY)).thenAnswer(_ -> {
+            if (!interruptedBeforeRead) {
+                Thread.currentThread().interrupt();
+            }
+            if (readFails) {
+                throw new IllegalStateException("Endpoint lifecycle read failed");
+            }
+            return Optional.of(EndpointLifecycleTransitionFixtures.transition(1L, EndpointLifecycleState.ENABLED, EndpointLifecycleState.MANUALLY_DISABLED));
+        });
         if (interruptedBeforeRead) {
             Thread.currentThread().interrupt();
         }
 
-        Throwable throwable = Assertions.catchThrowable(() -> this.plan(INITIAL_WEBHOOK_EVENT));
-        boolean interrupted = Thread.interrupted();
+        this.assertInterrupted(INITIAL_WEBHOOK_EVENT, EndpointLifecycleReadInterruptedException.class, "Endpoint lifecycle read was interrupted");
+        Mockito.verifyNoInteractions(this.endpointCircuitBreakerRepository);
+    }
 
-        Assertions.assertThat(throwable).isExactlyInstanceOf(CircuitBreakerReadInterruptedException.class).hasMessage("Circuit breaker read was interrupted").hasNoCause();
-        Assertions.assertThat(interrupted).isTrue();
-        Mockito.verifyNoInteractions(this.webhookEventPublisher, this.webhookDeferralRecorder);
+    // The clock has a sub-millisecond part, so each eligibility shows the truncation.
+    @ParameterizedTest
+    @CsvSource({"MANUALLY_DISABLED, 0, 0, 0, 0, , ", "AUTOMATICALLY_DISABLED, 3, 3, 0, 0, 2026-01-01T11:59:00Z, ", "MANUALLY_DISABLED, 0, 4, 1, 4, , 00000000-0000-0000-0000-000000000077"})
+    void defersADisabledEndpointForTenMinutesWithoutABreakerRead(EndpointLifecycleState endpointLifecycleState, int retryCount, int deliveryAttemptCount, int replayCount, int generationStartAttemptCount, Instant nextEligibleAt, String replayCommandId) {
+        this.returnLifecycleState(endpointLifecycleState);
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT.plusNanos(123_999_999));
+
+        Assertions.assertThat(this.plan(event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, nextEligibleAt, replayCommandId))).contains(new WebhookDeferral(DeferralReason.ENDPOINT_DISABLED, new RetryPublication("webhook-events-retry-10m", event(retryCount, deliveryAttemptCount, replayCount, generationStartAttemptCount, Instant.parse("2026-01-01T12:10:00.123Z"), replayCommandId))));
+
+        Mockito.verify(this.clock).instant();
+        Mockito.verifyNoInteractions(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder, this.webhookDeferralRecorder);
+    }
+
+    @Test
+    void defersUnconfirmedLifecycleStateForOneMinuteWithOneReportAndWithoutABreakerRead() {
+        WebhookEvent webhookEvent = event(2, 6, 1, 4, Instant.parse("2026-01-01T11:59:00Z"), "00000000-0000-0000-0000-000000000077");
+        Mockito.when(this.endpointLifecycleRepository.findCurrent(ENDPOINT_HEALTH_KEY)).thenThrow(new IllegalStateException("Endpoint lifecycle read failed"));
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT.plusNanos(123_999_999));
+
+        Assertions.assertThat(this.plan(webhookEvent)).contains(new WebhookDeferral(DeferralReason.LIFECYCLE_UNCONFIRMED, new RetryPublication("webhook-events-retry-1m", WebhookEvent.newBuilder(webhookEvent).setNextEligibleAt(Instant.parse("2026-01-01T12:01:00.123Z")).build())));
+
+        Mockito.verify(this.clock).instant();
+        Mockito.verify(this.webhookDeferralRecorder).recordUnconfirmedLifecycle(webhookEvent);
+        Mockito.verifyNoMoreInteractions(this.webhookDeferralRecorder);
+        Mockito.verifyNoInteractions(this.endpointCircuitBreakerRepository, this.endpointProbeRecorder);
+    }
+
+    // The other breaker tests cover an endpoint without a lifecycle record.
+    @ParameterizedTest
+    @EnumSource(names = {"ENABLED", "RECOVERING"})
+    void appliesTheBreakerRulesWhenLifecycleStatePermitsDelivery(EndpointLifecycleState endpointLifecycleState) {
+        this.returnLifecycleState(endpointLifecycleState);
+        this.returnBreaker(OPEN_UNTIL);
+        Mockito.when(this.clock.instant()).thenReturn(DECIDED_AT);
+
+        this.assertDeferred("webhook-events-retry-1m", OPEN_UNTIL);
+        this.verifyOneCurrentRead();
     }
 
     @Test
     void recordsADeferralAfterItsPublication() {
-        RetryPublication retryPublication = new RetryPublication("webhook-events-retry-10m", INITIAL_WEBHOOK_EVENT);
+        WebhookDeferral webhookDeferral = new WebhookDeferral(DeferralReason.ENDPOINT_DISABLED, new RetryPublication("webhook-events-retry-10m", INITIAL_WEBHOOK_EVENT));
 
-        this.webhookDeferralService.publishDeferral(retryPublication);
+        this.webhookDeferralService.publishDeferral(webhookDeferral);
 
         InOrder inOrder = Mockito.inOrder(this.webhookEventPublisher, this.webhookDeferralRecorder);
         inOrder.verify(this.webhookEventPublisher).publish("webhook-events-retry-10m", INITIAL_WEBHOOK_EVENT);
-        inOrder.verify(this.webhookDeferralRecorder).recordDeferral(retryPublication);
+        inOrder.verify(this.webhookDeferralRecorder).recordDeferral(webhookDeferral);
         inOrder.verifyNoMoreInteractions();
     }
 
@@ -258,7 +329,7 @@ class WebhookDeferralServiceTests {
     void reportsAFailedPublicationWithoutItsCauseOrARecord() {
         Mockito.doThrow(new IllegalStateException("private broker detail")).when(this.webhookEventPublisher).publish("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT);
 
-        Assertions.assertThatThrownBy(() -> this.webhookDeferralService.publishDeferral(new RetryPublication("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT))).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Deferral publication failed [topic=webhook-events-retry-1h]").hasNoCause();
+        Assertions.assertThatThrownBy(() -> this.webhookDeferralService.publishDeferral(new WebhookDeferral(DeferralReason.CIRCUIT_BREAKER, new RetryPublication("webhook-events-retry-1h", INITIAL_WEBHOOK_EVENT)))).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Deferral publication failed [topic=webhook-events-retry-1h]").hasNoCause();
 
         Mockito.verifyNoInteractions(this.webhookDeferralRecorder);
     }
@@ -268,18 +339,31 @@ class WebhookDeferralServiceTests {
         Mockito.verifyNoInteractions(this.webhookEventPublisher, this.webhookDeferralRecorder);
     }
 
-    private Optional<RetryPublication> plan(WebhookEvent webhookEvent) {
+    private Optional<WebhookDeferral> plan(WebhookEvent webhookEvent) {
         return this.webhookDeferralService.planDeferral(new WebhookRouteMessage(webhookEvent, null));
     }
 
     private void assertDeferred(String expectedTopic, Instant expectedNextEligibleAt) {
-        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).contains(new RetryPublication(expectedTopic, WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setNextEligibleAt(expectedNextEligibleAt).build()));
+        Assertions.assertThat(this.plan(INITIAL_WEBHOOK_EVENT)).contains(new WebhookDeferral(DeferralReason.CIRCUIT_BREAKER, new RetryPublication(expectedTopic, WebhookEvent.newBuilder(INITIAL_WEBHOOK_EVENT).setNextEligibleAt(expectedNextEligibleAt).build())));
+    }
+
+    private void assertInterrupted(WebhookEvent webhookEvent, Class<? extends RuntimeException> expectedExceptionType, String expectedMessage) {
+        Throwable throwable = Assertions.catchThrowable(() -> this.plan(webhookEvent));
+        boolean interrupted = Thread.interrupted();
+
+        Assertions.assertThat(throwable).isExactlyInstanceOf(expectedExceptionType).hasMessage(expectedMessage).hasNoCause();
+        Assertions.assertThat(interrupted).isTrue();
+        Mockito.verifyNoInteractions(this.webhookEventPublisher, this.webhookDeferralRecorder);
     }
 
     // A claim would read and write the breaker again.
     private void verifyOneCurrentRead() {
         Mockito.verify(this.endpointCircuitBreakerRepository).findCurrentByKey(ENDPOINT_HEALTH_KEY);
         Mockito.verifyNoMoreInteractions(this.endpointCircuitBreakerRepository);
+    }
+
+    private void returnLifecycleState(EndpointLifecycleState endpointLifecycleState) {
+        Mockito.when(this.endpointLifecycleRepository.findCurrent(ENDPOINT_HEALTH_KEY)).thenReturn(Optional.of(EndpointLifecycleTransitionFixtures.transition(1L, EndpointLifecycleState.ENABLED, endpointLifecycleState)));
     }
 
     private void returnBreaker(Instant openUntil) {

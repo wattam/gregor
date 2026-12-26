@@ -16,4 +16,11 @@ public final class EndpointLifecyclePolicy {
             case RE_ENABLE -> Objects.equals(endpointLifecycleState, EndpointLifecycleState.AUTOMATICALLY_DISABLED) ? EndpointLifecycleState.RECOVERING : EndpointLifecycleState.ENABLED;
         };
     }
+
+    public static boolean permitsDelivery(EndpointLifecycleState endpointLifecycleState) {
+        return switch (endpointLifecycleState) {
+            case ENABLED, RECOVERING -> true;
+            case MANUALLY_DISABLED, AUTOMATICALLY_DISABLED -> false;
+        };
+    }
 }

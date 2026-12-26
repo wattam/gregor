@@ -6,7 +6,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.read.ListAppender;
 import gregor.avro.WebhookEvent;
+import gregor.dto.DeferralReason;
 import gregor.dto.RetryPublication;
+import gregor.dto.WebhookDeferral;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -15,7 +17,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
 
@@ -27,7 +29,9 @@ class WebhookDeferralRecorderTests {
 
     private static final String COUNTER_NAME = "gregor.webhook.delivery.deferrals";
     private static final WebhookEvent WEBHOOK_EVENT = new WebhookEvent("00000000-0000-0000-0000-000000000003", "private-event-type", "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", Instant.parse("2026-01-01T11:00:00Z"), ByteBuffer.wrap("private payload".getBytes(StandardCharsets.UTF_8)), 2, Instant.parse("2026-01-01T12:10:00.123Z"), 6, 1, 4, "00000000-0000-0000-0000-000000000077");
-    private static final String DEFERRAL_MESSAGE = "Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000003] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]" + " [retryCount=2] [replayCount=1] [topic=webhook-events-retry-10m] [nextEligibleAt=2026-01-01T12:10:00.123Z]";
+    private static final String DEFERRAL_MESSAGE = "Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000003] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]" + " [retryCount=2] [replayCount=1] [topic=webhook-events-retry-10m] [reason=ENDPOINT_DISABLED] [nextEligibleAt=2026-01-01T12:10:00.123Z]";
+    private static final WebhookDeferral WEBHOOK_DEFERRAL = new WebhookDeferral(DeferralReason.ENDPOINT_DISABLED, new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
+    private static final String UNCONFIRMED_LIFECYCLE_MESSAGE = "Endpoint lifecycle state is not confirmed, deferring delivery [eventId=00000000-0000-0000-0000-000000000003] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]";
     private static final String UNREADABLE_MESSAGE = "Endpoint circuit breaker state is unreadable, delivering as CLOSED [eventId=00000000-0000-0000-0000-000000000003]" + " [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]";
 
     @SuppressWarnings("LoggerInitializedWithForeignClass")
@@ -52,16 +56,16 @@ class WebhookDeferralRecorderTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"webhook-events-retry-1m", "webhook-events-retry-10m", "webhook-events-retry-1h"})
-    void countsEachDeferralOnceWithOnlyTheDestinationTopic(String topic) {
-        this.webhookDeferralRecorder.recordDeferral(new RetryPublication(topic, WEBHOOK_EVENT));
+    @CsvSource({"webhook-events-retry-1h, CIRCUIT_BREAKER", "webhook-events-retry-10m, ENDPOINT_DISABLED", "webhook-events-retry-1m, LIFECYCLE_UNCONFIRMED"})
+    void countsEachDeferralOnceWithOnlyTheDestinationTopicAndReason(String topic, DeferralReason deferralReason) {
+        this.webhookDeferralRecorder.recordDeferral(new WebhookDeferral(deferralReason, new RetryPublication(topic, WEBHOOK_EVENT)));
 
-        this.assertOneDeferral(topic);
+        this.assertOneDeferral(topic, deferralReason.name());
     }
 
     @Test
     void writesOneInformationLineForEachDeferral() {
-        this.webhookDeferralRecorder.recordDeferral(new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
+        this.webhookDeferralRecorder.recordDeferral(WEBHOOK_DEFERRAL);
 
         Assertions.assertThat(this.listAppender.list).singleElement().satisfies(loggingEvent -> assertLog(loggingEvent, Level.INFO, DEFERRAL_MESSAGE));
     }
@@ -75,8 +79,16 @@ class WebhookDeferralRecorderTests {
     }
 
     @Test
+    void writesOneWarningAndCountsNothingForUnconfirmedLifecycleState() {
+        this.webhookDeferralRecorder.recordUnconfirmedLifecycle(WEBHOOK_EVENT);
+
+        Assertions.assertThat(this.listAppender.list).singleElement().satisfies(loggingEvent -> assertLog(loggingEvent, Level.WARN, UNCONFIRMED_LIFECYCLE_MESSAGE));
+        Assertions.assertThat(this.simpleMeterRegistry.getMeters()).isEmpty();
+    }
+
+    @Test
     void writesOneFixedWarningWhenTheCounterFails() {
-        new WebhookDeferralRecorder(MeterRegistryFixtures.failing()).recordDeferral(new RetryPublication("webhook-events-retry-10m", WEBHOOK_EVENT));
+        new WebhookDeferralRecorder(MeterRegistryFixtures.failing()).recordDeferral(WEBHOOK_DEFERRAL);
 
         Assertions.assertThat(this.listAppender.list).satisfiesExactly(loggingEvent -> assertLog(loggingEvent, Level.INFO, DEFERRAL_MESSAGE), loggingEvent -> assertLog(loggingEvent, Level.WARN, "Webhook delivery deferral metric was not recorded"));
     }
@@ -85,9 +97,9 @@ class WebhookDeferralRecorderTests {
     void countsTheDeferralWhenTheLogFails() {
         this.failLogging();
 
-        this.webhookDeferralRecorder.recordDeferral(new RetryPublication("webhook-events-retry-1m", WEBHOOK_EVENT));
+        this.webhookDeferralRecorder.recordDeferral(WEBHOOK_DEFERRAL);
 
-        this.assertOneDeferral("webhook-events-retry-1m");
+        this.assertOneDeferral("webhook-events-retry-10m", "ENDPOINT_DISABLED");
     }
 
     @Test
@@ -95,8 +107,9 @@ class WebhookDeferralRecorderTests {
         this.failLogging();
         WebhookDeferralRecorder failingWebhookDeferralRecorder = new WebhookDeferralRecorder(MeterRegistryFixtures.failing());
 
-        Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordDeferral(new RetryPublication("webhook-events-retry-1m", WEBHOOK_EVENT))).doesNotThrowAnyException();
+        Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordDeferral(WEBHOOK_DEFERRAL)).doesNotThrowAnyException();
         Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordUnreadableState(WEBHOOK_EVENT)).doesNotThrowAnyException();
+        Assertions.assertThatCode(() -> failingWebhookDeferralRecorder.recordUnconfirmedLifecycle(WEBHOOK_EVENT)).doesNotThrowAnyException();
     }
 
     private void failLogging() {
@@ -104,10 +117,10 @@ class WebhookDeferralRecorderTests {
         this.logger.addAppender(this.failingAppender);
     }
 
-    private void assertOneDeferral(String topic) {
+    private void assertOneDeferral(String topic, String reason) {
         Assertions.assertThat(this.simpleMeterRegistry.getMeters()).singleElement().extracting(Meter::getId).satisfies(id -> {
             Assertions.assertThat(id.getName()).isEqualTo(COUNTER_NAME);
-            Assertions.assertThat(id.getTags()).containsExactly(Tag.of("topic", topic));
+            Assertions.assertThat(id.getTags()).containsExactlyInAnyOrder(Tag.of("topic", topic), Tag.of("reason", reason));
         });
         Assertions.assertThat(this.simpleMeterRegistry.get(COUNTER_NAME).counter().count()).isEqualTo(1.0D);
     }

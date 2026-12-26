@@ -1,5 +1,6 @@
 package gregor.repository;
 
+import com.datastax.oss.driver.api.core.ConsistencyLevel;
 import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.BoundStatementBuilder;
@@ -24,11 +25,17 @@ public class EndpointLifecycleRepository {
     private final ObjectProvider<CassandraStore> cassandraStores;
 
     public Optional<EndpointLifecycleTransition> findLatest(EndpointHealthKey endpointHealthKey) {
-        return this.find(endpointHealthKey, endpointLifecycleStatements -> endpointLifecycleStatements.selectLatest().boundStatementBuilder());
+        // A serial read observes any in-flight conditional write for the endpoint.
+        return this.find(endpointHealthKey, DefaultConsistencyLevel.LOCAL_SERIAL, endpointLifecycleStatements -> endpointLifecycleStatements.selectLatest().boundStatementBuilder());
+    }
+
+    // Confirmed transitions commit at LOCAL_QUORUM, so this read observes them without a Paxos round.
+    public Optional<EndpointLifecycleTransition> findCurrent(EndpointHealthKey endpointHealthKey) {
+        return this.find(endpointHealthKey, DefaultConsistencyLevel.LOCAL_QUORUM, endpointLifecycleStatements -> endpointLifecycleStatements.selectLatest().boundStatementBuilder());
     }
 
     public Optional<EndpointLifecycleTransition> findByRevision(EndpointHealthKey endpointHealthKey, long revision) {
-        return this.find(endpointHealthKey, endpointLifecycleStatements -> endpointLifecycleStatements.selectRevision().boundStatementBuilder().setLong("revision", revision));
+        return this.find(endpointHealthKey, DefaultConsistencyLevel.LOCAL_SERIAL, endpointLifecycleStatements -> endpointLifecycleStatements.selectRevision().boundStatementBuilder().setLong("revision", revision));
     }
 
     // A false result means that the write was rejected or that its result is unknown.
@@ -43,11 +50,10 @@ public class EndpointLifecycleRepository {
         }
     }
 
-    private Optional<EndpointLifecycleTransition> find(EndpointHealthKey endpointHealthKey, Function<EndpointLifecycleStatements, BoundStatementBuilder> selectFunction) {
+    private Optional<EndpointLifecycleTransition> find(EndpointHealthKey endpointHealthKey, ConsistencyLevel consistencyLevel, Function<EndpointLifecycleStatements, BoundStatementBuilder> selectFunction) {
         try {
             CassandraStore cassandraStore = this.cassandraStores.getObject();
-            // A serial read observes any in-flight conditional write for the endpoint.
-            BoundStatement boundStatement = selectFunction.apply(cassandraStore.endpointLifecycleStatements()).setUuid("tenant_id", endpointHealthKey.tenantId()).setUuid("endpoint_id", endpointHealthKey.endpointId()).setConsistencyLevel(DefaultConsistencyLevel.LOCAL_SERIAL).setTracing(false).setIdempotence(false).build();
+            BoundStatement boundStatement = selectFunction.apply(cassandraStore.endpointLifecycleStatements()).setUuid("tenant_id", endpointHealthKey.tenantId()).setUuid("endpoint_id", endpointHealthKey.endpointId()).setConsistencyLevel(consistencyLevel).setTracing(false).setIdempotence(false).build();
             Row row = cassandraStore.execute(boundStatement).one();
             return Objects.isNull(row) ? Optional.empty() : Optional.of(readTransition(row, endpointHealthKey));
         } catch (RuntimeException exception) {

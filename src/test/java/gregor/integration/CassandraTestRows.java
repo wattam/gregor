@@ -183,6 +183,10 @@ final class CassandraTestRows {
         return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_circuit_breaker");
     }
 
+    static boolean isLifecycleSelect(Statement<?> statement) {
+        return isSelect(statement) && Strings.CS.contains(cql(statement), ".endpoint_lifecycle_transition");
+    }
+
     static boolean isLifecycleWrite(Statement<?> statement) {
         return isWrite(statement) && Strings.CS.contains(cql(statement), ".endpoint_lifecycle_transition");
     }

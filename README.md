@@ -2,6 +2,8 @@
 
 Gregor is a trusted local-development Spring Boot webhook delivery service. Apache Camel routes accept JSON events, publish Confluent-framed Avro through Kafka, and send signed HTTP webhooks. Cassandra stores delivery attempts, endpoint health, circuit breaker state, endpoint lifecycle state, dead-letter occurrences, and replay commands.
 
+**A Cassandra outage pauses webhook delivery for every endpoint.** The pause uses no retry budget. See [Lifecycle enforcement](#lifecycle-enforcement).
+
 ## Run locally
 
 Start the single-node Kafka, Confluent Schema Registry, and Cassandra stack, then start Gregor:
@@ -101,7 +103,7 @@ A pending command retains the original writer schema ID and unframed Avro datum 
 
 ## Delivery state and attempt numbering
 
-Each consumption of a valid source or retry record performs at most one HTTP request. It performs none when the circuit breaker is `OPEN`, or when it is `HALF_OPEN` and the event has no confirmed probe claim with enough remaining hold. See [Half-open probes](#half-open-probes). The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
+Each consumption of a valid source or retry record performs at most one HTTP request. It performs none when the endpoint is disabled, when its lifecycle state cannot be confirmed, when the circuit breaker is `OPEN`, or when it is `HALF_OPEN` and the event has no confirmed probe claim with enough remaining hold. See [Lifecycle enforcement](#lifecycle-enforcement) and [Half-open probes](#half-open-probes). The attempt number is the incoming cumulative `deliveryAttemptCount + 1`. The attempt audits `generationStartAttemptCount`, `retryCount`, and `replayCount`. Terminal audits are published after dead-letter acknowledgement with `deadLettered=true`. Other audits have `deadLettered=false`.
 
 Attempts used in a generation equal `deliveryAttemptCount - generationStartAttemptCount`. Ingest starts generation zero with both counts zero. Replay starts the next generation with its start set to the existing cumulative count and resets `retryCount` to zero and `nextEligibleAt` to null. For example, replaying an occurrence with four completed attempts starts with a fresh budget. With four configured attempts, the replay audits attempts 5 through 8.
 
@@ -135,17 +137,17 @@ Each retry consumer first checks the same impossible states. It also rejects a r
 
 An accepted retry record waits synchronously until `nextEligibleAt`. A due or overdue record proceeds without waiting, including after startup or partition assignment. Pending retries survive worker restart within Kafka retention and retain their stored eligibility and counters. An interrupted wait restores the interrupt flag, fails processing, and leaves the offset uncommitted. Redelivery evaluates eligibility again.
 
-After these checks and any wait, the shared delivery path reads the circuit breaker. See [Delivery enforcement](#delivery-enforcement).
+After these checks and any wait, the shared delivery path reads lifecycle state. If that state permits delivery, it then reads the circuit breaker. See [Lifecycle enforcement](#lifecycle-enforcement) and [Delivery enforcement](#delivery-enforcement).
 
 Later source records on the same partition and endpoint can pass a pending retry. Endpoint keys provide no FIFO ordering across topics. A synchronous eligibility wait blocks every partition assigned to that retry consumer, but does not block other consumers or groups.
 
 ## Publication order and redelivery
 
-For source and retry records, publication and commit order depend on the breaker check and the HTTP result:
+For source and retry records, publication and commit order depend on the lifecycle check, the breaker check, and the HTTP result:
 
 | Result | Order |
 |---|---|
-| Breaker deferral | Deferral acknowledgement → commit |
+| Lifecycle or breaker deferral | Deferral acknowledgement → commit |
 | Success | HTTP → attempt acknowledgement → commit |
 | Scheduled retry | HTTP → attempt acknowledgement → retry acknowledgement → commit |
 | Terminal failure | HTTP → dead-letter acknowledgement → attempt acknowledgement → commit |
@@ -210,7 +212,7 @@ Recent failures are the newest 10 failures among the retained signals. They stay
 
 `attemptedAt` comes from the Gregor worker clock. A future-dated attempt can push valid signals out of the window. Keep clocks synchronized within one second.
 
-The consumer confirms the attempt row, then the health update, then the circuit breaker update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. Webhook delivery does not wait.
+The consumer confirms the attempt row, then the health update, then the circuit breaker update, then commits the Kafka offset. After a restart, it continues from the stored record and the committed offsets. If a health update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait, including their attempt rows. An unconfirmed health update does not by itself hold webhook delivery. The lifecycle check before each delivery still needs readable Cassandra state.
 
 A health record with missing or invalid fields blocks its partition. Invalid includes values that disagree with the stored signals, and signals that break the order, window, limit, or unique identity rules. Gregor does not repair it. Rebuild endpoint health and circuit breakers to recover.
 
@@ -368,7 +370,7 @@ Transitions use `attemptedAt` and stored breaker times, never the wall clock. On
 
 ### Delivery enforcement
 
-Gregor reads the breaker at `LOCAL_QUORUM` immediately before HTTP. The rule is the same for initial deliveries, all three retry topics, and replayed generations. Records with impossible delivery state are discarded without a breaker read.
+If lifecycle state permits delivery, Gregor then reads the breaker at `LOCAL_QUORUM`. See [Lifecycle enforcement](#lifecycle-enforcement). The rule is the same for initial deliveries, all three retry topics, and replayed generations. Records with impossible delivery state are discarded without a lifecycle or breaker read.
 
 | State | Delivery |
 |---|---|
@@ -376,7 +378,7 @@ Gregor reads the breaker at `LOCAL_QUORUM` immediately before HTTP. The rule is 
 | `OPEN` | No HTTP request. The event is deferred to a retry topic. |
 | `HALF_OPEN` | HTTP only with a confirmed probe claim. Otherwise the event is deferred. |
 
-Each deferral uses one clock reading to select its destination. A probe claim takes new readings. The target is `open_until` for an `OPEN` breaker, or the applicable slot expiry for a `HALF_OPEN` breaker. Remaining time is the target minus the clock reading.
+Each breaker deferral uses one clock reading, taken before the lifecycle read, to select its destination. A probe claim takes new readings. The target is `open_until` for an `OPEN` breaker, or the applicable slot expiry for a `HALF_OPEN` breaker. Remaining time is the target minus the clock reading.
 
 | Remaining time | Topic | `nextEligibleAt` |
 |---|---|---|
@@ -385,7 +387,7 @@ Each deferral uses one clock reading to select its destination. A probe claim ta
 | At least 1 minute and below 10 minutes | `webhook-events-retry-1m` | Clock reading plus 1 minute |
 | Below 1 minute | `webhook-events-retry-1m` | The target |
 
-`nextEligibleAt` has millisecond precision. For an `OPEN` deferral, it is never after `open_until`. No deferral waits longer than the normal delay of its topic. Other endpoints in that topic wait no longer than they do for normal retries. The destination does not depend on `retryCount` or the consumed topic. Each consumption checks the breaker again and can defer the event again.
+`nextEligibleAt` has millisecond precision. For an `OPEN` deferral, it is never after `open_until`. No deferral waits longer than the normal delay of its topic. Other endpoints in that topic wait no longer than they do for normal retries. The destination does not depend on `retryCount` or the consumed topic. Each consumption checks lifecycle state and then the breaker again and can defer the event again.
 
 - **Retry budget:** a deferral changes only `nextEligibleAt`. It uses no retry budget, creates no attempt row or health signal, and never publishes a dead letter. The next real attempt keeps its attempt number, and a later retry selects its topic from the unchanged `retryCount`.
 - **Initial events:** a deferred initial event moves to a retry topic with `retryCount` unchanged. A later dead letter can have a non-null `nextEligibleAt` with `retryCount` 0.
@@ -393,11 +395,11 @@ Each deferral uses one clock reading to select its destination. A probe claim ta
 - **Opening lag:** the breaker opens asynchronously. Requests already in progress, and requests sent before earlier attempts are persisted, still reach the endpoint.
 - **Permanent failures:** `PERMANENT_FAILURE` counts toward opening. Event-specific `4xx` responses can defer valid events of the same endpoint.
 
-If the first breaker read fails, Gregor delivers the event as if the breaker is `CLOSED` and writes one `WARN` line. This applies to a Cassandra failure, an invalid row, and a non-UUID tenant or endpoint ID. Gregor does not retry the read.
+If lifecycle state permits delivery and the first breaker read fails, Gregor delivers the event as if the breaker is `CLOSED` and writes one `WARN` line. This applies to a Cassandra failure, an invalid row, and a non-UUID tenant or endpoint ID. For a non-UUID tenant or endpoint ID, Gregor reads neither lifecycle state nor the breaker. Gregor does not retry the read.
 
-If the first read fails, an outage does not stop delivery. If a claim cannot be confirmed because of a failed read or repeated unknown writes, the event is deferred. After the store is initialized, an outage delays the first read by at most one driver request timeout. Before the first successful initialization, the delay can add up several driver timeouts. A claim adds at most 10 reads and 10 writes. Each is bounded by the driver request timeout (`spring.cassandra.request.timeout`, `2s` by default). The first read and the claim together take at most about 42 seconds at the default. This fits within the five minutes that Gregor reserves between the maximum eligibility wait and the Kafka poll interval.
+A Cassandra outage normally fails the lifecycle check first, which pauses delivery. If only the first breaker read fails, the event is delivered. If a claim cannot be confirmed because of a failed read or repeated unknown writes, the event is deferred. After the store is initialized, the lifecycle read and the first breaker read each take at most one driver request timeout. Before the first successful initialization, the lifecycle read can add up several driver timeouts. A claim adds at most 10 reads and 10 writes. Each is bounded by the driver request timeout (`spring.cassandra.request.timeout`, `2s` by default). The lifecycle read, the first breaker read, and the claim together take at most about 44 seconds at the default. This fits within the five minutes that Gregor reserves between the maximum eligibility wait and the Kafka poll interval.
 
-An interruption during the first read fails processing. It restores the interrupt flag, makes no HTTP request, publishes nothing, and leaves the offset uncommitted.
+An interruption during the lifecycle read or the first breaker read fails processing. It restores the interrupt flag, makes no HTTP request, publishes nothing, and leaves the offset uncommitted.
 
 ### Half-open probes
 
@@ -423,7 +425,7 @@ An interruption during the claim restores the interrupt flag, fails processing, 
 
 **Exceptions to the limit:** these requests are not bounded by the limit:
 
-- Requests sent as `CLOSED` after a failed first read. They can also close or reopen the breaker.
+- Requests sent as `CLOSED` after a failed first breaker read. They can also close or reopen the breaker.
 - Requests sent when the clock error between workers is larger than the margin in the hold.
 - Requests sent after a long pause between the claim check and HTTP.
 
@@ -441,9 +443,9 @@ Any `persist-delivery-attempt` consumer instance can write transitions. Each cyc
 
 Every processed attempt record evaluates the breaker, including a duplicate. Redelivery after a crash between the health and breaker writes completes the missing update. After a restart, evaluation continues from the stored row, and a stored cooldown keeps its deadline.
 
-If a breaker update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait. Webhook delivery does not wait. A missing or invalid health record also makes the update unconfirmed.
+If a breaker update cannot be confirmed, the offset stays uncommitted and the record is processed again. Later records on the same partition wait. An unconfirmed breaker update does not by itself hold webhook delivery. The lifecycle check before each delivery still needs readable Cassandra state. A missing or invalid health record also makes the update unconfirmed.
 
-A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, a missing required timestamp, or invalid claim data blocks its `persist-delivery-attempt` partition. The first read of a webhook delivery treats the row as `CLOSED`. An invalid row read during a claim makes the claim unconfirmed. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
+A breaker row with an unknown state, a stored `HALF_OPEN`, a revision below 1, a missing required timestamp, or invalid claim data blocks its `persist-delivery-attempt` partition. The first breaker read of a webhook delivery treats the row as `CLOSED`. An invalid row read during a claim makes the claim unconfirmed. `OPEN` requires `opened_at` and a later `open_until`. `CLOSED` requires `closed_at`. Gregor does not change or repair an invalid row. Rebuild endpoint health and circuit breakers to recover.
 
 Claim data is invalid in these cases:
 
@@ -488,7 +490,13 @@ Metrics and logs are best effort. The table is the authority. An unconfirmed wri
 
 ### Deferral metric and log
 
-The counter `gregor.webhook.delivery.deferrals` counts deferrals acknowledged by Kafka. Its only tag is `topic`, the destination topic.
+The counter `gregor.webhook.delivery.deferrals` counts deferrals acknowledged by Kafka. Its only tags are `topic`, the destination topic, and `reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `CIRCUIT_BREAKER` | Any breaker or probe deferral, including an unconfirmed probe claim |
+| `ENDPOINT_DISABLED` | The endpoint is disabled |
+| `LIFECYCLE_UNCONFIRMED` | Lifecycle state could not be read, or its current row is invalid |
 
 ```bash
 curl http://localhost:8080/actuator/metrics/gregor.webhook.delivery.deferrals
@@ -497,10 +505,16 @@ curl http://localhost:8080/actuator/metrics/gregor.webhook.delivery.deferrals
 The path returns `404` before the first deferral since startup. Each acknowledged deferral also writes one `INFO` line:
 
 ```text
-Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [retryCount=0] [replayCount=0] [topic=webhook-events-retry-1m] [nextEligibleAt=2026-01-01T12:01:04Z]
+Webhook delivery deferred [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002] [retryCount=0] [replayCount=0] [topic=webhook-events-retry-1m] [reason=CIRCUIT_BREAKER] [nextEligibleAt=2026-01-01T12:01:04Z]
 ```
 
-The counter and log line are best effort. A failure to record does not fail or repeat delivery processing.
+Each delivery check with unconfirmed lifecycle state writes one `WARN` line, before the deferral is published:
+
+```text
+Endpoint lifecycle state is not confirmed, deferring delivery [eventId=00000000-0000-0000-0000-000000000010] [tenantId=00000000-0000-0000-0000-000000000001] [endpointId=00000000-0000-0000-0000-000000000002]
+```
+
+The counter and log lines are best effort. A failure to record does not fail or repeat delivery processing.
 
 ### Probe metric and log
 
@@ -555,7 +569,7 @@ Rebuilt breaker state can differ from the earlier state, because late arrival an
 
 Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint in the Cassandra table `endpoint_lifecycle_transition`. Operators can inspect an endpoint, disable it, and re-enable it over HTTP.
 
-**No delivery decision reads lifecycle state. Disabling an endpoint does not stop delivery.** The state records operator intent only.
+**Disabling an endpoint stops new deliveries to it.** Its events wait in Kafka and are released automatically after re-enabling. See [Lifecycle enforcement](#lifecycle-enforcement).
 
 | State | Meaning |
 |---|---|
@@ -572,6 +586,40 @@ Gregor keeps an operator-controlled lifecycle state for each tenant and endpoint
 | Re-enable | `AUTOMATICALLY_DISABLED` | `RECOVERING` |
 | Re-enable | `ENABLED` | Unchanged |
 
+### Lifecycle enforcement
+
+**A Cassandra outage pauses delivery for every endpoint.** Gregor sends no HTTP request while it cannot confirm lifecycle state. The pause uses no retry budget, and delivery resumes without operator action. **An invalid current lifecycle row blocks its endpoint until the row is repaired.** Gregor does not repair it. Repair is manual.
+
+Gregor reads lifecycle state once for each delivery, before the circuit breaker. The rule is the same for initial events, all three retry topics, and replayed generations.
+
+| Lifecycle state | Result |
+|---|---|
+| No record, `ENABLED`, `RECOVERING` | Continue to the circuit breaker check |
+| `MANUALLY_DISABLED`, `AUTOMATICALLY_DISABLED` | No HTTP request. The event is deferred with reason `ENDPOINT_DISABLED`. |
+| Failed read or invalid current row | No HTTP request. The event is deferred with reason `LIFECYCLE_UNCONFIRMED`. |
+| Not read, because the tenant or endpoint ID is not a UUID | Continue to the circuit breaker check |
+
+| Reason | Topic | `nextEligibleAt` |
+|---|---|---|
+| `ENDPOINT_DISABLED` | `webhook-events-retry-10m` | Clock reading plus 10 minutes |
+| `LIFECYCLE_UNCONFIRMED` | `webhook-events-retry-1m` | Clock reading plus 1 minute |
+
+The clock is read before the lifecycle read. Both intervals are fixed. A lifecycle deferral changes only `nextEligibleAt`. It uses no retry budget and creates no attempt row, health signal, breaker change, probe claim, or dead letter. The number and age of deferrals have no limit. Events of a disabled endpoint circulate until it is re-enabled.
+
+**Guarantee:** while the endpoint remains disabled, a delivery whose lifecycle check starts after a disable command was confirmed with `200` sends no HTTP request. A command that returns `503` gives no guarantee. Inspect the endpoint. While the endpoint remains disabled, the guarantee then applies to checks that start after inspection confirms the disabled state.
+
+**Remaining window:** there is no second check before HTTP. A delivery that passed the check before the disablement can still read the breaker, claim a probe, and send its request. The breaker read and the claim can take about 42 seconds at the default Cassandra request timeout. A long process pause can extend the window. The result is processed normally: it is audited, uses retry budget, and updates health and the breaker. A retry that it schedules is deferred if the endpoint is still disabled when the retry is consumed.
+
+**Release after re-enabling:**
+
+- An event deferred with `ENDPOINT_DISABLED` becomes eligible at most 10 minutes after re-enabling.
+- An event waiting for another reason keeps its own `nextEligibleAt`, up to 1 hour.
+- Consumer backlog and circuit breaker deferrals add to both times.
+- Re-enabling does not change the circuit breaker. Released events follow the normal breaker and probe rules.
+- No release order or release rate is promised.
+
+Ingest and replay still return `202` for a disabled endpoint. A replayed event is deferred with its generation, command ID, and counters unchanged.
+
 ### Lifecycle write setting
 
 The property `gregor.webhook.lifecycle.writes-enabled` controls both commands. Its environment override is `WEBHOOK_LIFECYCLE_WRITES_ENABLED`, and its default is `false`. It accepts Spring Boot's boolean forms: `true`, `on`, `yes`, and `1`, or `false`, `off`, `no`, and `0`. Any other value, including an empty one, fails startup.
@@ -581,6 +629,8 @@ When it is `false`, a valid command returns `403` without storage access. Inspec
 ```bash
 WEBHOOK_LIFECYCLE_WRITES_ENABLED=true bash ./gradlew bootRun
 ```
+
+Delivery enforcement ignores this setting. Endpoints already stored as disabled are blocked. With writes off, re-enabling returns `403` until Gregor is restarted with writes on.
 
 ### Endpoint lifecycle API
 
@@ -705,7 +755,7 @@ A `503` can leave an applied transition with its audit entry. A repeated command
 
 The table key is `((tenant_id, endpoint_id), revision)`. One row is both the state and the audit entry. The row at the highest revision is the current state. Rows have no TTL and are never updated or deleted. The first transition has revision 1, and each later transition adds 1. Revisions give the order. Timestamps can go backwards between hosts.
 
-Lifecycle reads use `LOCAL_SERIAL`. A row with an unknown state or actor type, a revision below 1, or missing data is invalid. Gregor returns `503` for an invalid record and does not repair it.
+Lifecycle commands and inspection read at `LOCAL_SERIAL`. The delivery check reads the row at the highest revision at `LOCAL_QUORUM`. Transitions commit at `LOCAL_QUORUM`, so the delivery check observes every transition confirmed before it starts. A row with an unknown state or actor type, a revision below 1, or missing data is invalid. For an invalid record, commands and inspection return `503`. An invalid current row also blocks delivery to its endpoint. Gregor does not repair it.
 
 Read the full audit history of one endpoint:
 
@@ -750,8 +800,8 @@ Gregor uses these retention settings when creating topics. Changing `KAFKA_RETRY
 |---|---|---|---|
 | `webhook-events` | 7 days | `POST /api/events` and replay relay | Source delivery (`webhook-events`) |
 | `persist-delivery-attempt` | 30 days | Delivery result route | Cassandra persistence, endpoint health, and circuit breaker (`persist-delivery-attempt`) |
-| `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
-| `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
+| `webhook-events-retry-1m` | Configured retry retention (`7d` by default) | Delivery result route and breaker or unconfirmed lifecycle deferral | Time-gated 1-minute tier (`webhook-events-retry-1m`) |
+| `webhook-events-retry-10m` | Configured retry retention (`7d` by default) | Delivery result route and breaker or disabled-endpoint deferral | Time-gated 10-minute tier (`webhook-events-retry-10m`) |
 | `webhook-events-retry-1h` | Configured retry retention (`7d` by default) | Delivery result route and breaker deferral | Time-gated 1-hour tier (`webhook-events-retry-1h`) |
 | `webhook-events-dead-letter` | Configured dead-letter retention (`30d` by default) | Delivery result route | Cassandra persistence (`webhook-events-dead-letter`) |
 

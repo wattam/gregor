@@ -114,9 +114,9 @@ class MaximumAttemptsOneIntegrationTests {
     }
 
     @Test
-    void exposesOnlyTheIngestReplayEndpointHealthAndMockReceiverHttpEndpoints() {
+    void exposesOnlyTheIngestReplayEndpointHealthEndpointLifecycleAndMockReceiverHttpEndpoints() {
         List<RequestMappingInfo> requestMappingInfos = this.requestMappingHandlerMapping.getHandlerMethods().entrySet().stream().filter(entry -> Strings.CS.startsWith(entry.getValue().getBeanType().getPackageName(), "gregor.")).map(Map.Entry::getKey).toList();
-        Assertions.assertThat(requestMappingInfos).extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods())).containsExactlyInAnyOrder(Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/endpoint-health"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/endpoint-health/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST)));
+        Assertions.assertThat(requestMappingInfos).extracting(requestMappingInfo -> Assertions.tuple(requestMappingInfo.getPatternValues(), requestMappingInfo.getMethodsCondition().getMethods())).containsExactlyInAnyOrder(Assertions.tuple(Set.of("/api/events"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/dead-letter-occurrences/{occurrenceId}/replay"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/endpoint-health"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/endpoint-health/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/endpoint-lifecycle/{tenantId}/{endpointId}"), Set.of(RequestMethod.GET)), Assertions.tuple(Set.of("/api/endpoint-lifecycle/{tenantId}/{endpointId}/disable"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/endpoint-lifecycle/{tenantId}/{endpointId}/re-enable"), Set.of(RequestMethod.POST)), Assertions.tuple(Set.of("/api/mocked-webhook-receiver"), Set.of(RequestMethod.POST)));
     }
 
     private String postEvent() throws Exception {

@@ -1,6 +1,7 @@
 package gregor.integration;
 
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.cql.Statement;
 import com.datastax.oss.driver.api.core.session.Request;
@@ -53,6 +54,28 @@ class EndpointLifecycleIntegrationTests {
             Assertions.assertThat(endpointLifecycleRepository.findLatest(endpointHealthKey)).contains(secondEndpointLifecycleTransition);
             Assertions.assertThat(endpointLifecycleRepository.findByRevision(endpointHealthKey, 1L)).contains(firstEndpointLifecycleTransition);
             Assertions.assertThat(endpointLifecycleRepository.findByRevision(endpointHealthKey, 3L)).isEmpty();
+        }
+    }
+
+    @Test
+    void readsTheHighestRevisionForDeliveryWithTheRequiredRequestPolicies() {
+        try (LiveEndpointLifecycleApplication liveEndpointLifecycleApplication = new LiveEndpointLifecycleApplication(CLOCK, bean -> bean instanceof CqlSession cqlSession ? Mockito.spy(cqlSession) : bean)) {
+            EndpointLifecycleRepository endpointLifecycleRepository = liveEndpointLifecycleApplication.get(EndpointLifecycleRepository.class);
+            EndpointHealthKey endpointHealthKey = storeDisabled(liveEndpointLifecycleApplication, 1L);
+            EndpointLifecycleTransition endpointLifecycleTransition = EndpointLifecycleTransitionFixtures.transition(endpointHealthKey, 2L, UUID.randomUUID(), EndpointLifecycleState.MANUALLY_DISABLED, EndpointLifecycleState.ENABLED);
+            store(liveEndpointLifecycleApplication, endpointLifecycleTransition);
+
+            Assertions.assertThat(endpointLifecycleRepository.findCurrent(newKey())).isEmpty();
+            Assertions.assertThat(endpointLifecycleRepository.findCurrent(endpointHealthKey)).contains(endpointLifecycleTransition);
+            Assertions.assertThat(endpointLifecycleRepository.findLatest(endpointHealthKey)).contains(endpointLifecycleTransition);
+            Assertions.assertThat(endpointLifecycleRepository.findByRevision(endpointHealthKey, 2L)).contains(endpointLifecycleTransition);
+
+            List<Statement<?>> selectStatements = CassandraTestRows.observedStatements(liveEndpointLifecycleApplication.get(CqlSession.class)).stream().filter(CassandraTestRows::isLifecycleSelect).toList();
+            Assertions.assertThat(selectStatements).<Object>extracting(Statement::getConsistencyLevel).containsExactly(DefaultConsistencyLevel.LOCAL_QUORUM, DefaultConsistencyLevel.LOCAL_QUORUM, DefaultConsistencyLevel.LOCAL_SERIAL, DefaultConsistencyLevel.LOCAL_SERIAL);
+            Assertions.assertThat(selectStatements).allSatisfy(statement -> {
+                Assertions.assertThat(statement.isIdempotent()).isFalse();
+                Assertions.assertThat(statement.isTracing()).isFalse();
+            });
         }
     }
 
@@ -234,6 +257,7 @@ class EndpointLifecycleIntegrationTests {
         List<Map<String, Object>> invalidRows = liveEndpointLifecycleApplication.rows().lifecycleRows(endpointHealthKey);
         Assertions.assertThat(invalidRows).as(description).hasSize(1);
 
+        Assertions.assertThatThrownBy(() -> liveEndpointLifecycleApplication.get(EndpointLifecycleRepository.class).findCurrent(endpointHealthKey)).as(description).isExactlyInstanceOf(IllegalStateException.class).hasMessage("Endpoint lifecycle read failed").hasNoCause();
         Assertions.assertThat(liveEndpointLifecycleApplication.inspect(endpointHealthKey).getStatus()).as(description).isEqualTo(503);
         Assertions.assertThat(liveEndpointLifecycleApplication.disable(endpointHealthKey, expectedRevision, "alice").getStatus()).as(description).isEqualTo(503);
         Assertions.assertThat(liveEndpointLifecycleApplication.reEnable(endpointHealthKey, expectedRevision, "alice").getStatus()).as(description).isEqualTo(503);

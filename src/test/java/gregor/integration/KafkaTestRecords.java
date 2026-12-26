@@ -101,11 +101,11 @@ final class KafkaTestRecords {
 
     // Gives every application consumer a private group that starts at the supplied offsets.
     static void isolateConsumerGroups(CamelContext camelContext, String groupPrefix, Map<TopicPartition, Long> offsets) {
-        isolateConsumerGroups(camelContext, groupPrefix, offsets, new DefaultKafkaClientFactory());
+        isolateConsumerGroups(camelContext, groupPrefix, offsets, new DefaultKafkaClientFactory(), ConcurrentHashMap.newKeySet());
     }
 
-    static void isolateConsumerGroups(CamelContext camelContext, String groupPrefix, Map<TopicPartition, Long> offsets, KafkaClientFactory kafkaClientFactory) {
-        Set<String> initializedGroupIds = ConcurrentHashMap.newKeySet();
+    // Applications that share the initialized group IDs also share the committed offsets.
+    static void isolateConsumerGroups(CamelContext camelContext, String groupPrefix, Map<TopicPartition, Long> offsets, KafkaClientFactory kafkaClientFactory, Set<String> initializedGroupIds) {
         KafkaClientFactory fixtureKafkaClientFactory = new DefaultKafkaClientFactory() {
             @Override
             public Consumer<?, ?> getConsumer(Properties properties) {

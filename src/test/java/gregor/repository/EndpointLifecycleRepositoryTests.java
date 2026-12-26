@@ -33,6 +33,7 @@ class EndpointLifecycleRepositoryTests {
 
     @Test
     void restoresInterruptionAndReportsReadFailuresWithoutDriverDetails() {
+        assertReadFailure(() -> this.endpointLifecycleRepository.findCurrent(ENDPOINT_HEALTH_KEY));
         assertReadFailure(() -> this.endpointLifecycleRepository.findLatest(ENDPOINT_HEALTH_KEY));
         assertReadFailure(() -> this.endpointLifecycleRepository.findByRevision(ENDPOINT_HEALTH_KEY, 1L));
     }

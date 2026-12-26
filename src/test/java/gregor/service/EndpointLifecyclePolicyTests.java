@@ -13,4 +13,10 @@ class EndpointLifecyclePolicyTests {
     void appliesEachActionToEachState(EndpointLifecycleAction endpointLifecycleAction, EndpointLifecycleState currentEndpointLifecycleState, EndpointLifecycleState expectedEndpointLifecycleState) {
         Assertions.assertThat(EndpointLifecyclePolicy.apply(endpointLifecycleAction, currentEndpointLifecycleState)).isEqualTo(expectedEndpointLifecycleState);
     }
+
+    @ParameterizedTest
+    @CsvSource({"ENABLED, true", "RECOVERING, true", "MANUALLY_DISABLED, false", "AUTOMATICALLY_DISABLED, false"})
+    void permitsDeliveryOnlyForEnabledAndRecoveringEndpoints(EndpointLifecycleState endpointLifecycleState, boolean expectedPermitted) {
+        Assertions.assertThat(EndpointLifecyclePolicy.permitsDelivery(endpointLifecycleState)).isEqualTo(expectedPermitted);
+    }
 }
